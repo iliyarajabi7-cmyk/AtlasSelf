@@ -39,7 +39,7 @@ CARD_NAME = "نام شما"
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
 # ✅ [تغییر] نام نسخه = Atlas Self + نام دستگاه با حروفِ کاملاً رندوم (نه اسم گوشی) تا شبیه هیچ سلف دیگری نباشد
-DEFAULT_APP_VERSION = "Atlas Self"
+DEFAULT_APP_VERSION = "Atlas Self 1.0.0"
 
 def _random_device_name():
     # نام دستگاه از حروف بزرگ انگلیسی و کاملاً تصادفی ساخته می‌شود (بدون هیچ اسم گوشی واقعی)
@@ -1532,12 +1532,21 @@ async def query_handler(callback_query: types.CallbackQuery):
             await send_manage_self_menu(db, user_id, callback_query)
 
         elif data == "open_app_store":
-            await callback_query.message.edit_text(get_app_store_text(db, user_id), reply_markup=app_store_keyboard(db, user_id), parse_mode="Markdown")
+            # ✅ [تغییر] اگر Markdown خطا بدهد یا پیام قابلِ ادیت نباشد، دکمه دیگر بی‌صدا نمی‌میرد و فروشگاه باز می‌شود
+            try:
+                await callback_query.message.edit_text(get_app_store_text(db, user_id), reply_markup=app_store_keyboard(db, user_id), parse_mode="Markdown")
+            except Exception:
+                try:
+                    await callback_query.message.edit_text(get_app_store_text(db, user_id), reply_markup=app_store_keyboard(db, user_id), parse_mode=None)
+                except Exception:
+                    await bot.send_message(user_id, get_app_store_text(db, user_id), reply_markup=app_store_keyboard(db, user_id), parse_mode=None)
+            try: await callback_query.answer()
+            except Exception: pass
 
         elif data.startswith("mod_toggle_"):
             mod = data.split("mod_toggle_")[1]
             temp_mods = db[str(user_id)].get("temp_modules", list(db[str(user_id)].get("active_modules", [])))
-            if mod == "full":
+            if mod == "full_package":  # ✅ [تغییر] قبلاً "full" بود و هیچ‌وقت با callbackِ mod_toggle_full_package مطابقت نمی‌کرد؛ دکمه پکیج فول درست شد
                 db[str(user_id)]["temp_has_full"] = not db[str(user_id)].get("temp_has_full", db[str(user_id)].get("has_full_package", False))
             else:
                 if mod in temp_mods: temp_mods.remove(mod)
