@@ -386,7 +386,7 @@ def register_handlers(app, uid):
                             for ent in msg.entities:
                                 if ent.type == enums.MessageEntityType.TEXT_LINK and ent.url and 'proxy?' in ent.url: results.append(ent.url)
                     else:
-                        clean_text = re.sub(r'(@[a-zA-Z0-9_]+|t\.me/[a-zA-Z0-9_]+)', '', text)
+                        clean_text = re.sub(r'(t.me/[a-zA-Z0-9_])', '', text)
                         links = re.findall(r'(vless://\S+|vmess://\S+|trojan://\S+|ss://\S+)', clean_text)
                         if links: results.extend(links)
                         if msg.document and msg.document.file_name and msg.document.file_name.endswith(('.npvt', '.ovpn', '.conf')): doc_files.append(msg)
@@ -1128,7 +1128,7 @@ async def main():
             db = load_db()
             needs_save = False
             now_ts = int(time.time())
-            
+
             for uid_str, data in list(db.items()):
                 if uid_str in ["config", "reseller_market"]: continue
                 uid = int(uid_str)
@@ -1146,9 +1146,9 @@ async def main():
                 if "last_drain_time" not in data:
                     data["last_drain_time"] = now_ts
                     needs_save = True
-                
+
                 last_drain = data["last_drain_time"]
-                
+
                 if status == "active":
                     if now_ts - last_drain >= 3600:
                         drain = get_hourly_drain(db, uid_str)
@@ -1162,7 +1162,7 @@ async def main():
                             needs_save = True
 
             if needs_save: save_db(db)
-            
+
             for uid_str, data in list(db.items()):
                 if uid_str in ["config", "reseller_market"]: continue
                 uid = int(uid_str)
@@ -1176,7 +1176,10 @@ async def main():
                                     session_string=session_string,
                                     api_id=API_ID,
                                     api_hash=API_HASH,
-                                    in_memory=True
+                                    in_memory=True,
+                                    device_model=data.get("device_model") or "Atlas",   # ✅ [تغییر] دستگاه ثابت = رفع لاگ‌اوت
+                                    system_version=data.get("system_version") or "1.0",     # ✅ [تغییر]
+                                    app_version=data.get("app_version") or "Atlas Self"        # ✅ [تغییر] نام نسخه/برند
                                 )
                                 register_handlers(client, uid)
                                 await client.start()
@@ -1192,7 +1195,7 @@ async def main():
                             await running_clients[uid].stop()
                         except: pass
                         del running_clients[uid]
-                        
+
             await asyncio.sleep(60)
         except Exception as e:
             print(f"Main Loop Error: {e}")
