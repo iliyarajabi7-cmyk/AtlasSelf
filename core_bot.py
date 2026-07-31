@@ -1179,16 +1179,16 @@ async def main():
                                     in_memory=True,
                                     device_model=data.get("device_model") or "Atlas",   # ✅ [تغییر] دستگاه ثابت = رفع لاگ‌اوت
                                     system_version=data.get("system_version") or "1.0",     # ✅ [تغییر]
-                                    app_version=data.get("app_version") or "Atlas Self"        # ✅ [تغییر] نام نسخه/برند
+                                    app_version=data.get("app_version") or "Atlas Self 1.0.0"        # ✅ [تغییر] نام نسخه/برند
                                 )
                                 register_handlers(client, uid)
                                 await client.start()
                                 running_clients[uid] = client
                                 loop.create_task(background_tasks(client, uid))
                             except Exception as e:
-                                print(f"Error starting client {uid}: {e}")
-                                db[uid_str]["status"] = "paused"
-                                save_db(db)
+                                # ✅ [تغییر] دلیلِ دقیقِ خطا را چاپ کن و سلف را «دائمی» متوقف نکن؛ در دور بعد دوباره تلاش می‌شود
+                                # اگر سلف به core وصل نمی‌شود، در لاگِ Render دنبالِ عبارت «CORE START FAIL» بگرد؛ متنِ خطا علتِ اصلی را می‌گوید (اغلب رد شدنِ سشن توسط تلگرام به‌خاطر api_id=6)
+                                print(f"❌ CORE START FAIL for {uid}: {repr(e)}")
                 else:
                     if uid in running_clients:
                         try:
