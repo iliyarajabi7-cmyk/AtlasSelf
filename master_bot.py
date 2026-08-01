@@ -1526,7 +1526,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             if db[str(user_id)].get("mah_balance", 0) <= 0:
                 return await callback_query.answer("❌ میلی‌آمپر کافی ندارید!", show_alert=True)
             db[str(user_id)]["status"] = "active"
-            db[str(user_id)]["last_drain_time"] = get_iran_time().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+            db[str(user_id)]["last_drain_time"] = int(time.time())  # ✅ [تغییر] باید عددِ یونیکس باشد، نه رشته! قبلاً رشتهٔ تاریخ ذخیره می‌شد و در core_bot عبارتِ now_ts - last_drain می‌شد int - str و کلِ حلقهٔ main کرش می‌کرد (Main Loop Error: unsupported operand type(s) for -: 'int' and 'str') → سلف هیچ‌وقت به اکانت وصل نمی‌شد
             save_db(db)
             await callback_query.answer("▶️ سلف روشن شد.", show_alert=True)
             await send_manage_self_menu(db, user_id, callback_query)
