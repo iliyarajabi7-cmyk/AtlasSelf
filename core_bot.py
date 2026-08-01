@@ -1147,6 +1147,11 @@ async def main():
                     data["last_drain_time"] = now_ts
                     needs_save = True
 
+                # ✅ [تغییر] خود‌ترمیم: اگر last_drain_time به هر دلیلی رشته باشد (رکوردهای قدیمیِ ساخته‌شده با نسخهٔ باگ‌دار)، به عددِ یونیکس تبدیل کن تا از کرشِ «int - str» جلوگیری شود
+                if not isinstance(data.get("last_drain_time"), (int, float)):
+                    data["last_drain_time"] = now_ts
+                    needs_save = True
+
                 last_drain = data["last_drain_time"]
 
                 if status == "active":
