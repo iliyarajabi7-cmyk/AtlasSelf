@@ -26,8 +26,8 @@ from pyrogram.errors import SessionPasswordNeeded
 
 # ✅ [تغییر] import config_seller حذف شد (بخش VPN فروشی)
 
-API_ID = 6
-API_HASH = "eb06d4abfb49dc3eeb1aeb98ae0f581e"
+API_ID = 39026745
+API_HASH = "effa71610042f50b0db8c276913e6e0b"
 BOT_TOKEN = "8726723140:AAEnazbn9GDuIFr13SYP6QhptWyQKOwyaF4"
 ADMIN_ID = 2025464333
 SUPPORT_ID = "@Im_Iliiya"
