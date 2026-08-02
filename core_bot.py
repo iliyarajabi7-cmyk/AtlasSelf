@@ -5,7 +5,7 @@ import time
 import threading
 import traceback
 import urllib.parse
-import re
+import re39026745
 import requests
 from datetime import datetime, timezone, timedelta
 from pyrogram import Client, filters, raw, enums
@@ -14,8 +14,8 @@ import edge_tts
 from gpytranslate import Translator
 from huggingface_hub import HfApi
 
-API_ID = 6
-API_HASH = "eb06d4abfb49dc3eeb1aeb98ae0f581e"
+API_ID = 39026745
+API_HASH = "effa71610042f50b0db8c276913e6e0b"
 DB_FILE = "database.json"
 
 HELPER_BOT_USERNAME = "InlineHelper_Bot" 
