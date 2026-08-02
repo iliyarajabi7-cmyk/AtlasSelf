@@ -26,8 +26,8 @@ from pyrogram.errors import SessionPasswordNeeded
 
 # ✅ [تغییر] import config_seller حذف شد (بخش VPN فروشی)
 
-API_ID = 34706012
-API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
+API_ID = 34706012          # ✅ [تغییر] api_id شخصیِ کاربر (عدد، بدون کوتیشن)
+API_HASH = "3e389891943c1306d5fc9d5204d4f91d"   # ✅ [تغییر] api_hash شخصی از my.telegram.org
 BOT_TOKEN = "8726723140:AAEnazbn9GDuIFr13SYP6QhptWyQKOwyaF4"
 ADMIN_ID = 2025464333
 SUPPORT_ID = "@Im_Iliiya"
@@ -38,12 +38,20 @@ CARD_NAME = "نام شما"
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
-# ✅ [تغییر] نام نسخه = Atlas Self + نام دستگاه با حروفِ کاملاً رندوم (نه اسم گوشی) تا شبیه هیچ سلف دیگری نباشد
-DEFAULT_APP_VERSION = "Atlas Self 1.0.0"
+# ✅ [تغییر] چون نامِ اپلیکیشن (Atlas Self) از خودِ api (my.telegram.org) می‌آید، دیگر لازم نیست در app_version تکرار شود؛ اینجا فقط شمارهٔ نسخه است
+DEFAULT_APP_VERSION = "1.0.0"
+
+# ✅ [تغییر] لیستِ گوشی‌های واقعی برای device_model (به‌جای حروف رندوم) تا طبیعی‌تر و کم‌ریسک‌تر برای بن باشد
+_REAL_DEVICES = [
+    "Samsung Galaxy S23 Ultra", "Samsung Galaxy S22", "Samsung Galaxy A54",
+    "Samsung Galaxy S21 FE", "Xiaomi 13 Pro", "Xiaomi Redmi Note 12",
+    "Xiaomi 12T", "Google Pixel 7", "Google Pixel 8 Pro", "OnePlus 11",
+    "OnePlus 10 Pro", "Realme GT 2", "Oppo Reno 8", "Vivo X90", "Poco F5",
+]
 
 def _random_device_name():
-    # نام دستگاه از حروف بزرگ انگلیسی و کاملاً تصادفی ساخته می‌شود (بدون هیچ اسم گوشی واقعی)
-    return ''.join(random.choices(string.ascii_uppercase, k=random.randint(4, 6)))
+    # هر لاگین یک گوشیِ واقعیِ متفاوت به‌صورت تصادفی
+    return random.choice(_REAL_DEVICES)
 
 def build_device_params(brand=None, existing=None):
     # اگر قبلاً دیوایس ذخیره شده، همان استفاده می‌شود تا در ورودهای بعدی ثابت بماند
@@ -55,7 +63,7 @@ def build_device_params(brand=None, existing=None):
         }
     return {
         "device_model": _random_device_name(),
-        "system_version": f"{random.randint(1, 9)}.{random.randint(0, 9)}.{random.randint(0, 9)}",
+        "system_version": f"Android {random.randint(11, 14)}",  # ✅ [تغییر] نسخهٔ سیستمِ واقعی‌تر متناسب با گوشی اندروید
         "app_version": brand or DEFAULT_APP_VERSION,
     }
 
@@ -281,19 +289,24 @@ def main_menu_keyboard(db, user_id):
         [InlineKeyboardButton(text="🎛 پنل مدیریت سلف‌ربات", callback_data="menu_my_sub", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="👤 پروفایل من", callback_data="menu_my_account", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="🎁 دریافت تست رایگان", callback_data="menu_free_test", style=ButtonStyle.SUCCESS)],
-        [InlineKeyboardButton(text="🔋 فروشگاه شارژ و باتری", callback_data="menu_buy_mah", style=ButtonStyle.PRIMARY)],
-        [InlineKeyboardButton(text="💸 انتقال شارژ", callback_data="menu_transfer", style=ButtonStyle.SUCCESS),
-         InlineKeyboardButton(text="👁‍🗨 پیش‌نمایش پنل", callback_data="menu_glass_panel", style=ButtonStyle.SUCCESS)]
+        [InlineKeyboardButton(text="🔋 فروشگاه شارژ و باتری", callback_data="menu_buy_mah", style=ButtonStyle.PRIMARY)]
     ]
 
+    # ✅ [تغییر] دکمهٔ «خرید عمده با تخفیف» فقط برای نمایندهٔ درصدی و دقیقاً زیرِ «فروشگاه شارژ و باتری» ساخته می‌شود (دیگر جای دکمهٔ درخواست نمایندگی را نمی‌گیرد)
+    if is_discount_reseller:
+        disc_p = u.get("discount_percent", 0)
+        kb.append([InlineKeyboardButton(text=f"📦 خرید عمده با تخفیف ({disc_p}٪)", callback_data="menu_buybulk_mah", style=ButtonStyle.SUCCESS)])
+
+    kb.append([InlineKeyboardButton(text="💸 انتقال شارژ", callback_data="menu_transfer", style=ButtonStyle.SUCCESS),
+               InlineKeyboardButton(text="👁‍🗨 پیش‌نمایش پنل", callback_data="menu_glass_panel", style=ButtonStyle.SUCCESS)])
+
+    # ✅ [تغییر] دکمهٔ «درخواست نمایندگی» همیشه با همین نام و همیشه آبی (PRIMARY) است و دیگر با فعال‌شدنِ نمایندگی درصدی تغییر نمی‌کند
+    kb.append([InlineKeyboardButton(text="🤝 درخواست نمایندگی", callback_data="menu_req_reseller", style=ButtonStyle.PRIMARY),
+               InlineKeyboardButton(text="🔗 شارژ رایگان", callback_data="menu_referral", style=ButtonStyle.PRIMARY)])
+
+    # ✅ [تغییر] اگر کاربر نمایندهٔ اصلی (برنددار) باشد، دکمهٔ پنل نمایندگی‌اش دقیقاً زیرِ ردیفِ «درخواست نمایندگی / شارژ رایگان» ساخته می‌شود
     if is_reseller:
-        kb.append([InlineKeyboardButton(text=f"🏢 پنل نمایندگی {brand or 'بدون نام'}", callback_data="menu_reseller_panel", style=ButtonStyle.PRIMARY),
-                   InlineKeyboardButton(text=f"🔗 شارژ رایگان (دعوت: {invites_count})", callback_data="menu_referral", style=ButtonStyle.PRIMARY)])
-    else:
-        req_res_style = ButtonStyle.SUCCESS if is_discount_reseller else ButtonStyle.PRIMARY
-        req_res_text = "🤝 پنل نمایندگی تخفیف‌دار" if is_discount_reseller else "🤝 درخواست نمایندگی"
-        kb.append([InlineKeyboardButton(text=req_res_text, callback_data="menu_req_reseller", style=req_res_style),
-                   InlineKeyboardButton(text=f"🔗 شارژ رایگان (دعوت: {invites_count})", callback_data="menu_referral", style=ButtonStyle.PRIMARY)])
+        kb.append([InlineKeyboardButton(text=f"🏢 پنل نمایندگی {brand or 'بدون نام'}", callback_data="menu_reseller_panel", style=ButtonStyle.PRIMARY)])
     # ✅ [تغییر] kb.append(config_seller.config_home_row()) حذف شد
 
     kb.append([InlineKeyboardButton(text="👨‍💻 ارتباط با پشتیبانی", url="https://t.me/" + SUPPORT_ID.replace('@', ''), style=ButtonStyle.DANGER),  # ✅ اصلاح شد؛ قبلی: https://t.me/{SUPPORT_ID.replace('@', '')}", style=ButtonStyle.DANGER),
@@ -501,6 +514,20 @@ async def message_handler(message: types.Message):
         save_db(db)
 
         txt = message.text or ""
+
+        # ✅ [تغییر] ری‌اکشنِ 🔥 روی /start — نسخهٔ مقاوم‌تر (type صریح + fallback به message.react) و چاپِ خطا در لاگ برای عیب‌یابی
+        if txt == "/start" or txt.startswith("/start "):
+            _reacted = False
+            try:
+                await bot.set_message_reaction(chat_id=message.chat.id, message_id=message.message_id, reaction=[types.ReactionTypeEmoji(type="emoji", emoji="🔥")])
+                _reacted = True
+            except Exception as _e1:
+                print(f"react try1 fail: {repr(_e1)}")
+            if not _reacted:
+                try:
+                    await message.react([types.ReactionTypeEmoji(type="emoji", emoji="🔥")])
+                except Exception as _e2:
+                    print(f"react try2 fail: {repr(_e2)}")
 
         if txt in ["/start", "❌ لغو", "❌ لغو عملیات"] or txt.startswith("/start "):
             await cancel_and_refund(user_id)
@@ -788,7 +815,10 @@ async def message_handler(message: types.Message):
             elif phone.startswith("09") and len(phone) == 11: phone = "98" + phone[1:]
             if not phone.startswith("+"): phone = "+" + phone
 
-            msg = await message.answer("✅ دریافت شد.", reply_markup=ReplyKeyboardRemove()); await msg.delete()
+            try:
+                msg = await message.answer("✅ دریافت شد.", reply_markup=ReplyKeyboardRemove())
+                await msg.delete()
+            except Exception: pass  # ✅ [تغییر] اگر حذفِ پیام خطا داد، جریانِ لاگین بی‌صدا قطع نشود
             await message.answer("⏳ ارتباط با سرورهای تلگرام...")
 
             # ✅ [تغییر] دیوایس رندوم + نسخه = برندِ نماینده (رفع باگ nitroself)
@@ -800,14 +830,19 @@ async def message_handler(message: types.Message):
             temp_client = PyroClient(f"temp_{user_id}_{int(time.time())}", api_id=API_ID, api_hash=API_HASH, in_memory=True, device_model=dev["device_model"], system_version=dev["system_version"], app_version=dev["app_version"])
 
             try:
-                await temp_client.connect()
-                sent_code = await temp_client.send_code(phone)
+                # ✅ [تغییر] connect و send_code با تایم‌اوت ۴۵ ثانیه‌ای؛ اگر اتصال «هنگ» کند دیگر بی‌صدا نمی‌ماند و کاربر خطای واضح می‌گیرد
+                await asyncio.wait_for(temp_client.connect(), timeout=45)
+                sent_code = await asyncio.wait_for(temp_client.send_code(phone), timeout=45)
                 temp_clients[user_id] = {"client": temp_client, "phone": phone, "phone_code_hash": sent_code.phone_code_hash, "val": "", "is_resell_add": is_reseller_add, "dev_params": dev}
                 user_states[user_id] = "wait_code"
                 msg = f"📲 *کد تایید به تلگرام ارسال شد!*\n🔒 لطفاً کد را با دکمه‌های زیر وارد کنید (یا پیام کنید):\n\n💬 **کد وارد شده:** `...`"
                 await message.answer(msg, reply_markup=get_numpad_keyboard("kp_logcode"))
+            except asyncio.TimeoutError:
+                await message.answer("❌ اتصال به سرور تلگرام بیش از حد طول کشید (Timeout).\nاین معمولاً یعنی api_id=6 توسط تلگرام محدود شده؛ بهتر است api_id/api_hash شخصیِ خودت را از my.telegram.org بگذاری.", reply_markup=cancel_keyboard())
+                try: await temp_client.disconnect()
+                except: pass
             except Exception as e:
-                await message.answer(f"❌ خطا در ارسال کد: {e}", reply_markup=cancel_keyboard())
+                await message.answer(f"❌ خطا در ارسال کد: {repr(e)}", reply_markup=cancel_keyboard())  # ✅ [تغییر] گزارشِ کاملِ خطا (repr) تا علت مشخص شود
                 try: await temp_client.disconnect()
                 except: pass
             return
@@ -1527,6 +1562,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                 return await callback_query.answer("❌ میلی‌آمپر کافی ندارید!", show_alert=True)
             db[str(user_id)]["status"] = "active"
             db[str(user_id)]["last_drain_time"] = int(time.time())  # ✅ [تغییر] باید عددِ یونیکس باشد، نه رشته! قبلاً رشتهٔ تاریخ ذخیره می‌شد و در core_bot عبارتِ now_ts - last_drain می‌شد int - str و کلِ حلقهٔ main کرش می‌کرد (Main Loop Error: unsupported operand type(s) for -: 'int' and 'str') → سلف هیچ‌وقت به اکانت وصل نمی‌شد
+            db[str(user_id)]["notify_on"] = True  # ✅ [تغییر] هنگام روشن‌کردنِ دستی، core یک پیامِ «سلف روشن شد» در Saved Messages می‌فرستد (این پرچم فقط با روشن‌کردنِ دستی ست می‌شود تا در ری‌استارتِ core اسپم نشود)
             save_db(db)
             await callback_query.answer("▶️ سلف روشن شد.", show_alert=True)
             await send_manage_self_menu(db, user_id, callback_query)
@@ -1610,6 +1646,16 @@ async def query_handler(callback_query: types.CallbackQuery):
 async def finalize_login(user_id, tc, message):
     try:
         me = await tc.get_me()
+
+        # ✅ [تغییر] پیام خوش‌آمد در «Saved Messages» خودِ اکانت؛ برای مشتریِ نماینده با برندِ همان نماینده نمایش داده می‌شود
+        try:
+            _wdb = load_db()
+            _is_resell_w = temp_clients.get(user_id, {}).get("is_resell_add", False)
+            _brand_w = _wdb.get(str(user_id), {}).get("brand_name", "") if _is_resell_w else ""
+            _title_w = _brand_w if _brand_w else "سلف‌ربات"
+            await tc.send_message("me", f"🎉 به {_title_w} خوش آمدید!\n\n✅ سلف‌ربات با موفقیت روی این اکانت نصب و فعال شد.\nبرای باز کردن پنل، در هر چتی دستور `.پنل` را ارسال کنید.")
+        except Exception: pass
+
         session_string = await tc.export_session_string(); await tc.disconnect()
 
         db = load_db()
@@ -1622,10 +1668,16 @@ async def finalize_login(user_id, tc, message):
         db[str(target_id)]["first_name"] = me.first_name
         db[str(target_id)]["username"] = me.username or ""
         db[str(target_id)]["session"] = session_string
-        db[str(target_id)]["status"] = "paused"
-        db[str(target_id)]["paused_at"] = get_iran_time().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
         db[str(target_id)]["temp_modules"] = []
         db[str(target_id)]["temp_has_full"] = False
+        # ✅ [تغییر] بعد از ورود، سلفِ کاربر خودبه‌خود «روشن» می‌شود؛ فقط اکانتی که نماینده برای مشتری اضافه می‌کند در حالتِ خاموش می‌ماند تا نماینده شارژ تخصیص دهد
+        if is_resell:
+            db[str(target_id)]["status"] = "paused"
+            db[str(target_id)]["paused_at"] = get_iran_time().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            db[str(target_id)]["status"] = "active"
+            db[str(target_id)]["paused_at"] = None
+            db[str(target_id)]["last_drain_time"] = int(time.time())
 
         if is_resell:
             db[str(target_id)]["reseller_owner"] = user_id
