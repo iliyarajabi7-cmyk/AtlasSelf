@@ -1113,6 +1113,7 @@ def register_handlers(app, uid):
             except: pass
 
 running_clients = {}
+bg_tasks = {}  # ✅ [تغییر] نگه‌داشتنِ تسکِ پس‌زمینهٔ هر سلف تا هنگام خاموش‌کردن بتوان آن را واقعاً متوقف کرد
 
 def hide_annoying_errors(loop, context):
     if "Peer id invalid" not in str(context.get("exception")): loop.default_exception_handler(context)
@@ -1184,12 +1185,18 @@ async def main():
                                     in_memory=True,
                                     device_model=data.get("device_model") or "Atlas",   # ✅ [تغییر] دستگاه ثابت = رفع لاگ‌اوت
                                     system_version=data.get("system_version") or "1.0",     # ✅ [تغییر]
-                                    app_version=data.get("app_version") or "Atlas Self 1.0.0"        # ✅ [تغییر] نام نسخه/برند
+                                    app_version=data.get("app_version") or "1.0.0"        # ✅ [تغییر] فقط شمارهٔ نسخه؛ نامِ اپ از api می‌آید
                                 )
                                 register_handlers(client, uid)
                                 await client.start()
                                 running_clients[uid] = client
-                                loop.create_task(background_tasks(client, uid))
+                                bg_tasks[uid] = loop.create_task(background_tasks(client, uid))  # ✅ [تغییر] تسکِ پس‌زمینه ذخیره می‌شود تا هنگام خاموش‌کردن کنسل شود
+                                # ✅ [تغییر] فقط وقتی کاربر دستی سلف را روشن کرده (پرچم notify_on)، یک پیامِ «سلف روشن شد» در Saved Messages می‌آید (بدونِ برند)
+                                if data.get("notify_on"):
+                                    try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
+                                    except Exception: pass
+                                    data["notify_on"] = False
+                                    save_db(db)
                             except Exception as e:
                                 # ✅ [تغییر] دلیلِ دقیقِ خطا را چاپ کن و سلف را «دائمی» متوقف نکن؛ در دور بعد دوباره تلاش می‌شود
                                 # اگر سلف به core وصل نمی‌شود، در لاگِ Render دنبالِ عبارت «CORE START FAIL» بگرد؛ متنِ خطا علتِ اصلی را می‌گوید (اغلب رد شدنِ سشن توسط تلگرام به‌خاطر api_id=6)
@@ -1200,6 +1207,11 @@ async def main():
                             await running_clients[uid].stop()
                         except: pass
                         del running_clients[uid]
+                        # ✅ [تغییر] تسکِ پس‌زمینهٔ همان سلف هم کنسل می‌شود؛ در غیر این صورت سلف در حالتِ «خاموش» عملاً به کار ادامه می‌داد
+                        _t = bg_tasks.pop(uid, None)
+                        if _t is not None:
+                            try: _t.cancel()
+                            except: pass
 
             await asyncio.sleep(60)
         except Exception as e:
