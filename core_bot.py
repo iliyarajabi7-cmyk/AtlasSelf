@@ -14,8 +14,8 @@ import edge_tts
 from gpytranslate import Translator
 from huggingface_hub import HfApi
 
-API_ID = 39026745
-API_HASH = "effa71610042f50b0db8c276913e6e0b"
+API_ID = 34706012
+API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
 DB_FILE = "database.json"
 
 HELPER_BOT_USERNAME = "InlineHelper_Bot" 
