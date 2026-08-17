@@ -15,7 +15,7 @@ from aiogram.types import (
     CallbackQuery
 )
 
-BOT_TOKEN = "8946302310:AAErar2ykfD58Xuq4fLrhF9USnaWG4MVIJ0"
+BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfTW4"
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
@@ -79,6 +79,9 @@ def get_categories_keyboard(user_id):
                 kb_row.append(InlineKeyboardButton(text=btn_name, callback_data=f"{btn_key}|{user_id}", style=row_style))
             kb.append(kb_row)
             
+        # --- اضافه شدن دکمه ایموجی پریمیوم ---
+        kb.append([InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary")])
+        
         kb.append([InlineKeyboardButton(text="ماشین حساب", callback_data=f"calc_main|{user_id}", style="danger")])
         kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"back|{user_id}", style="danger")])
         return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -326,7 +329,38 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_textmode"], reply_markup=get_textmode_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
-            # --- بخش‌های جدید ---
+            # --- بخش ایموجی پریمیوم ---
+            elif action == "p_premium_emoji":
+                status = db.get(str(owner_id), {}).get("premium_emoji_status", False)
+                btn_text = "🟢 روشن" if status else "🔴 خاموش"
+                btn_style = "success" if status else "danger"
+                
+                kb = [
+                    [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
+                    [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+                ]
+                text = "✨ <b>ایموجی پریمیوم</b>\n\nتوی اکانت های بدون پریمیوم از ایموجی پریمیوم استفاده کن\n\nدستور:\n<code>. ثبت ایموجی (ایموجی پریمیوم) (ایموجی عادی)</code>"
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+
+            elif action == "premium_emoji_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                current = db[str(owner_id)].get("premium_emoji_status", False)
+                db[str(owner_id)]["premium_emoji_status"] = not current
+                save_db(db)
+                
+                status = not current
+                btn_text = "🟢 روشن" if status else "🔴 خاموش"
+                btn_style = "success" if status else "danger"
+                
+                kb = [
+                    [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
+                    [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+                ]
+                text = "✨ <b>ایموجی پریمیوم</b>\n\nتوی اکانت های بدون پریمیوم از ایموجی پریمیوم استفاده کن\n\nدستور:\n<code>. ثبت ایموجی (ایموجی پریمیوم) (ایموجی عادی)</code>"
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+            # ---------------------------
+
+            # --- بخش‌های قبلی ---
             elif action == "p_expire":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_expire_text(owner_id, db), reply_markup=get_back_button(owner_id), parse_mode=ParseMode.HTML)
 
