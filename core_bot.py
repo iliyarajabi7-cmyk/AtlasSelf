@@ -19,7 +19,7 @@ API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
 DB_FILE = "database.json"
 
 # ⚠️ بسیار مهم: یوزرنیم ربات پنل خودتان را (بدون @) دقیقاً داخل کوتیشن‌های پایین قرار دهید تا دستور .پنل کار کند!
-HELPER_BOT_USERNAME = "InlineHelper_Bot" 
+HELPER_BOT_USERNAME = "AtlasInlineBot" 
 
 REPO_ID = "SnowBig/SellerDB" 
 HF_TOKEN = os.environ.get("HF_TOKEN")
