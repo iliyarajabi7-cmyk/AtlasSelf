@@ -18,7 +18,7 @@ API_ID = 34706012
 API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
 DB_FILE = "database.json"
 
-HELPER_BOT_USERNAME = "InlineHelper_Bot" 
+HELPER_BOT_USERNAME = "AtlasInlineBot" 
 REPO_ID = "SnowBig/SellerDB" 
 HF_TOKEN = os.environ.get("HF_TOKEN")
 
