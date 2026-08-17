@@ -211,20 +211,33 @@ PANEL_TEXTS = {
 
 @dp.inline_query()
 async def inline_helper_query(inline_query: InlineQuery):
-    if "panel" in inline_query.query.lower():
+    query_text = inline_query.query
+    
+    if query_text.lower() == "panel":
         owner_id = inline_query.from_user.id
         result = InlineQueryResultArticle(
             id="panel_main",
             title="پنل مدیریت سلف‌ربات", 
             input_message_content=InputTextMessageContent(
-                message_text="🤖 <b>داشبورد مدیریت سوپر سلف‌ربات VIP</b> 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇",
+                message_text="🤖 داشبورد مدیریت سوپر سلف‌ربات VIP 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇",
                 parse_mode=ParseMode.HTML
             ), 
             reply_markup=get_entry_keyboard(owner_id)
         )
         await inline_query.answer([result], cache_time=1)
-
-calc_sessions = {}
+        
+    elif query_text.startswith("emoji|"):
+        # جدا کردن متن پیام حاوی ایموجی
+        text_to_send = query_text.split("emoji|", 1)[1]
+        result = InlineQueryResultArticle(
+            id="premium_emoji_msg",
+            title="ارسال پیام پریمیوم",
+            input_message_content=InputTextMessageContent(
+                message_text=text_to_send,
+                parse_mode=ParseMode.HTML
+            )
+        )
+        await inline_query.answer([result], cache_time=1)
 
 @dp.callback_query()
 async def helper_callback_handler(callback_query: CallbackQuery):
