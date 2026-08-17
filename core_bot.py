@@ -18,7 +18,9 @@ API_ID = 34706012
 API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
 DB_FILE = "database.json"
 
-HELPER_BOT_USERNAME = "AtlasInlineBot" 
+# ⚠️ بسیار مهم: یوزرنیم ربات پنل خودتان را (بدون @) دقیقاً داخل کوتیشن‌های پایین قرار دهید تا دستور .پنل کار کند!
+HELPER_BOT_USERNAME = "InlineHelper_Bot" 
+
 REPO_ID = "SnowBig/SellerDB" 
 HF_TOKEN = os.environ.get("HF_TOKEN")
 
@@ -155,6 +157,14 @@ async def background_tasks(app, uid):
                 settings["tabchi_status"] = db_u["tabchi_status"]
             if "locks_pv" in db_u:
                 settings["locks"]["pv"] = db_u["locks_pv"]
+                
+            # 🔄 همگام‌سازی وضعیت و هدف ایموجی پریمیوم از دیتابیس 
+            if "premium_emoji_status" in db_u:
+                settings["premium_emoji_status"] = db_u["premium_emoji_status"]
+            if "premium_emoji_target" in db_u:
+                settings["premium_emoji_target"] = db_u["premium_emoji_target"]
+            if "premium_emoji_trigger" in db_u:
+                settings["premium_emoji_trigger"] = db_u["premium_emoji_trigger"]
 
             USER_SETTINGS[uid] = settings
 
@@ -193,7 +203,10 @@ def register_handlers(app, uid):
             "locks": {"pv": False, "groups": {}}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": {},
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": None, "action_group": None, "muted_users": {},
-            "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None
+            "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None,
+            "premium_emoji_status": db_initial.get("premium_emoji_status", False),
+            "premium_emoji_target": db_initial.get("premium_emoji_target", ""),
+            "premium_emoji_trigger": db_initial.get("premium_emoji_trigger", "")
         }
 
     async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT):
@@ -1094,12 +1107,45 @@ def register_handlers(app, uid):
                 else: await app.send_message(message.chat.id, msg_text)
             except: pass
 
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا"], prefixes=[".", "/", ""]))
+    # --- 🔵 هندلر جدید برای دستور ثبت ایموجی پریمیوم ---
+    @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
+    async def premium_emoji_register(client, message):
+        parts = message.text.split()
+        if len(parts) >= 4 and parts[1] == "ایموجی":
+            premium = parts[2]
+            normal = parts[3]
+            
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["premium_emoji_status"] = True
+            db[str(uid)]["premium_emoji_target"] = premium
+            db[str(uid)]["premium_emoji_trigger"] = normal
+            save_db(db)
+            
+            USER_SETTINGS[uid]["premium_emoji_status"] = True
+            USER_SETTINGS[uid]["premium_emoji_target"] = premium
+            USER_SETTINGS[uid]["premium_emoji_trigger"] = normal
+            
+            await safe_edit(message, f"✨ **ایموجی پریمیوم ثبت و فعال شد!**\n\nهر زمان در متن‌های خود ایموجی {normal} رو بفرستی، سلف‌بات در کسری از ثانیه اون رو به {premium} تبدیل میکنه.")
+        else:
+            await safe_edit(message, "❌ فرمت دستور اشتباه است. مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم) (ایموجی عادی)`\n\nمثال عملی:\n`. ثبت ایموجی 🌟 ⭐`")
+
+    # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
-        if not has_perm(uid, "p_textmode"): return
-        m = USER_SETTINGS[uid]["text_mode"]
-        if m and not message.text.startswith((".", "/")):
-            txt = message.text
+        s = USER_SETTINGS[uid]
+        m = s.get("text_mode")
+        txt = message.text
+        edited = False
+        
+        # ۱. ابتدا تبدیل ایموجی پریمیوم (بدون محدودیت)
+        if s.get("premium_emoji_status") and s.get("premium_emoji_trigger") and s.get("premium_emoji_target"):
+            if s["premium_emoji_trigger"] in txt:
+                txt = txt.replace(s["premium_emoji_trigger"], s["premium_emoji_target"])
+                edited = True
+
+        # ۲. سپس در صورت روشن بودن تکست مود، اعمال استایل (نیاز به پرمیشن)
+        if has_perm(uid, "p_textmode") and m and not message.text.startswith((".", "/")):
             if m == "بولد": fmt = f"<b>{txt}</b>"; parse_mode = enums.ParseMode.HTML
             elif m == "کج": fmt = f"<i>{txt}</i>"; parse_mode = enums.ParseMode.HTML
             elif m == "مونو": fmt = f"<code>{txt}</code>"; parse_mode = enums.ParseMode.HTML
@@ -1107,13 +1153,19 @@ def register_handlers(app, uid):
             elif m == "زیرخط": fmt = f"<u>{txt}</u>"; parse_mode = enums.ParseMode.HTML
             elif m == "اسپویلر": fmt = f"||{txt}||"; parse_mode = enums.ParseMode.MARKDOWN
             elif m == "نقل‌قول": fmt = f"```{txt}```"; parse_mode = enums.ParseMode.MARKDOWN
-            elif m == "link": fmt = f"<a href='{USER_SETTINGS[uid].get('text_link', '')}'>{txt}</a>"; parse_mode = enums.ParseMode.HTML
+            elif m == "link": fmt = f"<a href='{s.get('text_link', '')}'>{txt}</a>"; parse_mode = enums.ParseMode.HTML
             else: fmt = txt; parse_mode = enums.ParseMode.DEFAULT
+            
             try: await message.edit_text(fmt, disable_web_page_preview=True, parse_mode=parse_mode)
+            except: pass
+            
+        elif edited:
+            # اگر تکست مود خاموش بود ولی ایموجی پریمیوم نیاز به ادیت داشت:
+            try: await message.edit_text(txt, disable_web_page_preview=True)
             except: pass
 
 running_clients = {}
-bg_tasks = {}  # ✅ [تغییر] نگه‌داشتنِ تسکِ پس‌زمینهٔ هر سلف تا هنگام خاموش‌کردن بتوان آن را واقعاً متوقف کرد
+bg_tasks = {}  
 
 def hide_annoying_errors(loop, context):
     if "Peer id invalid" not in str(context.get("exception")): loop.default_exception_handler(context)
@@ -1148,7 +1200,6 @@ async def main():
                     data["last_drain_time"] = now_ts
                     needs_save = True
 
-                # ✅ [تغییر] خود‌ترمیم: اگر last_drain_time به هر دلیلی رشته باشد (رکوردهای قدیمیِ ساخته‌شده با نسخهٔ باگ‌دار)، به عددِ یونیکس تبدیل کن تا از کرشِ «int - str» جلوگیری شود
                 if not isinstance(data.get("last_drain_time"), (int, float)):
                     data["last_drain_time"] = now_ts
                     needs_save = True
@@ -1183,23 +1234,20 @@ async def main():
                                     api_id=API_ID,
                                     api_hash=API_HASH,
                                     in_memory=True,
-                                    device_model=data.get("device_model") or "Atlas",   # ✅ [تغییر] دستگاه ثابت = رفع لاگ‌اوت
-                                    system_version=data.get("system_version") or "1.0",     # ✅ [تغییر]
-                                    app_version=data.get("app_version") or "1.0.0"        # ✅ [تغییر] فقط شمارهٔ نسخه؛ نامِ اپ از api می‌آید
+                                    device_model=data.get("device_model") or "Atlas",  
+                                    system_version=data.get("system_version") or "1.0",     
+                                    app_version=data.get("app_version") or "1.0.0"       
                                 )
                                 register_handlers(client, uid)
                                 await client.start()
                                 running_clients[uid] = client
-                                bg_tasks[uid] = loop.create_task(background_tasks(client, uid))  # ✅ [تغییر] تسکِ پس‌زمینه ذخیره می‌شود تا هنگام خاموش‌کردن کنسل شود
-                                # ✅ [تغییر] فقط وقتی کاربر دستی سلف را روشن کرده (پرچم notify_on)، یک پیامِ «سلف روشن شد» در Saved Messages می‌آید (بدونِ برند)
+                                bg_tasks[uid] = loop.create_task(background_tasks(client, uid))  
                                 if data.get("notify_on"):
                                     try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
                                     except Exception: pass
                                     data["notify_on"] = False
                                     save_db(db)
                             except Exception as e:
-                                # ✅ [تغییر] دلیلِ دقیقِ خطا را چاپ کن و سلف را «دائمی» متوقف نکن؛ در دور بعد دوباره تلاش می‌شود
-                                # اگر سلف به core وصل نمی‌شود، در لاگِ Render دنبالِ عبارت «CORE START FAIL» بگرد؛ متنِ خطا علتِ اصلی را می‌گوید (اغلب رد شدنِ سشن توسط تلگرام به‌خاطر api_id=6)
                                 print(f"❌ CORE START FAIL for {uid}: {repr(e)}")
                 else:
                     if uid in running_clients:
@@ -1207,7 +1255,6 @@ async def main():
                             await running_clients[uid].stop()
                         except: pass
                         del running_clients[uid]
-                        # ✅ [تغییر] تسکِ پس‌زمینهٔ همان سلف هم کنسل می‌شود؛ در غیر این صورت سلف در حالتِ «خاموش» عملاً به کار ادامه می‌داد
                         _t = bg_tasks.pop(uid, None)
                         if _t is not None:
                             try: _t.cancel()
