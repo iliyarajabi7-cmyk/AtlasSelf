@@ -7,6 +7,7 @@ import traceback
 import urllib.parse
 import re
 import requests
+import html
 from datetime import datetime, timezone, timedelta
 from pyrogram import Client, filters, raw, enums
 from pyrogram.errors import FloodWait, UserNotParticipant, AuthKeyUnregistered, SessionExpired
@@ -38,20 +39,6 @@ FONTS[7] = "0123456789".translate(str.maketrans("0123456789", "⓪①②③④�
 FONTS[8] = "0123456789".translate(str.maketrans("0123456789", "𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡"))
 FONTS[9] = "0123456789".translate(str.maketrans("0123456789", "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"))
 FONTS[10] = "0123456789".translate(str.maketrans("0123456789", "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿"))
-
-# نگاشت حالت‌های تکست به کد کوتاه، برای عبور امن از طریق کوئری اینلاین ربات پنل
-MODE_CODE_MAP = {
-    "بولد": "b", "کج": "i", "مونو": "c", "خط‌خورده": "s",
-    "زیرخط": "u", "اسپویلر": "sp", "نقل‌قول": "q", "link": "link"
-}
-
-# استخراج زیررشته با آفست/طول UTF-16 (استاندارد تلگرام برای entity.offset/length)، تا سرراست ایموجی‌های خارج از BMP (اکثر ایموجی‌ها) درست دربیان
-def utf16_slice(text, offset, length):
-    try:
-        raw = text.encode("utf-16-le")
-        return raw[offset * 2:(offset + length) * 2].decode("utf-16-le")
-    except Exception:
-        return text
 
 ACTION_MAP = {"تایپ": enums.ChatAction.TYPING, "ویس": enums.ChatAction.RECORD_AUDIO, "عکس": enums.ChatAction.UPLOAD_PHOTO, "ویدیو": enums.ChatAction.UPLOAD_VIDEO, "گرد": enums.ChatAction.RECORD_VIDEO_NOTE, "سند": enums.ChatAction.UPLOAD_DOCUMENT, "بازی": enums.ChatAction.PLAYING, "استیکر": enums.ChatAction.CHOOSE_STICKER}
 
@@ -158,7 +145,6 @@ async def background_tasks(app, uid):
             else:
                 settings["bio_base_captured"] = False
 
-            # 🔄 همگام‌سازی زنده‌ی تنظیمات پنل شیشه‌ای با حافظه‌ی در حال اجرا (رفع باگ اصلی)
             if "guardian_config" in db_u:
                 settings["guardian"] = db_u["guardian_config"]
             if "text_mode" in db_u:
@@ -172,7 +158,6 @@ async def background_tasks(app, uid):
             if "locks_pv" in db_u:
                 settings["locks"]["pv"] = db_u["locks_pv"]
                 
-            # 🔄 همگام‌سازی نقشه‌ی ایموجی‌های پریمیوم از دیتابیس (چندجفتی)
             if "premium_emoji_status" in db_u:
                 settings["premium_emoji_status"] = db_u["premium_emoji_status"]
             if "premium_emoji_map" in db_u:
@@ -237,7 +222,8 @@ def register_handlers(app, uid):
         try:
             results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, "panel")
             if not results.results: return await safe_edit(message, f"❌ ربات پنل (`{HELPER_BOT_USERNAME}`) پاسخ نداد!\nمطمئن شوید Inline Mode در BotFather روشن است.")
-            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id); await message.delete()
+            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+            await message.delete()
         except Exception as e: await safe_edit(message, f"⚠️ **خطا:**\n`{e}`\n\n💡 یوزرنیم ربات پنل را بررسی کنید.")
 
     @app.on_message(filters.me & filters.command("انقضا", prefixes="."))
@@ -1118,10 +1104,7 @@ def register_handlers(app, uid):
                 else: await app.send_message(message.chat.id, msg_text)
             except: pass
 
-    # --- 🔵 هندلر ثبت ایموجی پریمیوم (شناسه واقعی از ریپلای گرفته میشه، نه از تایپ خود سلف) ---
-    # چرا ریپلای؟ چون وقتی خودِ اکانت (غیرپرمیوم) مستقیماً پیامی حاوی ایموجی پریمیوم می‌سازه و می‌فرسته،
-    # سرور تلگرام entity ایموجی پریمیوم رو حذف می‌کنه و فقط ایموجی فالبک (معمولی) باقی می‌مونه.
-    # اما وقتی به یه پیام از قبل موجود (که entity واقعیش سالمه) ریپلای می‌کنیم، entity دست‌نخورده می‌مونه.
+    # --- 🔵 هندلر ثبت ایموجی پریمیوم (چندجفتی + استخراج شناسه واقعی از entity) ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
         parts = message.text.split()
@@ -1136,37 +1119,23 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_status"] = False
             return await safe_edit(message, "🧹 تمام ایموجی‌های پریمیوم ثبت‌شده پاک شدند.")
 
-        if len(parts) >= 3 and parts[1] == "ایموجی":
-            normal_word = parts[2]
-            pick_index = 0
-            if len(parts) >= 4 and parts[3].isdigit():
-                pick_index = int(parts[3]) - 1
+        if len(parts) >= 4 and parts[1] == "ایموجی":
+            premium_word = parts[2]
+            normal_word = parts[3]
 
-            reply = message.reply_to_message
-            if not reply:
+            custom_id = None
+            for entity in (message.entities or []):
+                if entity.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                    custom_id = entity.custom_emoji_id
+                    break
+
+            if not custom_id:
                 return await safe_edit(
                     message,
-                    "❌ **باید ریپلای کنی!**\n\n"
-                    "روی هر پیامی که ایموجی پریمیوم *واقعی* توشه ریپلای کن (پیام خودت، یه کانال، یه ربات، فرقی نداره) و بعد بنویس:\n"
-                    "`. ثبت ایموجی (ایموجی ساده)`\n\n"
-                    "مثال:\n(روی پیام حاوی ایموجی پریمیوم ریپلای کن)\n`. ثبت ایموجی 🤣`\n\n"
-                    "اگه چند تا ایموجی پریمیوم توی همون پیام ریپلای‌شده هست و می‌خوای دومی رو بگیری:\n`. ثبت ایموجی 🤣 2`"
+                    "❌ **ایموجی پریمیوم واقعی شناسایی نشد!**\n\n"
+                    "ایموجی هدف باید یک ایموجی پریمیوم *واقعی* باشه (کپی‌شده از یک پیام/کیبورد پریمیوم)، نه یک ایموجی معمولی که خودت تایپ کردی. تایپ مستقیم، شناسه‌ی سرور رو همراه نداره.\n\n"
+                    "مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)`"
                 )
-
-            reply_text = reply.text or reply.caption or ""
-            reply_entities = list(reply.entities or []) + list(reply.caption_entities or [])
-            custom_entities = [e for e in reply_entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI]
-
-            if not custom_entities or pick_index < 0 or pick_index >= len(custom_entities):
-                return await safe_edit(
-                    message,
-                    "❌ توی پیامی که روش ریپلای کردی، ایموجی پریمیوم (با این شماره) پیدا نشد.\n\n"
-                    "مطمئن شو پیام واقعاً یه ایموجی پریمیوم واقعی توشه، نه ایموجی معمولی."
-                )
-
-            entity = custom_entities[pick_index]
-            custom_id = entity.custom_emoji_id
-            fallback_char = utf16_slice(reply_text, entity.offset, entity.length) or normal_word
 
             db = load_db()
             if str(uid) not in db: db[str(uid)] = {}
@@ -1174,7 +1143,7 @@ def register_handlers(app, uid):
             if normal_word not in emap and len(emap) >= 20:
                 return await safe_edit(message, "❌ حداکثر ۲۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
 
-            emap[normal_word] = {"id": custom_id, "fallback": fallback_char}
+            emap[normal_word] = {"id": custom_id, "fallback": premium_word}
             db[str(uid)]["premium_emoji_map"] = emap
             db[str(uid)]["premium_emoji_status"] = True
             save_db(db)
@@ -1182,12 +1151,13 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_map"] = emap
             USER_SETTINGS[uid]["premium_emoji_status"] = True
 
-            # تلاش برای فرستادن تاییدیه از طریق ربات پنل تا خودِ ایموجی پریمیوم واقعی رو همینجا ببینی (نه فالبک)
-            confirm_raw = f"✅ ثبت شد: {normal_word} ➜ {fallback_char}  |  تعداد فعال: {len(emap)}"
+            success_html = f"✨ <b>ثبت شد!</b>\n\nهر وقت {html.escape(normal_word)} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش <tg-emoji emoji-id=\"{custom_id}\">{html.escape(premium_word)}</tg-emoji> پریمیوم واقعی میره.\n\n📌 تعداد جفت‌های فعال: {len(emap)}"
+            
             try:
-                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"pmoji|none||{confirm_raw}")
+                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji|{success_html}")
                 if results.results:
-                    await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+                    reply_id = message.reply_to_message_id if message.reply_to_message else None
+                    await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
                     await message.delete()
                     return
             except Exception:
@@ -1195,17 +1165,13 @@ def register_handlers(app, uid):
 
             await safe_edit(
                 message,
-                f"✨ **ثبت شد!** (پیش‌نمایش پریمیومش به‌خاطر عدم پاسخ ربات پنل نمایش داده نشد ولی ذخیره شد)\n\n"
-                f"هر وقت {normal_word} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش ایموجی پریمیوم واقعی میره.\n\n"
-                f"📌 تعداد جفت‌های فعال: {len(emap)}"
+                f"✨ **ثبت شد!**\n\nهر وقت {normal_word} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش {premium_word} پریمیوم واقعی میره.\n\n📌 تعداد جفت‌های فعال: {len(emap)}"
             )
         else:
             await safe_edit(
                 message,
-                "❌ فرمت دستور اشتباهه.\n\n"
-                "۱. روی پیامی که ایموجی پریمیوم واقعی توشه ریپلای کن\n"
-                "۲. بعد بنویس:\n`. ثبت ایموجی (ایموجی ساده)`\n\n"
-                "مثال عملی:\n(ریپلای روی پیام حاوی 🌟 پریمیوم)\n`. ثبت ایموجی ⭐`\n\n"
+                "❌ فرمت دستور اشتباهه. مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)`\n\n"
+                "مثال عملی:\n`. ثبت ایموجی 🌟 ⭐`\n\n"
                 "برای پاکسازی همه:\n`. ثبت ایموجی پاکسازی`"
             )
 
@@ -1217,17 +1183,35 @@ def register_handlers(app, uid):
         txt = message.text
         emap = s.get("premium_emoji_map") or {}
 
-        # ۱. آیا این متن شامل یکی از ایموجی‌های ساده‌ی ثبت‌شده هست؟
-        has_premium_trigger = bool(s.get("premium_emoji_status")) and any(trg and trg in txt for trg in emap.keys())
+        has_premium_trigger = False
+        if s.get("premium_emoji_status"):
+            for trg in emap.keys():
+                if trg in txt:
+                    has_premium_trigger = True
+                    break
 
         if has_premium_trigger:
-            # ⚠️ روی اکانت غیرپرمیوم، ادیت مستقیم پیام با ایموجی پریمیوم توسط خود کاربر رد میشه و به فالبک معمولی برمیگرده.
-            # پس باید پیام از طریق ربات پنل (inline) با برچسب via ارسال بشه، چون بات همیشه اجازه‌ی ارسال کاستوم ایموجی رو داره.
-            apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
-            mode_code = MODE_CODE_MAP.get(m, "none") if apply_mode else "none"
-            link = s.get("text_link", "") if (mode_code == "link" and apply_mode) else ""
+            safe_txt = html.escape(txt)
+            for trg, info in emap.items():
+                if trg in txt:
+                    safe_trg = html.escape(trg)
+                    fb = html.escape(info.get("fallback") or trg)
+                    eid = info.get("id")
+                    tg_html = f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>'
+                    safe_txt = safe_txt.replace(safe_trg, tg_html)
 
-            query = f"pmoji|{mode_code}|{link}|{txt}"
+            apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
+            if apply_mode:
+                if m == "بولد": safe_txt = f"<b>{safe_txt}</b>"
+                elif m == "کج": safe_txt = f"<i>{safe_txt}</i>"
+                elif m == "مونو": safe_txt = f"<code>{safe_txt}</code>"
+                elif m == "خط‌خورده": safe_txt = f"<s>{safe_txt}</s>"
+                elif m == "زیرخط": safe_txt = f"<u>{safe_txt}</u>"
+                elif m == "اسپویلر": safe_txt = f"<tg-spoiler>{safe_txt}</tg-spoiler>"
+                elif m == "نقل‌قول": safe_txt = f"<blockquote>{safe_txt}</blockquote>"
+                elif m == "لینکدار": safe_txt = f"<a href='{html.escape(s.get('text_link', ''), quote=True)}'>{safe_txt}</a>"
+
+            query = f"emoji|{safe_txt}"
             if len(query) > 250:
                 try:
                     await message.edit_text(txt + "\n\n⚠️ (متن طولانی‌تره از سقف ارسال ایموجی پریمیوم، بدون تبدیل ارسال شد)", disable_web_page_preview=True)
@@ -1237,13 +1221,14 @@ def register_handlers(app, uid):
             try:
                 results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, query)
                 if results.results:
-                    await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+                    reply_id = message.reply_to_message_id if message.reply_to_message else None
+                    await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
                     await message.delete()
                     return
-            except Exception:
-                pass  # اگه رله با ربات پنل شکست خورد، میره پایین و فقط استایل معمولی روی متن اصلی اعمال میشه
+            except Exception as e:
+                pass
 
-        # ۲. حالت عادی: فقط استایل تکست (بدون نیاز به ایموجی پریمیوم)
+        # 2. حالت عادی: فقط استایل تکست (بدون نیاز به ایموجی پریمیوم)
         if has_perm(uid, "p_textmode") and m and not message.text.startswith((".", "/")):
             txt2 = message.text
             if m == "بولد": fmt = f"<b>{txt2}</b>"; parse_mode = enums.ParseMode.HTML
