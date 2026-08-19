@@ -40,7 +40,6 @@ FONTS[8] = "0123456789".translate(str.maketrans("0123456789", "𝟘𝟙𝟚𝟛�
 FONTS[9] = "0123456789".translate(str.maketrans("0123456789", "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"))
 FONTS[10] = "0123456789".translate(str.maketrans("0123456789", "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿"))
 
-# نگاشت حالت‌های تکست به کد کوتاه، برای عبور امن از طریق کوئری اینلاین ربات پنل
 MODE_CODE_MAP = {
     "بولد": "b", "کج": "i", "مونو": "c", "خط‌خورده": "s",
     "زیرخط": "u", "اسپویلر": "sp", "نقل‌قول": "q", "link": "link"
@@ -1152,6 +1151,7 @@ def register_handlers(app, uid):
             raw_id = parts[-2]
             normal_word = parts[-1]
 
+            # پشتیبانی از هر دو حالت با براکت یا فقط عدد
             custom_id = re.sub(r'\D', '', raw_id)
 
             if not custom_id:
@@ -1174,10 +1174,8 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_map"] = emap
             USER_SETTINGS[uid]["premium_emoji_status"] = True
 
-            success_html = f"✨ <b>ثبت شد!</b>\n\nعادی: {html.escape(normal_word)}\nپریمیوم: <tg-emoji emoji-id=\"{custom_id}\">{html.escape(premium_word)}</tg-emoji>\n\n📌 هر وقت ایموجی عادی رو بفرستی، سلف‌بات جاش پریمیوم میذاره."
-            
             try:
-                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji|{success_html}")
+                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"success_msg|{custom_id}|{normal_word}")
                 if results.results:
                     reply_id = message.reply_to_message_id if message.reply_to_message else None
                     await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
@@ -1212,27 +1210,11 @@ def register_handlers(app, uid):
                     break
 
         if has_premium_trigger:
-            safe_txt = html.escape(txt)
-            for trg, info in emap.items():
-                if trg in txt:
-                    safe_trg = html.escape(trg)
-                    fb = html.escape(info.get("fallback") or trg)
-                    eid = info.get("id")
-                    tg_html = f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>'
-                    safe_txt = safe_txt.replace(safe_trg, tg_html)
-
             apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
-            if apply_mode:
-                if m == "بولد": safe_txt = f"<b>{safe_txt}</b>"
-                elif m == "کج": safe_txt = f"<i>{safe_txt}</i>"
-                elif m == "مونو": safe_txt = f"<code>{safe_txt}</code>"
-                elif m == "خط‌خورده": safe_txt = f"<s>{safe_txt}</s>"
-                elif m == "زیرخط": safe_txt = f"<u>{safe_txt}</u>"
-                elif m == "اسپویلر": safe_txt = f"<tg-spoiler>{safe_txt}</tg-spoiler>"
-                elif m == "نقل‌قول": safe_txt = f"<blockquote>{safe_txt}</blockquote>"
-                elif m == "لینکدار": safe_txt = f"<a href='{html.escape(s.get('text_link', ''), quote=True)}'>{safe_txt}</a>"
+            mode_code = MODE_CODE_MAP.get(m, "none") if apply_mode else "none"
+            link = s.get("text_link", "") if (mode_code == "link" and apply_mode) else ""
 
-            query = f"emoji|{safe_txt}"
+            query = f"p_send|{mode_code}|{link}|{txt}"
             if len(query) > 250:
                 try:
                     await message.edit_text(txt + "\n\n⚠️ (متن طولانی‌تره از سقف ارسال ایموجی پریمیوم، بدون تبدیل ارسال شد)", disable_web_page_preview=True)
