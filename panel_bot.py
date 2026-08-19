@@ -7,6 +7,7 @@ import re
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.filters import Command
 from aiogram.types import (
     InlineKeyboardMarkup, 
     InlineKeyboardButton, 
@@ -14,6 +15,7 @@ from aiogram.types import (
     InputTextMessageContent,
     InlineQuery,
     CallbackQuery,
+    Message,
     MessageEntity
 )
 
@@ -214,8 +216,35 @@ PANEL_TEXTS = {
     "p_screen": "📸 <b>اسکرین‌شات</b>"
 }
 
-@dp.inline_query()
-async def inline_helper_query(inline_query: InlineQuery):
+@dp.message(Command("start"))
+async def cmd_start(message: Message):
+    await message.answer("سلام! ربات فعاله. برای تست مجوز ایموجی پریمیوم بنویس:\n<code>/testemoji [آیدی ایموجی]</code>")
+
+
+# --- 🧪 تست تشخیصی مستقل: مستقیم (بدون inline) پیام با custom_emoji میفرسته ---
+# هدف: مشخص کردن اینکه مجوز "owner ربات پریمیومه" واقعاً روی همین ربات فعاله یا نه،
+# جدا از هر پیچیدگی مربوط به مسیر inline (ربات پنل).
+@dp.message(Command("testemoji"))
+async def cmd_test_emoji(message: Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        return await message.answer("فرمت درست:\n<code>/testemoji 5769266243995442483</code>\n\n(یه آیدی ایموجی پریمیوم واقعی بده که قبلاً با دستور .تشخیص گرفتی)")
+
+    custom_id = parts[1].strip()
+    fallback = "🔥"
+    try:
+        await bot.send_message(
+            chat_id=message.chat.id,
+            text=fallback,
+            entities=[MessageEntity(type="custom_emoji", offset=0, length=len(fallback), custom_emoji_id=custom_id)]
+        )
+        await message.answer(
+            "✅ پیام بالا رو ببین:\n"
+            "— اگه واقعاً ایموجی پریمیوم (متحرک/خاص) دیدی → مجوز فعاله، مشکل فقط توی مسیر inline بوده.\n"
+            "— اگه همون 🔥 ساده دیدی → مجوز 'owner پریمیوم داره' هنوز روی این ربات فعال نشده."
+        )
+    except Exception as e:
+        await message.answer(f"❌ حتی ارسال مستقیم هم خطا داد:\n<code>{e}</code>")
     query_text = inline_query.query
     
     if query_text.lower() == "panel":
