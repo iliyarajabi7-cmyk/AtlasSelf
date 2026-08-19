@@ -1119,27 +1119,41 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_status"] = False
             return await safe_edit(message, "🧹 تمام ایموجی‌های پریمیوم ثبت‌شده پاک شدند.")
 
-        if len(parts) >= 4 and parts[1] == "ایموجی":
-            premium_word = parts[2]
-            normal_word = parts[3]
-
+        if len(parts) >= 3 and parts[1] == "ایموجی":
+            normal_word = parts[2]
             custom_id = None
-            for entity in (message.entities or []):
-                if entity.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                    custom_id = entity.custom_emoji_id
-                    break
+            premium_word = None
+
+            # 💡 روش اصلی: استخراج از پیامی که روش ریپلای شده (دور زدن محدودیت تلگرام)
+            if message.reply_to_message and message.reply_to_message.entities:
+                for entity in message.reply_to_message.entities:
+                    if entity.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                        custom_id = entity.custom_emoji_id
+                        premium_word = message.reply_to_message.text[entity.offset:entity.offset+entity.length]
+                        break
+
+            # روش دوم: استخراج از خود متن پیام (برای زمانی که آیدی حذف نشده باشه)
+            if not custom_id and message.entities:
+                for entity in message.entities:
+                    if entity.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                        custom_id = entity.custom_emoji_id
+                        premium_word = message.text[entity.offset:entity.offset+entity.length]
+                        break
 
             if not custom_id:
                 return await safe_edit(
                     message,
-                    "❌ **ایموجی پریمیوم واقعی شناسایی نشد!**\n\n"
-                    "ایموجی هدف باید یک ایموجی پریمیوم *واقعی* باشه (کپی‌شده از یک پیام/کیبورد پریمیوم)، نه یک ایموجی معمولی که خودت تایپ کردی. تایپ مستقیم، شناسه‌ی سرور رو همراه نداره.\n\n"
-                    "مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)`"
+                    "❌ **آیدی ایموجی پریمیوم استخراج نشد!**\n\n"
+                    "چون اکانتت پریمیوم نیست، تلگرام اجازه ارسال آیدی رو نمیده. "
+                    "برای دور زدن این مشکل، روی یک پیامی که ایموجی پریمیوم داره **ریپلای** کن و بنویس:\n"
+                    "`. ثبت ایموجی (ایموجی عادی)`\n\n"
+                    "مثال: روی پیام حاوی 🌟 ریپلای کن و بنویس `. ثبت ایموجی ⭐`"
                 )
 
             db = load_db()
             if str(uid) not in db: db[str(uid)] = {}
             emap = db[str(uid)].get("premium_emoji_map", {})
+            
             if normal_word not in emap and len(emap) >= 20:
                 return await safe_edit(message, "❌ حداکثر ۲۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
 
@@ -1151,7 +1165,7 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_map"] = emap
             USER_SETTINGS[uid]["premium_emoji_status"] = True
 
-            success_html = f"✨ <b>ثبت شد!</b>\n\nهر وقت {html.escape(normal_word)} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش <tg-emoji emoji-id=\"{custom_id}\">{html.escape(premium_word)}</tg-emoji> پریمیوم واقعی میره.\n\n📌 تعداد جفت‌های فعال: {len(emap)}"
+            success_html = f"✨ <b>ثبت شد!</b>\n\nهر وقت {html.escape(normal_word)} رو توی پیامت بفرستی، سلف‌بات جاش <tg-emoji emoji-id=\"{custom_id}\">{html.escape(premium_word)}</tg-emoji> رو میذاره.\n\n📌 فعال: {len(emap)} ایموجی"
             
             try:
                 results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji|{success_html}")
@@ -1163,17 +1177,9 @@ def register_handlers(app, uid):
             except Exception:
                 pass
 
-            await safe_edit(
-                message,
-                f"✨ **ثبت شد!**\n\nهر وقت {normal_word} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش {premium_word} پریمیوم واقعی میره.\n\n📌 تعداد جفت‌های فعال: {len(emap)}"
-            )
+            await safe_edit(message, f"✨ **ثبت شد!**\nهر وقت {normal_word} رو بفرستی، جاش اون ایموجی پریمیوم رو میذاره.\n📌 فعال: {len(emap)} ایموجی")
         else:
-            await safe_edit(
-                message,
-                "❌ فرمت دستور اشتباهه. مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)`\n\n"
-                "مثال عملی:\n`. ثبت ایموجی 🌟 ⭐`\n\n"
-                "برای پاکسازی همه:\n`. ثبت ایموجی پاکسازی`"
-            )
+            await safe_edit(message, "❌ فرمت دستور اشتباهه. روی ایموجی پریمیوم ریپلای کن و بنویس:\n`. ثبت ایموجی (ایموجی عادی)`")
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
     @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت"], prefixes=[".", "/", ""]))
