@@ -417,7 +417,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
                     "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
                     f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور ثبت در محیط چت (روی پیام حاوی ایموجی پریمیوم واقعی ریپلای کن):\n<code>. ثبت ایموجی (ایموجی ساده)</code>\n\n"
                     "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
@@ -446,7 +446,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
                     "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
                     f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور ثبت در محیط چت (روی پیام حاوی ایموجی پریمیوم واقعی ریپلای کن):\n<code>. ثبت ایموجی (ایموجی ساده)</code>\n\n"
                     "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
@@ -466,7 +466,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
                     "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
                     "📋 <b>جفت‌های ثبت‌شده (0):</b>\nهنوز چیزی ثبت نشده.\n\n"
-                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور ثبت در محیط چت (روی پیام حاوی ایموجی پریمیوم واقعی ریپلای کن):\n<code>. ثبت ایموجی (ایموجی ساده)</code>\n\n"
                     "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)

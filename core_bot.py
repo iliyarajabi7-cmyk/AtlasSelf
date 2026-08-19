@@ -45,6 +45,14 @@ MODE_CODE_MAP = {
     "زیرخط": "u", "اسپویلر": "sp", "نقل‌قول": "q", "link": "link"
 }
 
+# استخراج زیررشته با آفست/طول UTF-16 (استاندارد تلگرام برای entity.offset/length)، تا سرراست ایموجی‌های خارج از BMP (اکثر ایموجی‌ها) درست دربیان
+def utf16_slice(text, offset, length):
+    try:
+        raw = text.encode("utf-16-le")
+        return raw[offset * 2:(offset + length) * 2].decode("utf-16-le")
+    except Exception:
+        return text
+
 ACTION_MAP = {"تایپ": enums.ChatAction.TYPING, "ویس": enums.ChatAction.RECORD_AUDIO, "عکس": enums.ChatAction.UPLOAD_PHOTO, "ویدیو": enums.ChatAction.UPLOAD_VIDEO, "گرد": enums.ChatAction.RECORD_VIDEO_NOTE, "سند": enums.ChatAction.UPLOAD_DOCUMENT, "بازی": enums.ChatAction.PLAYING, "استیکر": enums.ChatAction.CHOOSE_STICKER}
 
 def get_iran_time(): return datetime.now(IRAN_TZ)
@@ -1110,7 +1118,10 @@ def register_handlers(app, uid):
                 else: await app.send_message(message.chat.id, msg_text)
             except: pass
 
-    # --- 🔵 هندلر ثبت ایموجی پریمیوم (چندجفتی + استخراج شناسه واقعی از entity) ---
+    # --- 🔵 هندلر ثبت ایموجی پریمیوم (شناسه واقعی از ریپلای گرفته میشه، نه از تایپ خود سلف) ---
+    # چرا ریپلای؟ چون وقتی خودِ اکانت (غیرپرمیوم) مستقیماً پیامی حاوی ایموجی پریمیوم می‌سازه و می‌فرسته،
+    # سرور تلگرام entity ایموجی پریمیوم رو حذف می‌کنه و فقط ایموجی فالبک (معمولی) باقی می‌مونه.
+    # اما وقتی به یه پیام از قبل موجود (که entity واقعیش سالمه) ریپلای می‌کنیم، entity دست‌نخورده می‌مونه.
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
         parts = message.text.split()
@@ -1125,23 +1136,37 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_status"] = False
             return await safe_edit(message, "🧹 تمام ایموجی‌های پریمیوم ثبت‌شده پاک شدند.")
 
-        if len(parts) >= 4 and parts[1] == "ایموجی":
-            premium_word = parts[2]
-            normal_word = parts[3]
+        if len(parts) >= 3 and parts[1] == "ایموجی":
+            normal_word = parts[2]
+            pick_index = 0
+            if len(parts) >= 4 and parts[3].isdigit():
+                pick_index = int(parts[3]) - 1
 
-            custom_id = None
-            for entity in (message.entities or []):
-                if entity.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                    custom_id = entity.custom_emoji_id
-                    break
-
-            if not custom_id:
+            reply = message.reply_to_message
+            if not reply:
                 return await safe_edit(
                     message,
-                    "❌ **ایموجی پریمیوم واقعی شناسایی نشد!**\n\n"
-                    "ایموجی هدف باید یک ایموجی پریمیوم *واقعی* باشه (کپی‌شده از یک پیام/کیبورد پریمیوم)، نه یک ایموجی معمولی که خودت تایپ کردی. تایپ مستقیم، شناسه‌ی سرور رو همراه نداره.\n\n"
-                    "مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)`"
+                    "❌ **باید ریپلای کنی!**\n\n"
+                    "روی هر پیامی که ایموجی پریمیوم *واقعی* توشه ریپلای کن (پیام خودت، یه کانال، یه ربات، فرقی نداره) و بعد بنویس:\n"
+                    "`. ثبت ایموجی (ایموجی ساده)`\n\n"
+                    "مثال:\n(روی پیام حاوی ایموجی پریمیوم ریپلای کن)\n`. ثبت ایموجی 🤣`\n\n"
+                    "اگه چند تا ایموجی پریمیوم توی همون پیام ریپلای‌شده هست و می‌خوای دومی رو بگیری:\n`. ثبت ایموجی 🤣 2`"
                 )
+
+            reply_text = reply.text or reply.caption or ""
+            reply_entities = list(reply.entities or []) + list(reply.caption_entities or [])
+            custom_entities = [e for e in reply_entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI]
+
+            if not custom_entities or pick_index < 0 or pick_index >= len(custom_entities):
+                return await safe_edit(
+                    message,
+                    "❌ توی پیامی که روش ریپلای کردی، ایموجی پریمیوم (با این شماره) پیدا نشد.\n\n"
+                    "مطمئن شو پیام واقعاً یه ایموجی پریمیوم واقعی توشه، نه ایموجی معمولی."
+                )
+
+            entity = custom_entities[pick_index]
+            custom_id = entity.custom_emoji_id
+            fallback_char = utf16_slice(reply_text, entity.offset, entity.length) or normal_word
 
             db = load_db()
             if str(uid) not in db: db[str(uid)] = {}
@@ -1149,7 +1174,7 @@ def register_handlers(app, uid):
             if normal_word not in emap and len(emap) >= 20:
                 return await safe_edit(message, "❌ حداکثر ۲۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
 
-            emap[normal_word] = {"id": custom_id, "fallback": premium_word}
+            emap[normal_word] = {"id": custom_id, "fallback": fallback_char}
             db[str(uid)]["premium_emoji_map"] = emap
             db[str(uid)]["premium_emoji_status"] = True
             save_db(db)
@@ -1157,16 +1182,30 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_map"] = emap
             USER_SETTINGS[uid]["premium_emoji_status"] = True
 
+            # تلاش برای فرستادن تاییدیه از طریق ربات پنل تا خودِ ایموجی پریمیوم واقعی رو همینجا ببینی (نه فالبک)
+            confirm_raw = f"✅ ثبت شد: {normal_word} ➜ {fallback_char}  |  تعداد فعال: {len(emap)}"
+            try:
+                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"pmoji|none||{confirm_raw}")
+                if results.results:
+                    await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+                    await message.delete()
+                    return
+            except Exception:
+                pass
+
             await safe_edit(
                 message,
-                f"✨ **ثبت شد!**\n\nهر وقت {normal_word} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش {premium_word} پریمیوم واقعی میره.\n\n"
+                f"✨ **ثبت شد!** (پیش‌نمایش پریمیومش به‌خاطر عدم پاسخ ربات پنل نمایش داده نشد ولی ذخیره شد)\n\n"
+                f"هر وقت {normal_word} رو توی پیامت بفرستی، با ارسال از طریق ربات پنل (با برچسب via) جاش ایموجی پریمیوم واقعی میره.\n\n"
                 f"📌 تعداد جفت‌های فعال: {len(emap)}"
             )
         else:
             await safe_edit(
                 message,
-                "❌ فرمت دستور اشتباهه. مثال صحیح:\n`. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)`\n\n"
-                "مثال عملی:\n`. ثبت ایموجی 🌟 ⭐`\n\n"
+                "❌ فرمت دستور اشتباهه.\n\n"
+                "۱. روی پیامی که ایموجی پریمیوم واقعی توشه ریپلای کن\n"
+                "۲. بعد بنویس:\n`. ثبت ایموجی (ایموجی ساده)`\n\n"
+                "مثال عملی:\n(ریپلای روی پیام حاوی 🌟 پریمیوم)\n`. ثبت ایموجی ⭐`\n\n"
                 "برای پاکسازی همه:\n`. ثبت ایموجی پاکسازی`"
             )
 
