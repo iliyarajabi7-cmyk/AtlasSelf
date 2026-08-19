@@ -1,22 +1,19 @@
 import asyncio
+import html as html_lib
 import json
 import os
 import traceback
-import re
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import Command
 from aiogram.types import (
     InlineKeyboardMarkup, 
     InlineKeyboardButton, 
     InlineQueryResultArticle, 
     InputTextMessageContent,
     InlineQuery,
-    CallbackQuery,
-    Message,
-    MessageEntity
+    CallbackQuery
 )
 
 BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfTW4"
@@ -39,9 +36,35 @@ def save_db(data):
         os.replace(tmp_file, DB_FILE)
     except: pass
 
-def utf16_len(s):
-    """محاسبه طول رشته بر اساس استاندارد UTF-16 تلگرام برای آفست‌گیری دقیق"""
-    return len(s.encode('utf-16-le')) // 2
+def build_premium_html(raw_text, emap):
+    """
+    raw_text: متن خام (پلین) حاوی ایموجی‌های ساده که کاربر تایپ کرده
+    emap: {ایموجی_ساده: {"id": custom_emoji_id, "fallback": ایموجی_پریمیوم_نمایشی}}
+    خروجی: HTML آماده برای parse_mode=HTML با تگ‌های <tg-emoji>
+    """
+    out = []
+    for ch in raw_text:
+        entry = emap.get(ch)
+        if entry and entry.get("id"):
+            fb = html_lib.escape(entry.get("fallback") or ch)
+            out.append(f'<tg-emoji emoji-id="{entry["id"]}">{fb}</tg-emoji>')
+        else:
+            out.append(html_lib.escape(ch))
+    return "".join(out)
+
+
+def wrap_text_mode(inner_html, mode_code, link):
+    if mode_code == "b": return f"<b>{inner_html}</b>"
+    if mode_code == "i": return f"<i>{inner_html}</i>"
+    if mode_code == "c": return f"<code>{inner_html}</code>"
+    if mode_code == "s": return f"<s>{inner_html}</s>"
+    if mode_code == "u": return f"<u>{inner_html}</u>"
+    if mode_code == "sp": return f"<tg-spoiler>{inner_html}</tg-spoiler>"
+    if mode_code == "q": return f"<blockquote>{inner_html}</blockquote>"
+    if mode_code == "link" and link:
+        return f'<a href="{html_lib.escape(link, quote=True)}">{inner_html}</a>'
+    return inner_html
+
 
 def get_expire_text(owner_id, db):
     u = db.get(str(owner_id), {})
@@ -87,6 +110,7 @@ def get_categories_keyboard(user_id):
             kb.append(kb_row)
             
         kb.append([InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary")])
+        
         kb.append([InlineKeyboardButton(text="ماشین حساب", callback_data=f"calc_main|{user_id}", style="danger")])
         kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"back|{user_id}", style="danger")])
         return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -181,70 +205,43 @@ def get_guardian_menu(owner_id, db):
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 PANEL_TEXTS = {
-    "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nاز طریق دکمه‌های زیر می‌توانید نگهبان پیوی و گروه را کنترل کنید.\n⚠️ <i>دستورات:</i>\n🔸 <code>.نگهبان پیوی حذف روشن</code>\n🔸 <code>.نگهبان پیوی زماندار روشن</code>",
-    "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>",
-    "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>",
-    "p_action": "🎭 <b>اکشن‌ساز فیک</b>",
-    "p_locks": "🔐 <b>قفل‌های امنیتی</b>",
-    "p_logo": "🎨 <b>لوگوی اختصاصی</b>",
-    "p_ping": "🏓 <b>تست سرعت</b>",
-    "p_filter": "🚫 <b>فیلتر کلمات</b>",
-    "p_monshi": "🤖 <b>منشی هوشمند</b>",
-    "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
-    "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>",
-    "p_dl": "📥 <b>دانلودر مدیا</b>",
-    "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
-    "p_spam": "💣 <b>موتور اسپم</b>",
-    "p_mute": "🔇 <b>سکوت و آزادی</b>",
-    "p_info": "🆔 <b>اطلاعات حساب</b>",
-    "p_tag": "🎯 <b>تگ همگانی</b>",
-    "p_purge": "🧹 <b>پاکسازی هوشمند</b>",
-    "p_ai": "🧠 <b>هوش مصنوعی</b>",
-    "p_translate": "🌍 <b>مترجم آنلاین</b>",
-    "p_anim": "💖 <b>انیمیشن‌های چت</b>",
-    "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>",
-    "p_tts": "🎤 <b>تبدیل متن به ویس</b>",
-    "p_music": "🎵 <b>جستجوی موسیقی</b>",
-    "p_tabchi": "📢 <b>تبچی</b>",
-    "p_comment": "📝 <b>کامنت‌گذار خودکار</b>",
-    "p_crypto": "💰 <b>قیمت ارزها</b>",
-    "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
-    "p_v2ray": "🌐 <b>استخراج پروکسی و V2ray</b>",
-    "p_qr": "⬛️ <b>کیوآر کد</b>",
-    "p_profile": "👤 <b>پروفایل</b>",
-    "p_schedule": "⏱ <b>ارسال زمان‌دار</b>",
-    "p_screen": "📸 <b>اسکرین‌شات</b>"
+    "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nاز طریق دکمه‌های زیر می‌توانید نگهبان پیوی و گروه را کنترل کنید (کانال پشتیبانی نمی‌شود).\n⚠️ <i>دستورات:</i>\n🔸 <code>.نگهبان پیوی حذف روشن</code>\n🔸 <code>.نگهبان گروه ویرایش روشن</code>\n🔸 <code>.نگهبان پیوی زماندار روشن</code>\n🎯 <code>.نگهبان گروه افزودن</code>\n📋 <code>.نگهبان لیست</code>",
+    "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>\n\nاین قابلیت ساعت دقیق ایران را با فونت‌های جذاب (و رنگ سبز به معنای فعال بودن) روی پروفایل شما قرار می‌دهد:",
+    "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>\n\nاز طریق دکمه‌ها حالت را روشن کنید.\n⚠️ <i>دستورات:</i>\n🎨 <code>.حالت بولد</code>\n🎨 <code>.حالت کج</code>\n🎨 <code>.حالت مونو</code>\n🎨 <code>.حالت خط‌خورده</code>\n🎨 <code>.حالت زیرخط</code>\n🎨 <code>.حالت اسپویلر</code>\n🎨 <code>.حالت نقل‌قول</code>\n🔗 <code>.حالت لینکدار [لینک]</code>",
+    "p_action": "🎭 <b>اکشن‌ساز فیک</b>\n\n🔸 <code>.اکشن پیوی تایپ</code>\n🔸 <code>.اکشن پیوی ویس</code>\n🔸 <code>.اکشن گروه عکس</code>\n🔸 <code>.اکشن گروه ویدیو</code>\n❌ <code>.اکشن پیوی خاموش</code>",
+    "p_locks": "🔐 <b>قفل‌های امنیتی</b>\n\n🔸 <code>.قفل پیوی روشن</code>\n🔸 <code>.قفل لینک روشن</code>\n🔸 <code>.قفل عکس روشن</code>\n🔸 <code>.قفل فوروارد روشن</code>",
+    "p_logo": "🎨 <b>لوگوی اختصاصی</b>\n\n🔸 <code>.لوگو [متن]</code>",
+    "p_ping": "🏓 <b>تست سرعت</b>\n\n🔸 <code>.ping</code> یا <code>.پینگ</code>",
+    "p_filter": "🚫 <b>فیلتر کلمات</b>\n\n🔸 <code>.فیلتر افزودن [کلمه]</code>\n🔸 <code>.فیلتر حذف [کلمه]</code>",
+    "p_monshi": "🤖 <b>منشی هوشمند</b>\n\n🔸 <code>.منشی روشن/خاموش</code>\n🔸 <code>.منشی متن [پیام]</code>\n🔸 <code>.منشی زمان [ثانیه]</code>",
+    "p_forcejoin": "🛑 <b>عضویت اجباری</b>\n\n🔸 <code>.اجباری تنظیم @channel</code>\n❌ <code>.اجباری خاموش</code>",
+    "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>\n\n🔸 <code>.پاسخ افزودن سلام - علیک</code>",
+    "p_dl": "📥 <b>دانلودر مدیا</b>\n\nجهت استفاده، روی دکمه‌های زیر کلیک کنید تا دستور العمل هر دانلودر را مشاهده کنید:",
+    "p_react": "❤️ <b>ریکت‌زن خودکار</b>\n\n🔸 <code>.ریکت تنظیم ❤️</code>\n❌ <code>.ریکت خاموش</code>",
+    "p_spam": "💣 <b>موتور اسپم</b>\n\n🔸 <code>.اسپم [متن] [تعداد] [سرعت]</code>",
+    "p_mute": "🔇 <b>سکوت و آزادی</b>\n\n🔸 (ریپلای) <code>.سکوت/ازادی</code>",
+    "p_info": "🆔 <b>اطلاعات حساب</b>\n\n🔸 (ریپلای) <code>.ایدی</code>",
+    "p_tag": "🎯 <b>تگ همگانی</b>\n\n🔸 <code>.تگ [متن]</code>",
+    "p_purge": "🧹 <b>پاکسازی هوشمند</b>\n\n🔸 <code>.حذف [تعداد]</code>\n🔸 <code>.پاکسازی 12</code>",
+    "p_ai": "🧠 <b>هوش مصنوعی</b>\n\n🔸 <code>.هوش [سوال]</code>",
+    "p_translate": "🌍 <b>مترجم آنلاین</b>\n\n🔸 (ریپلای) <code>.ترجمه فارسی/انگلیسی</code>",
+    "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\n🔸 <code>.قلب</code>",
+    "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\n🔸 <code>.تقلب تاس 6</code>\n🔸 <code>.تقلب دارت 6</code>\n🔸 <code>.تقلب بسکتبال 5</code>",
+    "p_tts": "🎤 <b>تبدیل متن به ویس</b>\n\n🔸 <code>.ویس [متن]</code>",
+    "p_music": "🎵 <b>جستجوی موسیقی</b>\n\n🔸 <code>.اهنگ [نام]</code>",
+    "p_tabchi": "📢 <b>تبچی</b>\n\n🔸 <code>.تبچی متن [متن]</code>\n🔸 <code>.تبچی افزودن</code>\n🔸 <code>.تبچی روشن/خاموش</code>",
+    "p_comment": "📝 <b>کامنت‌گذار خودکار</b>\n\n🔸 <code>.کامنت افزودن @channel</code>\n🔸 <code>.کامنت متن [متن]</code>",
+    "p_crypto": "💰 <b>قیمت ارزها</b>\n\n🔸 <code>.ارز</code>\n🔸 <code>.تتر</code>",
+    "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>\n\n🔸 <code>.سین پیوی/گروه/کانال/ربات</code>",
+    "p_v2ray": "🌐 <b>استخراج پروکسی و V2ray</b>\n\n🔸 <code>.کانفیگ/پروکسی</code>",
+    "p_qr": "⬛️ <b>کیوآر کد</b>\n\n🔸 <code>.کیوار ساخت [متن]</code>\n🔸 (ریپلای) <code>.کیوار خواندن</code>",
+    "p_profile": "👤 <b>پروفایل</b>\n\n🔸 (ریپلای عکس) <code>.پروفایل عکس</code>\n🔸 <code>.پروفایل اسم [نام] | [فامیل]</code>\n🔸 <code>.پروفایل بیو [متن]</code>\n🔸 <code>.پروفایل یوزرنیم [ID]</code>",
+    "p_schedule": "⏱ <b>ارسال زمان‌دار</b>\n\n🔸 <code>.زماندار [دقیقه] [متن پیام]</code>\nمثال: <code>.زماندار 5 سلام فردا میبینمت</code>",
+    "p_screen": "📸 <b>اسکرین‌شات</b>\n\n🔸 (ریپلای روی یک پیام) <code>.اسکرین</code>"
 }
 
-@dp.message(Command("start"))
-async def cmd_start(message: Message):
-    await message.answer("سلام! ربات فعاله. برای تست مجوز ایموجی پریمیوم بنویس:\n<code>/testemoji [آیدی ایموجی]</code>")
-
-
-# --- 🧪 تست تشخیصی مستقل: مستقیم (بدون inline) پیام با custom_emoji میفرسته ---
-# هدف: مشخص کردن اینکه مجوز "owner ربات پریمیومه" واقعاً روی همین ربات فعاله یا نه،
-# جدا از هر پیچیدگی مربوط به مسیر inline (ربات پنل).
-@dp.message(Command("testemoji"))
-async def cmd_test_emoji(message: Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip().isdigit():
-        return await message.answer("فرمت درست:\n<code>/testemoji 5769266243995442483</code>\n\n(یه آیدی ایموجی پریمیوم واقعی بده که قبلاً با دستور .تشخیص گرفتی)")
-
-    custom_id = parts[1].strip()
-    fallback = "🔥"
-    try:
-        await bot.send_message(
-            chat_id=message.chat.id,
-            text=fallback,
-            entities=[MessageEntity(type="custom_emoji", offset=0, length=len(fallback), custom_emoji_id=custom_id)]
-        )
-        await message.answer(
-            "✅ پیام بالا رو ببین:\n"
-            "— اگه واقعاً ایموجی پریمیوم (متحرک/خاص) دیدی → مجوز فعاله، مشکل فقط توی مسیر inline بوده.\n"
-            "— اگه همون 🔥 ساده دیدی → مجوز 'owner پریمیوم داره' هنوز روی این ربات فعال نشده."
-        )
-    except Exception as e:
-        await message.answer(f"❌ حتی ارسال مستقیم هم خطا داد:\n<code>{e}</code>")
+@dp.inline_query()
+async def inline_helper_query(inline_query: InlineQuery):
     query_text = inline_query.query
     
     if query_text.lower() == "panel":
@@ -260,83 +257,40 @@ async def cmd_test_emoji(message: Message):
         )
         await inline_query.answer([result], cache_time=1)
         
-    # --- 🟢 هندلر اختصاصی و خالص برای پیام تاییدیه ثبت ---
-    elif query_text.startswith("success_msg|"):
-        try:
-            _, custom_id, fallback = query_text.split("|", 2)
-        except ValueError: return
-        
-        text = f"✨ ثبت شد!\n\nهر وقت ایموجی عادی رو بفرستی، سلف‌بات جاش {fallback} رو میذاره."
-        
-        entities = [MessageEntity(type="bold", offset=utf16_len("✨ "), length=utf16_len("ثبت شد!"))]
-        for match in re.finditer(re.escape(fallback), text):
-            start_idx = match.start()
-            entities.append(
-                MessageEntity(
-                    type="custom_emoji",
-                    offset=utf16_len(text[:start_idx]),
-                    length=utf16_len(fallback),
-                    custom_emoji_id=str(custom_id)
-                )
-            )
-        
+    elif query_text.startswith("emoji|"):
+        # جدا کردن متن پیام حاوی ایموجی
+        text_to_send = query_text.split("emoji|", 1)[1]
         result = InlineQueryResultArticle(
-            id="success_msg",
-            title="تایید ثبت",
-            input_message_content=InputTextMessageContent(message_text=text, entities=entities)
+            id="premium_emoji_msg",
+            title="ارسال پیام پریمیوم",
+            input_message_content=InputTextMessageContent(
+                message_text=text_to_send,
+                parse_mode=ParseMode.HTML
+            )
         )
-        await inline_query.answer([result], cache_time=1, is_personal=True)
+        await inline_query.answer([result], cache_time=1)
 
-    # --- 🟢 هندلر اصلی چت (جایگزین ایموجی با Entity خالص به جای HTML) ---
-    elif query_text.startswith("p_send|"):
+    elif query_text.startswith("pmoji|"):
+        # فرمت: pmoji|<mode_code>|<link>|<raw_text>
         try:
             _, mode_code, link, raw_text = query_text.split("|", 3)
-        except ValueError: return
-        
+        except ValueError:
+            mode_code, link, raw_text = "none", "", query_text[len("pmoji|"):]
+
         owner_id = inline_query.from_user.id
         db = load_db()
         emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
-        
-        curr_text = raw_text
-        for trigger, info in emap.items():
-            fallback = info.get("fallback", trigger)
-            curr_text = curr_text.replace(trigger, fallback)
-            
-        final_entities = []
-        
-        for trigger, info in emap.items():
-            fallback = info.get("fallback", trigger)
-            eid = info.get("id")
-            if not eid: continue
-            
-            for match in re.finditer(re.escape(fallback), curr_text):
-                start_idx = match.start()
-                final_entities.append(
-                    MessageEntity(
-                        type="custom_emoji",
-                        offset=utf16_len(curr_text[:start_idx]),
-                        length=utf16_len(fallback),
-                        custom_emoji_id=str(eid)
-                    )
-                )
-        
-        if mode_code != "none" and curr_text:
-            total_len = utf16_len(curr_text)
-            if mode_code == "b": final_entities.append(MessageEntity(type="bold", offset=0, length=total_len))
-            elif mode_code == "i": final_entities.append(MessageEntity(type="italic", offset=0, length=total_len))
-            elif mode_code == "c": final_entities.append(MessageEntity(type="code", offset=0, length=total_len))
-            elif mode_code == "s": final_entities.append(MessageEntity(type="strikethrough", offset=0, length=total_len))
-            elif mode_code == "u": final_entities.append(MessageEntity(type="underline", offset=0, length=total_len))
-            elif mode_code == "sp": final_entities.append(MessageEntity(type="spoiler", offset=0, length=total_len))
-            elif mode_code == "q": final_entities.append(MessageEntity(type="blockquote", offset=0, length=total_len))
-            elif mode_code == "link" and link: final_entities.append(MessageEntity(type="text_link", offset=0, length=total_len, url=link))
-        
+
+        inner_html = build_premium_html(raw_text, emap)
+        final_html = wrap_text_mode(inner_html, mode_code, link)
+
         result = InlineQueryResultArticle(
-            id="p_send_msg",
-            title="✨ ارسال پیام",
+            id="pmoji_msg",
+            title="✨ ارسال با ایموجی پریمیوم",
+            description=raw_text[:60] or "پیام شما",
             input_message_content=InputTextMessageContent(
-                message_text=curr_text,
-                entities=final_entities if final_entities else None
+                message_text=final_html,
+                parse_mode=ParseMode.HTML
             )
         )
         await inline_query.answer([result], cache_time=1, is_personal=True)
@@ -442,6 +396,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_textmode"], reply_markup=get_textmode_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
+            # --- بخش ایموجی پریمیوم (چندجفتی) ---
             elif action == "p_premium_emoji":
                 emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
                 status = db.get(str(owner_id), {}).get("premium_emoji_status", False)
@@ -462,9 +417,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
                     "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
                     f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-                    "دستور استخراج آیدی:\n<code>.تشخیص</code>\n"
-                    "دستور ثبت:\n<code>. ثبت ایموجی [آیدی] (ایموجی عادی)</code>\n"
-                    "دستور پاکسازی:\n<code>. ثبت ایموجی پاکسازی</code>"
+                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 
@@ -492,9 +446,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
                     "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
                     f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-                    "دستور استخراج آیدی:\n<code>.تشخیص</code>\n"
-                    "دستور ثبت:\n<code>. ثبت ایموجی [آیدی] (ایموجی عادی)</code>\n"
-                    "دستور پاکسازی:\n<code>. ثبت ایموجی پاکسازی</code>"
+                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 
@@ -513,9 +466,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
                     "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
                     "📋 <b>جفت‌های ثبت‌شده (0):</b>\nهنوز چیزی ثبت نشده.\n\n"
-                    "دستور استخراج آیدی:\n<code>.تشخیص</code>\n"
-                    "دستور ثبت:\n<code>. ثبت ایموجی [آیدی] (ایموجی عادی)</code>\n"
-                    "دستور پاکسازی:\n<code>. ثبت ایموجی پاکسازی</code>"
+                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
                 await callback_query.answer("🧹 همه ایموجی‌ها پاکسازی شدند!", show_alert=True)
