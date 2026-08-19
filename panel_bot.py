@@ -1,4 +1,5 @@
 import asyncio
+import html as html_lib
 import json
 import os
 import traceback
@@ -34,6 +35,36 @@ def save_db(data):
         with open(tmp_file, "w", encoding="utf-8") as f: json.dump(data, f, indent=4)
         os.replace(tmp_file, DB_FILE)
     except: pass
+
+def build_premium_html(raw_text, emap):
+    """
+    raw_text: متن خام (پلین) حاوی ایموجی‌های ساده که کاربر تایپ کرده
+    emap: {ایموجی_ساده: {"id": custom_emoji_id, "fallback": ایموجی_پریمیوم_نمایشی}}
+    خروجی: HTML آماده برای parse_mode=HTML با تگ‌های <tg-emoji>
+    """
+    out = []
+    for ch in raw_text:
+        entry = emap.get(ch)
+        if entry and entry.get("id"):
+            fb = html_lib.escape(entry.get("fallback") or ch)
+            out.append(f'<tg-emoji emoji-id="{entry["id"]}">{fb}</tg-emoji>')
+        else:
+            out.append(html_lib.escape(ch))
+    return "".join(out)
+
+
+def wrap_text_mode(inner_html, mode_code, link):
+    if mode_code == "b": return f"<b>{inner_html}</b>"
+    if mode_code == "i": return f"<i>{inner_html}</i>"
+    if mode_code == "c": return f"<code>{inner_html}</code>"
+    if mode_code == "s": return f"<s>{inner_html}</s>"
+    if mode_code == "u": return f"<u>{inner_html}</u>"
+    if mode_code == "sp": return f"<tg-spoiler>{inner_html}</tg-spoiler>"
+    if mode_code == "q": return f"<blockquote>{inner_html}</blockquote>"
+    if mode_code == "link" and link:
+        return f'<a href="{html_lib.escape(link, quote=True)}">{inner_html}</a>'
+    return inner_html
+
 
 def get_expire_text(owner_id, db):
     u = db.get(str(owner_id), {})
@@ -239,6 +270,31 @@ async def inline_helper_query(inline_query: InlineQuery):
         )
         await inline_query.answer([result], cache_time=1)
 
+    elif query_text.startswith("pmoji|"):
+        # فرمت: pmoji|<mode_code>|<link>|<raw_text>
+        try:
+            _, mode_code, link, raw_text = query_text.split("|", 3)
+        except ValueError:
+            mode_code, link, raw_text = "none", "", query_text[len("pmoji|"):]
+
+        owner_id = inline_query.from_user.id
+        db = load_db()
+        emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
+
+        inner_html = build_premium_html(raw_text, emap)
+        final_html = wrap_text_mode(inner_html, mode_code, link)
+
+        result = InlineQueryResultArticle(
+            id="pmoji_msg",
+            title="✨ ارسال با ایموجی پریمیوم",
+            description=raw_text[:60] or "پیام شما",
+            input_message_content=InputTextMessageContent(
+                message_text=final_html,
+                parse_mode=ParseMode.HTML
+            )
+        )
+        await inline_query.answer([result], cache_time=1, is_personal=True)
+
 @dp.callback_query()
 async def helper_callback_handler(callback_query: CallbackQuery):
     try:
@@ -340,26 +396,29 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_textmode"], reply_markup=get_textmode_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
-            # --- بخش ایموجی پریمیوم ---
+            # --- بخش ایموجی پریمیوم (چندجفتی) ---
             elif action == "p_premium_emoji":
+                emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
                 status = db.get(str(owner_id), {}).get("premium_emoji_status", False)
-                trigger = db.get(str(owner_id), {}).get("premium_emoji_trigger", "ثبت نشده")
-                target = db.get(str(owner_id), {}).get("premium_emoji_target", "ثبت نشده")
-                
+
                 btn_text = "🟢 روشن" if status else "🔴 خاموش"
                 btn_style = "success" if status else "danger"
-                
+
                 kb = [
                     [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
-                    [InlineKeyboardButton(text="🗑 پاکسازی ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
+                    [InlineKeyboardButton(text="🗑 پاکسازی همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
                     [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
                 ]
+                if emap:
+                    lines = "\n".join(f"🔸 {trg}  ➜  {info.get('fallback', '؟')}" for trg, info in list(emap.items())[:15])
+                else:
+                    lines = "هنوز چیزی ثبت نشده."
                 text = (
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
-                    "در اکانت‌های بدون پریمیوم، ایموجی‌ها را به ایموجی دلخواه تبدیل کن.\n\n"
-                    f"🔸 <b>ایموجی ساده:</b> {trigger}\n"
-                    f"🔸 <b>ایموجی هدف:</b> {target}\n\n"
-                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی هدف) (ایموجی ساده)</code>"
+                    "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
+                    f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
+                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 
@@ -368,49 +427,50 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 current = db[str(owner_id)].get("premium_emoji_status", False)
                 db[str(owner_id)]["premium_emoji_status"] = not current
                 save_db(db)
-                
+
+                emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
                 status = not current
-                trigger = db.get(str(owner_id), {}).get("premium_emoji_trigger", "ثبت نشده")
-                target = db.get(str(owner_id), {}).get("premium_emoji_target", "ثبت نشده")
-                
                 btn_text = "🟢 روشن" if status else "🔴 خاموش"
                 btn_style = "success" if status else "danger"
-                
+
                 kb = [
                     [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
-                    [InlineKeyboardButton(text="🗑 پاکسازی ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
+                    [InlineKeyboardButton(text="🗑 پاکسازی همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
                     [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
                 ]
+                if emap:
+                    lines = "\n".join(f"🔸 {trg}  ➜  {info.get('fallback', '؟')}" for trg, info in list(emap.items())[:15])
+                else:
+                    lines = "هنوز چیزی ثبت نشده."
                 text = (
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
-                    "در اکانت‌های بدون پریمیوم، ایموجی‌ها را به ایموجی دلخواه تبدیل کن.\n\n"
-                    f"🔸 <b>ایموجی ساده:</b> {trigger}\n"
-                    f"🔸 <b>ایموجی هدف:</b> {target}\n\n"
-                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی هدف) (ایموجی ساده)</code>"
+                    "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
+                    f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
+                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 
             elif action == "premium_emoji_clear":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
-                db[str(owner_id)]["premium_emoji_trigger"] = ""
-                db[str(owner_id)]["premium_emoji_target"] = ""
+                db[str(owner_id)]["premium_emoji_map"] = {}
                 db[str(owner_id)]["premium_emoji_status"] = False
                 save_db(db)
-                
+
                 kb = [
                     [InlineKeyboardButton(text="🔴 خاموش", callback_data=f"premium_emoji_tog|{owner_id}", style="danger")],
-                    [InlineKeyboardButton(text="🗑 پاکسازی ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
+                    [InlineKeyboardButton(text="🗑 پاکسازی همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
                     [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
                 ]
                 text = (
                     "✨ <b>ایموجی پریمیوم</b>\n\n"
-                    "در اکانت‌های بدون پریمیوم، ایموجی‌ها را به ایموجی دلخواه تبدیل کن.\n\n"
-                    "🔸 <b>ایموجی ساده:</b> ثبت نشده\n"
-                    "🔸 <b>ایموجی هدف:</b> ثبت نشده\n\n"
-                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی هدف) (ایموجی ساده)</code>"
+                    "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
+                    "📋 <b>جفت‌های ثبت‌شده (0):</b>\nهنوز چیزی ثبت نشده.\n\n"
+                    "دستور ثبت در محیط چت:\n<code>. ثبت ایموجی (ایموجی پریمیوم واقعی) (ایموجی ساده)</code>\n\n"
+                    "دستور پاکسازی همه:\n<code>. ثبت ایموجی پاکسازی</code>"
                 )
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
-                await callback_query.answer("🧹 ایموجی‌ها با موفقیت پاکسازی شدند!", show_alert=True)
+                await callback_query.answer("🧹 همه ایموجی‌ها پاکسازی شدند!", show_alert=True)
             # ---------------------------
 
             elif action == "p_expire":
