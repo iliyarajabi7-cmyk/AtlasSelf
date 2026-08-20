@@ -20,7 +20,7 @@ from aiogram.types import (
     MessageEntity
 )
 
-BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfT"
+BOT_TOKEN = ""
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
