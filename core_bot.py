@@ -231,6 +231,18 @@ def register_handlers(app, uid):
             await message.delete()
         except Exception as e: await safe_edit(message, f"⚠️ **خطا:**\n`{e}`\n\n💡 یوزرنیم ربات پنل را بررسی کنید.")
 
+    # --- 🧪 تست خالص و ایزوله: دقیقاً همون مکانیزم دکمه شیشه‌ای بالا، فقط برای ایموجی پریمیوم ---
+    @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."), group=-1)
+    async def trigger_emoji_test(client, message):
+        test_id = "5769247672556855568"  # همون آیدی‌ای که با /testemoji مستقیم تایید شد کار می‌کنه
+        await safe_edit(message, "⏳ در حال تست خالص ایموجی از طریق via @bot...")
+        try:
+            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji_test|{test_id}")
+            if not results.results: return await safe_edit(message, f"❌ ربات پنل (`{HELPER_BOT_USERNAME}`) پاسخ نداد!")
+            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+            await message.delete()
+        except Exception as e: await safe_edit(message, f"⚠️ **خطا:**\n`{e}`")
+
     @app.on_message(filters.me & filters.command("انقضا", prefixes="."))
     async def expire_cmd(client, message):
         db = load_db()
@@ -1131,6 +1143,21 @@ def register_handlers(app, uid):
         else:
             await safe_edit(message, "❌ هیچ ایموجی پریمیومی در این پیام یا پیام ریپلای‌شده یافت نشد.")
 
+    # --- 🧪 دستور تست ایزوله: دقیقاً همون مکانیزم ".پنل" (که دکمه شیشه‌ای رو مطمئناً درست میاره)،
+    # فقط به‌جای دکمه، محتوا یه ایموجی پریمیوم با آیدی ثابته. برای مقایسه‌ی ۱۰۰٪ تمیز بین دوتا.
+    @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."))
+    async def test_emoji_via_panel_mechanism(client, message):
+        test_id = "5769247672556855568"
+        try:
+            results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji_test|{test_id}")
+            if results.results:
+                await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+                await message.delete()
+                return
+            await safe_edit(message, "❌ نتیجه‌ای از ربات پنل برنگشت.")
+        except Exception as e:
+            await safe_edit(message, f"❌ خطا: {e}")
+
     # --- 🔵 هندلر آپدیت شده ثبت ایموجی (دریافت مستقیم آیدی) ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
@@ -1195,7 +1222,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "تشخیص"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "تشخیص", "ایموجی"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")

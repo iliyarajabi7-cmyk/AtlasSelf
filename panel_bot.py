@@ -276,7 +276,20 @@ async def inline_helper_query(inline_query: InlineQuery):
             reply_markup=get_entry_keyboard(owner_id)
         )
         await inline_query.answer([result], cache_time=1)
-        
+
+    # --- 🧪 تست خالص و ایزوله: دقیقاً همون ساختار بالا (که ثابت شده کار می‌کنه)، فقط با محتوای ایموجی ---
+    elif query_text.startswith("emoji_test|"):
+        test_id = query_text.split("|", 1)[1]
+        result = InlineQueryResultArticle(
+            id="emoji_test_msg",
+            title="تست خالص ایموجی پریمیوم",
+            input_message_content=InputTextMessageContent(
+                message_text=f'<tg-emoji emoji-id="{test_id}">🔥</tg-emoji>',
+                parse_mode=ParseMode.HTML
+            )
+        )
+        await inline_query.answer([result], cache_time=1)
+
     # --- 🟢 هندلر اختصاصی و خالص برای پیام تاییدیه ثبت ---
     elif query_text.startswith("success_msg|"):
         try:
