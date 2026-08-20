@@ -1,4 +1,5 @@
 import asyncio
+import html as html_lib
 import json
 import os
 import traceback
@@ -19,7 +20,7 @@ from aiogram.types import (
     MessageEntity
 )
 
-BOT_TOKEN = "8504011709:AAG4RmqPUY5WHQXEFE1OOdE8G_OZxTc9Zmw"
+BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfTW4"
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
@@ -233,10 +234,12 @@ async def cmd_test_emoji(message: Message):
     custom_id = parts[1].strip()
     fallback = "🔥"
     try:
+        # ⚠️ دقت: اینجا دیگه از پارامتر entities استفاده نمی‌کنیم چون با DefaultBotProperties(parse_mode=HTML)
+        # تداخل ایجاد می‌کرد و entity رو بی‌صدا خنثی می‌کرد. دقیقاً مثل master_bot.py از تگ HTML توی خودِ متن استفاده می‌کنیم.
         await bot.send_message(
             chat_id=message.chat.id,
-            text=fallback,
-            entities=[MessageEntity(type="custom_emoji", offset=0, length=len(fallback), custom_emoji_id=custom_id)]
+            text=f'<tg-emoji emoji-id="{custom_id}">{fallback}</tg-emoji>',
+            parse_mode=ParseMode.HTML
         )
         print(f"[DEBUG] پیام تست با موفقیت ارسال شد (custom_id={custom_id})", flush=True)
         await message.answer(
@@ -279,78 +282,67 @@ async def inline_helper_query(inline_query: InlineQuery):
         try:
             _, custom_id, fallback = query_text.split("|", 2)
         except ValueError: return
-        
-        text = f"✨ ثبت شد!\n\nهر وقت ایموجی عادی رو بفرستی، سلف‌بات جاش {fallback} رو میذاره."
-        
-        entities = [MessageEntity(type="bold", offset=utf16_len("✨ "), length=utf16_len("ثبت شد!"))]
-        for match in re.finditer(re.escape(fallback), text):
-            start_idx = match.start()
-            entities.append(
-                MessageEntity(
-                    type="custom_emoji",
-                    offset=utf16_len(text[:start_idx]),
-                    length=utf16_len(fallback),
-                    custom_emoji_id=str(custom_id)
-                )
-            )
-        
+
+        fb_safe = html_lib.escape(fallback)
+        text = f'✨ <b>ثبت شد!</b>\n\nهر وقت ایموجی عادی رو بفرستی، سلف‌بات جاش <tg-emoji emoji-id="{custom_id}">{fb_safe}</tg-emoji> رو میذاره.'
+
         result = InlineQueryResultArticle(
             id="success_msg",
             title="تایید ثبت",
-            input_message_content=InputTextMessageContent(message_text=text, entities=entities)
+            input_message_content=InputTextMessageContent(message_text=text, parse_mode=ParseMode.HTML)
         )
         await inline_query.answer([result], cache_time=1, is_personal=True)
 
-    # --- 🟢 هندلر اصلی چت (جایگزین ایموجی با Entity خالص به جای HTML) ---
+    # --- 🟢 هندلر اصلی چت (ساخت HTML با تگ tg-emoji، دقیقاً مثل master_bot.py که تایید شده کار می‌کنه) ---
     elif query_text.startswith("p_send|"):
         try:
             _, mode_code, link, raw_text = query_text.split("|", 3)
         except ValueError: return
-        
+
         owner_id = inline_query.from_user.id
         db = load_db()
         emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
-        
-        curr_text = raw_text
-        for trigger, info in emap.items():
-            fallback = info.get("fallback", trigger)
-            curr_text = curr_text.replace(trigger, fallback)
-            
-        final_entities = []
-        
-        for trigger, info in emap.items():
-            fallback = info.get("fallback", trigger)
-            eid = info.get("id")
-            if not eid: continue
-            
-            for match in re.finditer(re.escape(fallback), curr_text):
-                start_idx = match.start()
-                final_entities.append(
-                    MessageEntity(
-                        type="custom_emoji",
-                        offset=utf16_len(curr_text[:start_idx]),
-                        length=utf16_len(fallback),
-                        custom_emoji_id=str(eid)
-                    )
-                )
-        
-        if mode_code != "none" and curr_text:
-            total_len = utf16_len(curr_text)
-            if mode_code == "b": final_entities.append(MessageEntity(type="bold", offset=0, length=total_len))
-            elif mode_code == "i": final_entities.append(MessageEntity(type="italic", offset=0, length=total_len))
-            elif mode_code == "c": final_entities.append(MessageEntity(type="code", offset=0, length=total_len))
-            elif mode_code == "s": final_entities.append(MessageEntity(type="strikethrough", offset=0, length=total_len))
-            elif mode_code == "u": final_entities.append(MessageEntity(type="underline", offset=0, length=total_len))
-            elif mode_code == "sp": final_entities.append(MessageEntity(type="spoiler", offset=0, length=total_len))
-            elif mode_code == "q": final_entities.append(MessageEntity(type="blockquote", offset=0, length=total_len))
-            elif mode_code == "link" and link: final_entities.append(MessageEntity(type="text_link", offset=0, length=total_len, url=link))
-        
+
+        # ساخت متن نهایی کاراکتر به کاراکتر: هرجا تریگر بود، تگ tg-emoji؛ بقیه escape میشه (امن در برابر شکستن HTML)
+        inner_html_parts = []
+        i = 0
+        n = len(raw_text)
+        while i < n:
+            matched = False
+            for trigger, info in emap.items():
+                if not trigger:
+                    continue
+                if raw_text.startswith(trigger, i):
+                    eid = info.get("id")
+                    fb = html_lib.escape(info.get("fallback") or trigger)
+                    if eid:
+                        inner_html_parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>')
+                    else:
+                        inner_html_parts.append(fb)
+                    i += len(trigger)
+                    matched = True
+                    break
+            if not matched:
+                inner_html_parts.append(html_lib.escape(raw_text[i]))
+                i += 1
+        inner_html = "".join(inner_html_parts)
+
+        if mode_code == "b": final_html = f"<b>{inner_html}</b>"
+        elif mode_code == "i": final_html = f"<i>{inner_html}</i>"
+        elif mode_code == "c": final_html = f"<code>{inner_html}</code>"
+        elif mode_code == "s": final_html = f"<s>{inner_html}</s>"
+        elif mode_code == "u": final_html = f"<u>{inner_html}</u>"
+        elif mode_code == "sp": final_html = f"<tg-spoiler>{inner_html}</tg-spoiler>"
+        elif mode_code == "q": final_html = f"<blockquote>{inner_html}</blockquote>"
+        elif mode_code == "link" and link: final_html = f'<a href="{html_lib.escape(link, quote=True)}">{inner_html}</a>'
+        else: final_html = inner_html
+
         result = InlineQueryResultArticle(
             id="p_send_msg",
             title="✨ ارسال پیام",
             input_message_content=InputTextMessageContent(
-                message_text=curr_text,
-                entities=final_entities if final_entities else None
+                message_text=final_html,
+                parse_mode=ParseMode.HTML
             )
         )
         await inline_query.answer([result], cache_time=1, is_personal=True)

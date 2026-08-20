@@ -26,7 +26,7 @@ from pyrogram.errors import SessionPasswordNeeded
 
 API_ID = 34706012          
 API_HASH = "3e389891943c1306d5fc9d5204d4f91d"   
-BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfTW4"
+BOT_TOKEN = "8504011709:AAG4RmqPUY5WHQXEFE1OOdE8G_OZxTc9Zmw"
 ADMIN_ID = 2025464333
 SUPPORT_ID = "@Im_Iliiya"
 CHANNEL_ID = "https://t.me/Im_Iliiya"
