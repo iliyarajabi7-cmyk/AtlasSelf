@@ -1143,18 +1143,20 @@ def register_handlers(app, uid):
         else:
             await safe_edit(message, "❌ هیچ ایموجی پریمیومی در این پیام یا پیام ریپلای‌شده یافت نشد.")
 
-    # --- 🧪 دستور تست ایزوله: دقیقاً همون مکانیزم ".پنل" (که دکمه شیشه‌ای رو مطمئناً درست میاره)،
-    # فقط به‌جای دکمه، محتوا یه ایموجی پریمیوم با آیدی ثابته. برای مقایسه‌ی ۱۰۰٪ تمیز بین دوتا.
+    # --- 🧪 دستور تست جدید: ارسال ایموجی پریمیوم به‌صورت استیکر مستقیم (بدون پنل‌بات، بدون entity متنی) ---
+    # چون خودِ ایموجی پریمیوم یه Document با اتریبیوت documentAttributeCustomEmoji هست، نه یه چیز جداگونه.
+    # ارسال استیکر هیچ محدودیت پرمیومی نداره؛ این‌جوری مستقیم از خودِ سلف (بدون واسطه‌ی هیچ باتی) امتحان می‌کنیم.
     @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."))
-    async def test_emoji_via_panel_mechanism(client, message):
-        test_id = "5769247672556855568"
+    async def test_emoji_as_sticker(client, message):
+        parts = message.text.split()
+        test_id = parts[1] if len(parts) > 1 and parts[1].isdigit() else "5769247672556855568"
         try:
-            results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji_test|{test_id}")
-            if results.results:
-                await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+            stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
+            if stickers:
+                await client.send_sticker(message.chat.id, stickers[0].file_id)
                 await message.delete()
                 return
-            await safe_edit(message, "❌ نتیجه‌ای از ربات پنل برنگشت.")
+            await safe_edit(message, "❌ استیکری برای این آیدی پیدا نشد.")
         except Exception as e:
             await safe_edit(message, f"❌ خطا: {e}")
 
