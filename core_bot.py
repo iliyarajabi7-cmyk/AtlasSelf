@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+
+print("🆕🆕🆕 [DEPLOY-CHECK] core_bot.py نسخه raw-mtproto-v3 لود شد 🆕🆕🆕", flush=True)
 import time
 import threading
 import traceback
@@ -1153,6 +1155,9 @@ def register_handlers(app, uid):
         parts = message.text.split()
         test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
 
+        # 🆕 نشونه‌ی غیرقابل‌انکار که این نسخه‌ی جدید (raw-mtproto-v3) در حال اجراست
+        await safe_edit(message, f"🆕 [v3-raw-mtproto] در حال تلاش با document_id={test_id} ...")
+
         # باید دقیقاً همون ایموجی فالبک واقعیِ این آیدی رو بذاریم، وگرنه سرور کل entity رو نادیده می‌گیره
         fallback = "🔥"
         try:
@@ -1170,9 +1175,9 @@ def register_handlers(app, uid):
                 text=fallback,
                 entities=[RawCustomEmoji(offset=0, length=fb_len, document_id=test_id)]
             )
-            await message.delete()
+            await safe_edit(message, f"✅ [v3-raw-mtproto] پیام با document_id={test_id} فرستاده شد (بدون via، مستقیم از خودِ اکانت). پیام بعدی رو نگاه کن.")
         except Exception as e:
-            await safe_edit(message, f"❌ خطا: {e}")
+            await safe_edit(message, f"❌ [v3-raw-mtproto] خطا با document_id={test_id}: {e}")
 
     # --- 🔵 هندلر آپدیت شده ثبت ایموجی (دریافت مستقیم آیدی) ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
