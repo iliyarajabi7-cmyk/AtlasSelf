@@ -308,57 +308,73 @@ async def inline_helper_query(inline_query: InlineQuery):
 
     # --- 🟢 هندلر اصلی چت (ساخت HTML با تگ tg-emoji، دقیقاً مثل master_bot.py که تایید شده کار می‌کنه) ---
     elif query_text.startswith("p_send|"):
-        try:
-            _, mode_code, link, raw_text = query_text.split("|", 3)
-        except ValueError: return
-
-        owner_id = inline_query.from_user.id
-        db = load_db()
-        emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
-
-        # ساخت متن نهایی کاراکتر به کاراکتر: هرجا تریگر بود، تگ tg-emoji؛ بقیه escape میشه (امن در برابر شکستن HTML)
-        inner_html_parts = []
-        i = 0
-        n = len(raw_text)
-        while i < n:
-            matched = False
-            for trigger, info in emap.items():
-                if not trigger:
-                    continue
-                if raw_text.startswith(trigger, i):
-                    eid = info.get("id")
-                    fb = html_lib.escape(info.get("fallback") or trigger)
-                    if eid:
-                        inner_html_parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>')
-                    else:
-                        inner_html_parts.append(fb)
-                    i += len(trigger)
-                    matched = True
-                    break
-            if not matched:
-                inner_html_parts.append(html_lib.escape(raw_text[i]))
-                i += 1
-        inner_html = "".join(inner_html_parts)
-
-        if mode_code == "b": final_html = f"<b>{inner_html}</b>"
-        elif mode_code == "i": final_html = f"<i>{inner_html}</i>"
-        elif mode_code == "c": final_html = f"<code>{inner_html}</code>"
-        elif mode_code == "s": final_html = f"<s>{inner_html}</s>"
-        elif mode_code == "u": final_html = f"<u>{inner_html}</u>"
-        elif mode_code == "sp": final_html = f"<tg-spoiler>{inner_html}</tg-spoiler>"
-        elif mode_code == "q": final_html = f"<blockquote>{inner_html}</blockquote>"
-        elif mode_code == "link" and link: final_html = f'<a href="{html_lib.escape(link, quote=True)}">{inner_html}</a>'
-        else: final_html = inner_html
-
+        # 🆕 مرحله ۱: فقط یه placeholder ساده و بدون entity می‌فرستیم (سریع، بدون تاخیر).
+        # مرحله ۲ (ساخت واقعی محتوا با ایموجی پریمیوم) توی chosen_inline_result انجام میشه،
+        # چون اونجا با bot.edit_message_text یه اکشن *مستقیم* بات محسوب میشه (که ثابت شده کار می‌کنه)
+        # برخلاف محتوای اولیه‌ی answerInlineQuery که انگار از طرف کاربره، نه خودِ بات.
         result = InlineQueryResultArticle(
             id="p_send_msg",
             title="✨ ارسال پیام",
-            input_message_content=InputTextMessageContent(
-                message_text=final_html,
-                parse_mode=ParseMode.HTML
-            )
+            input_message_content=InputTextMessageContent(message_text="⏳")
         )
-        await inline_query.answer([result], cache_time=1, is_personal=True)
+        await inline_query.answer([result], cache_time=0, is_personal=True)
+
+@dp.chosen_inline_result()
+async def handle_p_send_chosen(chosen):
+    query_text = chosen.query
+    if not query_text.startswith("p_send|"):
+        return
+    try:
+        _, mode_code, link, raw_text = query_text.split("|", 3)
+    except ValueError:
+        return
+
+    owner_id = chosen.from_user.id
+    db = load_db()
+    emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
+
+    inner_html_parts = []
+    i = 0
+    n = len(raw_text)
+    while i < n:
+        matched = False
+        for trigger, info in emap.items():
+            if not trigger:
+                continue
+            if raw_text.startswith(trigger, i):
+                eid = info.get("id")
+                fb = html_lib.escape(info.get("fallback") or trigger)
+                if eid:
+                    inner_html_parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>')
+                else:
+                    inner_html_parts.append(fb)
+                i += len(trigger)
+                matched = True
+                break
+        if not matched:
+            inner_html_parts.append(html_lib.escape(raw_text[i]))
+            i += 1
+    inner_html = "".join(inner_html_parts)
+
+    if mode_code == "b": final_html = f"<b>{inner_html}</b>"
+    elif mode_code == "i": final_html = f"<i>{inner_html}</i>"
+    elif mode_code == "c": final_html = f"<code>{inner_html}</code>"
+    elif mode_code == "s": final_html = f"<s>{inner_html}</s>"
+    elif mode_code == "u": final_html = f"<u>{inner_html}</u>"
+    elif mode_code == "sp": final_html = f"<tg-spoiler>{inner_html}</tg-spoiler>"
+    elif mode_code == "q": final_html = f"<blockquote>{inner_html}</blockquote>"
+    elif mode_code == "link" and link: final_html = f'<a href="{html_lib.escape(link, quote=True)}">{inner_html}</a>'
+    else: final_html = inner_html
+
+    try:
+        # این اکشن مستقیمِ خودِ بات محسوب میشه (نه محتوای پیشنهادی) — همون چیزی که با /testemoji ثابت شد کار می‌کنه
+        await bot.edit_message_text(
+            inline_message_id=chosen.inline_message_id,
+            text=final_html,
+            parse_mode=ParseMode.HTML
+        )
+    except Exception as e:
+        print(f"[DEBUG] خطا در ادیت مستقیم p_send: {e}", flush=True)
 
 @dp.callback_query()
 async def helper_callback_handler(callback_query: CallbackQuery):
