@@ -1175,6 +1175,24 @@ def register_handlers(app, uid):
         except Exception as e:
             await safe_edit(message, f"❌ [v4-high-level-entity] خطا با custom_emoji_id={test_id}: {e}")
 
+    # --- 🧪 تست v5: فرستادن ایموجی پریمیوم به‌عنوان استیکر واقعی (نه متن با entity) ---
+    # هیچ ربطی به via/بات/پرمیوم نداره؛ ارسال استیکر برای همه آزاده. این تنها راهیه که هنوز
+    # تمیز تست نشده بود (قبلاً یه هندلر تکراری/قدیمی جلوش رو می‌گرفت).
+    @app.on_message(filters.me & filters.command(["استیکر"], prefixes="."))
+    async def test_emoji_as_sticker_clean(client, message):
+        parts = message.text.split()
+        test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
+
+        await safe_edit(message, f"🆕 [v5-sticker] در حال تلاش با document_id={test_id} به‌صورت استیکر ...")
+        try:
+            stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
+            if not stickers:
+                return await safe_edit(message, "❌ [v5-sticker] استیکری برای این آیدی پیدا نشد.")
+            await client.send_sticker(message.chat.id, stickers[0].file_id)
+            await safe_edit(message, "✅ [v5-sticker] استیکر فرستاده شد؛ پیام بعدی رو نگاه کن.")
+        except Exception as e:
+            await safe_edit(message, f"❌ [v5-sticker] خطا: {e}")
+
     # --- 🔵 هندلر آپدیت شده ثبت ایموجی (دریافت مستقیم آیدی) ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
@@ -1239,7 +1257,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "تشخیص", "ایموجی"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "تشخیص", "ایموجی", "استیکر"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
