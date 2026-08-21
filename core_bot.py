@@ -1111,87 +1111,85 @@ def register_handlers(app, uid):
                 else: await app.send_message(message.chat.id, msg_text)
             except: pass
 
-    # --- 🔵 دستور جدید: تشخیص آیدی ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.command(["تشخیص"], prefixes="."))
-    async def detect_emoji_cmd(client, message):
-        custom_id = None
-        
-        if message.reply_to_message and message.reply_to_message.entities:
-            for ent in message.reply_to_message.entities:
-                if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                    custom_id = ent.custom_emoji_id
-                    break
-                    
-        if not custom_id and message.entities:
-            for ent in message.entities:
-                if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                    custom_id = ent.custom_emoji_id
-                    break
-                    
-        if custom_id:
-            await safe_edit(message, f"✅ آیدی ایموجی پریمیوم:\n<code>{custom_id}</code>")
-        else:
-            await safe_edit(message, "❌ هیچ ایموجی پریمیومی در این پیام یا پیام ریپلای‌شده یافت نشد.")
-
-    # --- 🧪 دستور تست نهایی: ارسال مستقیم پیام با entity خامِ MTProto (document_id)، کاملاً بدون بات/via ---
-    # این محدودیت "owner باید پرمیوم داشته باشه" فقط مال Bot API بود (برای بات‌ها). برای یوزراکانت‌ها
-    # (که سلف با MTProto خام صداشون می‌زنه، نه از طریق اپ رسمی) این محدودیت اصلاً اعمال نمیشه.
+    # --- ✨ ارسال ایموجی پریمیوم با MTProto خام + تشخیص دقیق نتیجه ---
     @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."))
-    async def test_emoji_direct_raw_entity(client, message):
-        # ⚠️ نسخه‌ی قبلی از pyrogram.raw.types.MessageEntityCustomEmoji استفاده می‌کرد که باعث خطای
-        # "'MessageEntityCustomEmoji' object has no attribute '_client'" می‌شد، چون تایپ خام نیاز به بایند شدن
-        # به کلاینت داره. تایپ سطح‌بالای خودِ pyrogram (types.MessageEntity) رسماً custom_emoji_id رو
-        # به‌عنوان پارامتر می‌پذیره و برای ارسال طراحی شده، پس همینو استفاده می‌کنیم.
-        from pyrogram.types import MessageEntity as PyroMessageEntity
+    async def send_premium_emoji_raw(client, message):
+        DEFAULT_EMOJI_ID = 5769247672556855568
 
-        parts = message.text.split()
-        test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
+        parts = (message.text or "").split()
+        emoji_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else DEFAULT_EMOJI_ID
 
-        await safe_edit(message, f"🆕 [v4-high-level-entity] در حال تلاش با custom_emoji_id={test_id} ...")
+        await safe_edit(message, f"⏳ [raw] emoji_id={emoji_id} ...")
 
-        fallback = "🔥"
+        # 1) گرفتن alt واقعیِ همین ایموجی از سرور (placeholder باید همین باشه، وگرنه entity بی‌اثر می‌شه)
+        alt = None
         try:
-            stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
-            if stickers and getattr(stickers[0], "emoji", None):
-                fallback = stickers[0].emoji
-        except Exception:
-            pass
-
-        fb_len = len(fallback.encode("utf-16-le")) // 2
-
-        try:
-            entity = PyroMessageEntity(
-                type=enums.MessageEntityType.CUSTOM_EMOJI,
-                offset=0,
-                length=fb_len,
-                custom_emoji_id=test_id
+            docs = await client.invoke(
+                raw.functions.messages.GetCustomEmojiDocuments(document_id=[emoji_id])
             )
-            await client.send_message(
-                chat_id=message.chat.id,
-                text=fallback,
-                entities=[entity]
+            for doc in docs:
+                for attr in getattr(doc, "attributes", []):
+                    if isinstance(attr, raw.types.DocumentAttributeCustomEmoji):
+                        alt = attr.alt
+                        break
+                if alt:
+                    break
+        except Exception as e:
+            print(f"[emoji] GetCustomEmojiDocuments failed: {e}", flush=True)
+
+        if not alt:
+            return await safe_edit(
+                message,
+                "❌ سرور برای این آیدی سندی برنگرداند.\n"
+                "یعنی آیدی اشتباهه یا اکانت به اون پک دسترسی نداره."
             )
-            await safe_edit(message, f"✅ [v4-high-level-entity] پیام با custom_emoji_id={test_id} فرستاده شد (بدون via). پیام بعدی رو نگاه کن.")
-        except Exception as e:
-            await safe_edit(message, f"❌ [v4-high-level-entity] خطا با custom_emoji_id={test_id}: {e}")
 
-    # --- 🧪 تست v5: فرستادن ایموجی پریمیوم به‌عنوان استیکر واقعی (نه متن با entity) ---
-    # هیچ ربطی به via/بات/پرمیوم نداره؛ ارسال استیکر برای همه آزاده. این تنها راهیه که هنوز
-    # تمیز تست نشده بود (قبلاً یه هندلر تکراری/قدیمی جلوش رو می‌گرفت).
-    @app.on_message(filters.me & filters.command(["استیکر"], prefixes="."))
-    async def test_emoji_as_sticker_clean(client, message):
-        parts = message.text.split()
-        test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
+        length = len(alt.encode("utf-16-le")) // 2
+        chat_id = message.chat.id
 
-        await safe_edit(message, f"🆕 [v5-sticker] در حال تلاش با document_id={test_id} به‌صورت استیکر ...")
+        # 2) ارسال با انتیتی خام (بدون دخالت parse_mode و بدون نیاز به _client)
         try:
-            stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
-            if not stickers:
-                return await safe_edit(message, "❌ [v5-sticker] استیکری برای این آیدی پیدا نشد.")
-            await client.send_sticker(message.chat.id, stickers[0].file_id)
-            await safe_edit(message, "✅ [v5-sticker] استیکر فرستاده شد؛ پیام بعدی رو نگاه کن.")
+            peer = await client.resolve_peer(chat_id)
+            res = await client.invoke(
+                raw.functions.messages.SendMessage(
+                    peer=peer,
+                    message=alt,
+                    random_id=client.rnd_id(),
+                    entities=[
+                        raw.types.MessageEntityCustomEmoji(
+                            offset=0, length=length, document_id=emoji_id
+                        )
+                    ],
+                    no_webpage=True,
+                )
+            )
         except Exception as e:
-            await safe_edit(message, f"❌ [v5-sticker] خطا: {e}")
+            return await safe_edit(message, f"❌ سرور ارسال را رد کرد:\n`{type(e).__name__}: {e}`")
+
+        # 3) تشخیص: آیا entity در پیام ذخیره‌شده باقی مانده یا سرور حذفش کرده؟
+        kept = False
+        try:
+            if isinstance(res, raw.types.UpdateShortSentMessage):
+                ents = res.entities or []
+                kept = any(isinstance(e, raw.types.MessageEntityCustomEmoji) for e in ents)
+            else:
+                for u in getattr(res, "updates", []) or []:
+                    msg = getattr(u, "message", None)
+                    ents = getattr(msg, "entities", None) or []
+                    if any(isinstance(e, raw.types.MessageEntityCustomEmoji) for e in ents):
+                        kept = True
+                        break
+        except Exception as e:
+            print(f"[emoji] verify failed: {e}", flush=True)
+
+        if kept:
+            await safe_edit(message, f"✅ entity حفظ شد (alt=`{alt}`). پیام بالا ایموجی پریمیوم واقعیه.")
+        else:
+            await safe_edit(
+                message,
+                f"⚠️ پیام رفت (alt=`{alt}`) ولی سرور entity را حذف کرد.\n"
+                "یعنی اکانت مجاز به استفاده از این پک نیست (محدودیت سمت سرور، نه باگ کد)."
+    )
 
     # --- 🔵 هندلر آپدیت شده ثبت ایموجی (دریافت مستقیم آیدی) ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
