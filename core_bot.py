@@ -233,18 +233,6 @@ def register_handlers(app, uid):
             await message.delete()
         except Exception as e: await safe_edit(message, f"⚠️ **خطا:**\n`{e}`\n\n💡 یوزرنیم ربات پنل را بررسی کنید.")
 
-    # --- 🧪 تست خالص و ایزوله: دقیقاً همون مکانیزم دکمه شیشه‌ای بالا، فقط برای ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."), group=-1)
-    async def trigger_emoji_test(client, message):
-        test_id = "5769247672556855568"  # همون آیدی‌ای که با /testemoji مستقیم تایید شد کار می‌کنه
-        await safe_edit(message, "⏳ در حال تست خالص ایموجی از طریق via @bot...")
-        try:
-            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"emoji_test|{test_id}")
-            if not results.results: return await safe_edit(message, f"❌ ربات پنل (`{HELPER_BOT_USERNAME}`) پاسخ نداد!")
-            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
-            await message.delete()
-        except Exception as e: await safe_edit(message, f"⚠️ **خطا:**\n`{e}`")
-
     @app.on_message(filters.me & filters.command("انقضا", prefixes="."))
     async def expire_cmd(client, message):
         db = load_db()
