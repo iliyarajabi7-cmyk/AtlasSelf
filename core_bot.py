@@ -1143,20 +1143,34 @@ def register_handlers(app, uid):
         else:
             await safe_edit(message, "❌ هیچ ایموجی پریمیومی در این پیام یا پیام ریپلای‌شده یافت نشد.")
 
-    # --- 🧪 دستور تست جدید: ارسال ایموجی پریمیوم به‌صورت استیکر مستقیم (بدون پنل‌بات، بدون entity متنی) ---
-    # چون خودِ ایموجی پریمیوم یه Document با اتریبیوت documentAttributeCustomEmoji هست، نه یه چیز جداگونه.
-    # ارسال استیکر هیچ محدودیت پرمیومی نداره؛ این‌جوری مستقیم از خودِ سلف (بدون واسطه‌ی هیچ باتی) امتحان می‌کنیم.
+    # --- 🧪 دستور تست نهایی: ارسال مستقیم پیام با entity خامِ MTProto (document_id)، کاملاً بدون بات/via ---
+    # این محدودیت "owner باید پرمیوم داشته باشه" فقط مال Bot API بود (برای بات‌ها). برای یوزراکانت‌ها
+    # (که سلف با MTProto خام صداشون می‌زنه، نه از طریق اپ رسمی) این محدودیت اصلاً اعمال نمیشه.
     @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."))
-    async def test_emoji_as_sticker(client, message):
+    async def test_emoji_direct_raw_entity(client, message):
+        from pyrogram.raw.types import MessageEntityCustomEmoji as RawCustomEmoji
+
         parts = message.text.split()
-        test_id = parts[1] if len(parts) > 1 and parts[1].isdigit() else "5769247672556855568"
+        test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
+
+        # باید دقیقاً همون ایموجی فالبک واقعیِ این آیدی رو بذاریم، وگرنه سرور کل entity رو نادیده می‌گیره
+        fallback = "🔥"
         try:
             stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
-            if stickers:
-                await client.send_sticker(message.chat.id, stickers[0].file_id)
-                await message.delete()
-                return
-            await safe_edit(message, "❌ استیکری برای این آیدی پیدا نشد.")
+            if stickers and getattr(stickers[0], "emoji", None):
+                fallback = stickers[0].emoji
+        except Exception:
+            pass
+
+        fb_len = len(fallback.encode("utf-16-le")) // 2  # طول بر حسب واحد UTF-16، نه len() پایتون
+
+        try:
+            await client.send_message(
+                chat_id=message.chat.id,
+                text=fallback,
+                entities=[RawCustomEmoji(offset=0, length=fb_len, document_id=test_id)]
+            )
+            await message.delete()
         except Exception as e:
             await safe_edit(message, f"❌ خطا: {e}")
 
