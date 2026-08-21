@@ -1138,15 +1138,17 @@ def register_handlers(app, uid):
     # (که سلف با MTProto خام صداشون می‌زنه، نه از طریق اپ رسمی) این محدودیت اصلاً اعمال نمیشه.
     @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."))
     async def test_emoji_direct_raw_entity(client, message):
-        from pyrogram.raw.types import MessageEntityCustomEmoji as RawCustomEmoji
+        # ⚠️ نسخه‌ی قبلی از pyrogram.raw.types.MessageEntityCustomEmoji استفاده می‌کرد که باعث خطای
+        # "'MessageEntityCustomEmoji' object has no attribute '_client'" می‌شد، چون تایپ خام نیاز به بایند شدن
+        # به کلاینت داره. تایپ سطح‌بالای خودِ pyrogram (types.MessageEntity) رسماً custom_emoji_id رو
+        # به‌عنوان پارامتر می‌پذیره و برای ارسال طراحی شده، پس همینو استفاده می‌کنیم.
+        from pyrogram.types import MessageEntity as PyroMessageEntity
 
         parts = message.text.split()
         test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
 
-        # 🆕 نشونه‌ی غیرقابل‌انکار که این نسخه‌ی جدید (raw-mtproto-v3) در حال اجراست
-        await safe_edit(message, f"🆕 [v3-raw-mtproto] در حال تلاش با document_id={test_id} ...")
+        await safe_edit(message, f"🆕 [v4-high-level-entity] در حال تلاش با custom_emoji_id={test_id} ...")
 
-        # باید دقیقاً همون ایموجی فالبک واقعیِ این آیدی رو بذاریم، وگرنه سرور کل entity رو نادیده می‌گیره
         fallback = "🔥"
         try:
             stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
@@ -1155,17 +1157,23 @@ def register_handlers(app, uid):
         except Exception:
             pass
 
-        fb_len = len(fallback.encode("utf-16-le")) // 2  # طول بر حسب واحد UTF-16، نه len() پایتون
+        fb_len = len(fallback.encode("utf-16-le")) // 2
 
         try:
+            entity = PyroMessageEntity(
+                type=enums.MessageEntityType.CUSTOM_EMOJI,
+                offset=0,
+                length=fb_len,
+                custom_emoji_id=test_id
+            )
             await client.send_message(
                 chat_id=message.chat.id,
                 text=fallback,
-                entities=[RawCustomEmoji(offset=0, length=fb_len, document_id=test_id)]
+                entities=[entity]
             )
-            await safe_edit(message, f"✅ [v3-raw-mtproto] پیام با document_id={test_id} فرستاده شد (بدون via، مستقیم از خودِ اکانت). پیام بعدی رو نگاه کن.")
+            await safe_edit(message, f"✅ [v4-high-level-entity] پیام با custom_emoji_id={test_id} فرستاده شد (بدون via). پیام بعدی رو نگاه کن.")
         except Exception as e:
-            await safe_edit(message, f"❌ [v3-raw-mtproto] خطا با document_id={test_id}: {e}")
+            await safe_edit(message, f"❌ [v4-high-level-entity] خطا با custom_emoji_id={test_id}: {e}")
 
     # --- 🔵 هندلر آپدیت شده ثبت ایموجی (دریافت مستقیم آیدی) ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
