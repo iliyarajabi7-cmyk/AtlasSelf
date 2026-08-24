@@ -1,8 +1,6 @@
 import asyncio
 import json
 import os
-
-print("🆕🆕🆕 [DEPLOY-CHECK] core_bot.py نسخه raw-mtproto-v3 لود شد 🆕🆕🆕", flush=True)
 import time
 import threading
 import traceback
@@ -1111,89 +1109,7 @@ def register_handlers(app, uid):
                 else: await app.send_message(message.chat.id, msg_text)
             except: pass
 
-    # --- 🔵 دستور جدید: تشخیص آیدی ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.command(["تشخیص"], prefixes="."))
-    async def detect_emoji_cmd(client, message):
-        custom_id = None
-        
-        if message.reply_to_message and message.reply_to_message.entities:
-            for ent in message.reply_to_message.entities:
-                if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                    custom_id = ent.custom_emoji_id
-                    break
-                    
-        if not custom_id and message.entities:
-            for ent in message.entities:
-                if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                    custom_id = ent.custom_emoji_id
-                    break
-                    
-        if custom_id:
-            await safe_edit(message, f"✅ آیدی ایموجی پریمیوم:\n<code>{custom_id}</code>")
-        else:
-            await safe_edit(message, "❌ هیچ ایموجی پریمیومی در این پیام یا پیام ریپلای‌شده یافت نشد.")
-
-    # --- 🧪 دستور تست نهایی: ارسال مستقیم پیام با entity خامِ MTProto (document_id)، کاملاً بدون بات/via ---
-    # این محدودیت "owner باید پرمیوم داشته باشه" فقط مال Bot API بود (برای بات‌ها). برای یوزراکانت‌ها
-    # (که سلف با MTProto خام صداشون می‌زنه، نه از طریق اپ رسمی) این محدودیت اصلاً اعمال نمیشه.
-    @app.on_message(filters.me & filters.command(["ایموجی"], prefixes="."))
-    async def test_emoji_direct_raw_entity(client, message):
-        # ⚠️ نسخه‌ی قبلی از pyrogram.raw.types.MessageEntityCustomEmoji استفاده می‌کرد که باعث خطای
-        # "'MessageEntityCustomEmoji' object has no attribute '_client'" می‌شد، چون تایپ خام نیاز به بایند شدن
-        # به کلاینت داره. تایپ سطح‌بالای خودِ pyrogram (types.MessageEntity) رسماً custom_emoji_id رو
-        # به‌عنوان پارامتر می‌پذیره و برای ارسال طراحی شده، پس همینو استفاده می‌کنیم.
-        from pyrogram.types import MessageEntity as PyroMessageEntity
-
-        parts = message.text.split()
-        test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
-
-        await safe_edit(message, f"🆕 [v4-high-level-entity] در حال تلاش با custom_emoji_id={test_id} ...")
-
-        fallback = "🔥"
-        try:
-            stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
-            if stickers and getattr(stickers[0], "emoji", None):
-                fallback = stickers[0].emoji
-        except Exception:
-            pass
-
-        fb_len = len(fallback.encode("utf-16-le")) // 2
-
-        try:
-            entity = PyroMessageEntity(
-                type=enums.MessageEntityType.CUSTOM_EMOJI,
-                offset=0,
-                length=fb_len,
-                custom_emoji_id=test_id
-            )
-            await client.send_message(
-                chat_id=message.chat.id,
-                text=fallback,
-                entities=[entity]
-            )
-            await safe_edit(message, f"✅ [v4-high-level-entity] پیام با custom_emoji_id={test_id} فرستاده شد (بدون via). پیام بعدی رو نگاه کن.")
-        except Exception as e:
-            await safe_edit(message, f"❌ [v4-high-level-entity] خطا با custom_emoji_id={test_id}: {e}")
-
-    # --- 🧪 تست v5: فرستادن ایموجی پریمیوم به‌عنوان استیکر واقعی (نه متن با entity) ---
-    # هیچ ربطی به via/بات/پرمیوم نداره؛ ارسال استیکر برای همه آزاده. این تنها راهیه که هنوز
-    # تمیز تست نشده بود (قبلاً یه هندلر تکراری/قدیمی جلوش رو می‌گرفت).
-    @app.on_message(filters.me & filters.command(["استیکر"], prefixes="."))
-    async def test_emoji_as_sticker_clean(client, message):
-        parts = message.text.split()
-        test_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5769247672556855568
-
-        await safe_edit(message, f"🆕 [v5-sticker] در حال تلاش با document_id={test_id} به‌صورت استیکر ...")
-        try:
-            stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[test_id])
-            if not stickers:
-                return await safe_edit(message, "❌ [v5-sticker] استیکری برای این آیدی پیدا نشد.")
-            await client.send_sticker(message.chat.id, stickers[0].file_id)
-            await safe_edit(message, "✅ [v5-sticker] استیکر فرستاده شد؛ پیام بعدی رو نگاه کن.")
-        except Exception as e:
-            await safe_edit(message, f"❌ [v5-sticker] خطا: {e}")
-
-    # --- 🔵 هندلر آپدیت شده ثبت ایموجی (دریافت مستقیم آیدی) ---
+    # --- 🔵 ثبت ایموجی پریمیوم: آیدی خودکار از پیام ریپلای‌شده استخراج میشه ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
         text = message.text or ""
@@ -1209,26 +1125,48 @@ def register_handlers(app, uid):
             return await safe_edit(message, "🧹 تمام ایموجی‌های پریمیوم ثبت‌شده پاک شدند.")
 
         parts = text.split()
-        if len(parts) >= 4 and parts[1] == "ایموجی":
-            raw_id = parts[-2]
+        if len(parts) >= 3 and parts[1] == "ایموجی":
             normal_word = parts[-1]
 
-            # پشتیبانی از هر دو حالت با براکت یا فقط عدد
-            custom_id = re.sub(r'\D', '', raw_id)
+            # آیدی رو خودکار از entity های خودِ همین پیام (اگه پیست شده باشه) یا پیام ریپلای‌شده پیدا می‌کنیم
+            custom_id = None
+            if message.entities:
+                for ent in message.entities:
+                    if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                        custom_id = ent.custom_emoji_id
+                        break
+            if not custom_id and message.reply_to_message and message.reply_to_message.entities:
+                for ent in message.reply_to_message.entities:
+                    if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                        custom_id = ent.custom_emoji_id
+                        break
 
             if not custom_id:
-                return await safe_edit(message, "❌ **آیدی ایموجی نامعتبر است!**\nلطفاً فقط عدد آیدی را وارد کنید.")
+                return await safe_edit(
+                    message,
+                    "❌ **ایموجی پریمیوم واقعی پیدا نشد!**\n\n"
+                    "ایموجی هدف باید یه ایموجی پریمیوم *واقعی* باشه (پیست‌شده، نه تایپ‌شده) — یا می‌تونی روی پیامی که توشه ریپلای کنی.\n\n"
+                    "مثال:\n`. ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`"
+                )
 
             db = load_db()
             if str(uid) not in db: db[str(uid)] = {}
             emap = db[str(uid)].get("premium_emoji_map", {})
-            
+
             if normal_word not in emap and len(emap) >= 20:
                 return await safe_edit(message, "❌ حداکثر ۲۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
 
-            premium_word = normal_word 
-            emap[normal_word] = {"id": custom_id, "fallback": premium_word}
-            
+            # فالبک واقعی (شکل خودِ ایموجی پریمیوم) رو می‌گیریم تا پیش‌نمایش‌ها درست رندر بشن
+            fallback_char = normal_word
+            try:
+                stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[custom_id])
+                if stickers and getattr(stickers[0], "emoji", None):
+                    fallback_char = stickers[0].emoji
+            except Exception:
+                pass
+
+            emap[normal_word] = {"id": custom_id, "fallback": fallback_char}
+
             db[str(uid)]["premium_emoji_map"] = emap
             db[str(uid)]["premium_emoji_status"] = True
             save_db(db)
@@ -1236,8 +1174,10 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_map"] = emap
             USER_SETTINGS[uid]["premium_emoji_status"] = True
 
+            # تاییدیه از طریق همون مکانیزم اثبات‌شده (via + ادیت مستقیم بات) که خودِ ایموجی پریمیوم رو نشون میده
+            confirm_raw = f"✅ ثبت شد: {normal_word} ➜ {fallback_char}  |  تعداد فعال: {len(emap)}"
             try:
-                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"success_msg|{custom_id}|{normal_word}")
+                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"p_send|none||{confirm_raw}")
                 if results.results:
                     reply_id = message.reply_to_message_id if message.reply_to_message else None
                     await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
@@ -1250,14 +1190,14 @@ def register_handlers(app, uid):
         else:
             await safe_edit(
                 message,
-                "❌ فرمت دستور اشتباهه.\n\n"
-                "ابتدا با دستور `.تشخیص` آیدی را پیدا کنید، سپس:\n"
-                "`. ثبت ایموجی [آیدی] (ایموجی عادی)`\n\n"
-                "مثال:\n`. ثبت ایموجی 5769266243995442483 🔥`"
+                "❌ فرمت دستور اشتباهه. مثال صحیح:\n"
+                "`. ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`\n\n"
+                "(ایموجی پریمیوم باید پیست‌شده باشه، نه تایپ‌شده — یا می‌تونی به‌جاش روی یه پیام حاوی ایموجی پریمیوم ریپلای کنی)\n\n"
+                "برای پاکسازی همه:\n`. ثبت ایموجی پاکسازی`"
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "تشخیص", "ایموجی", "استیکر"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
