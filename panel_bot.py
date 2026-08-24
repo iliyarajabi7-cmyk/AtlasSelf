@@ -315,12 +315,16 @@ async def inline_helper_query(inline_query: InlineQuery):
         result = InlineQueryResultArticle(
             id="p_send_msg",
             title="✨ ارسال پیام",
-            input_message_content=InputTextMessageContent(message_text="⏳")
+            input_message_content=InputTextMessageContent(message_text="⏳"),
+            # ⚠️ حیاتی: بدون reply_markup، فیلد inline_message_id توی chosen_inline_result خالی می‌مونه
+            # و مرحله‌ی دوم (ادیت واقعی با ایموجی پریمیوم) اصلاً امکان‌پذیر نمیشه.
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏳", callback_data="noop")]])
         )
         await inline_query.answer([result], cache_time=0, is_personal=True)
 
 @dp.chosen_inline_result()
 async def handle_p_send_chosen(chosen):
+    print(f"[DEBUG] chosen_inline_result دریافت شد از {chosen.from_user.id}: query={chosen.query!r} inline_message_id={chosen.inline_message_id!r}", flush=True)
     query_text = chosen.query
     if not query_text.startswith("p_send|"):
         return
@@ -371,7 +375,8 @@ async def handle_p_send_chosen(chosen):
         await bot.edit_message_text(
             inline_message_id=chosen.inline_message_id,
             text=final_html,
-            parse_mode=ParseMode.HTML
+            parse_mode=ParseMode.HTML,
+            reply_markup=None  # دکمه‌ی موقت ⏳ رو پاک می‌کنیم
         )
     except Exception as e:
         print(f"[DEBUG] خطا در ادیت مستقیم p_send: {e}", flush=True)
