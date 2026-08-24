@@ -1153,7 +1153,7 @@ def register_handlers(app, uid):
             if str(uid) not in db: db[str(uid)] = {}
             emap = db[str(uid)].get("premium_emoji_map", {})
 
-            if normal_word not in emap and len(emap) >= 20:
+            if normal_word not in emap and len(emap) >= 10000:
                 return await safe_edit(message, "❌ حداکثر ۲۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
 
             # فالبک واقعی (شکل خودِ ایموجی پریمیوم) رو می‌گیریم تا پیش‌نمایش‌ها درست رندر بشن
