@@ -246,7 +246,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             _, custom_id, normal_word, fallback_char, count = query_text.split("|", 4)
         except ValueError:
             return
-        placeholder = f"✅ ثبت شد: {html_lib.escape(normal_word)} ➜ {html_lib.escape(fallback_char)}  |  تعداد فعال: {count}"
+        placeholder = f"✅ ثبت شد: {html_lib.escape(fallback_char)} ➜ {html_lib.escape(normal_word)}  |  تعداد فعال: {count}"
         result = InlineQueryResultArticle(
             id="confirm_reg_msg",
             title="تایید ثبت",
@@ -333,7 +333,7 @@ async def handle_chosen_inline(chosen):
             _, custom_id, normal_word, fallback_char, count = query_text.split("|", 4)
         except ValueError:
             return
-        final_html = f"✅ ثبت شد: {html_lib.escape(normal_word)} ➜ <tg-emoji emoji-id=\"{custom_id}\">{html_lib.escape(fallback_char)}</tg-emoji>  |  تعداد فعال: {count}"
+        final_html = f"✅ ثبت شد: <tg-emoji emoji-id=\"{custom_id}\">{html_lib.escape(fallback_char)}</tg-emoji> ➜ {html_lib.escape(normal_word)}  |  تعداد فعال: {count}"
         try:
             await bot.edit_message_text(
                 inline_message_id=chosen.inline_message_id,
@@ -397,17 +397,18 @@ def build_premium_emoji_view(owner_id, db):
             eid = info.get("id")
             fb = html_lib.escape(info.get("fallback") or trg)
             rendered = f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' if eid else fb
-            lines_list.append(f"🔸 {html_lib.escape(trg)}  ➜  {rendered}")
+            lines_list.append(f"🔸 {rendered}  ➜  {html_lib.escape(trg)}")
         lines = "\n".join(lines_list)
     else:
         lines = "هنوز چیزی ثبت نشده."
 
     text = (
         "✨ <b>ایموجی پریمیوم</b>\n\n"
-        "ایموجی‌های ساده رو با ارسال از طریق ربات پنل (با برچسب via) به ایموجی پریمیوم واقعی تبدیل کن؛ حتی روی اکانت بدون پریمیوم.\n\n"
+        "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
         f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-        "دستور ثبت (روی پیام حاوی ایموجی پریمیوم واقعی ریپلای کن):\n<code>. ثبت ایموجی (ایموجی ساده)</code>\n"
-        "دستور پاکسازی:\n<code>. ثبت ایموجی پاکسازی</code>"
+        "برای ثبت جدید:\n<code>. ثبت ایموجی (پریمیوم) (ساده)</code>\n"
+        "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
+        "برای پاک‌کردن همه:\n<code>. ثبت ایموجی پاکسازی</code>"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 

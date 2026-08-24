@@ -1206,9 +1206,24 @@ def register_handlers(app, uid):
         has_premium_trigger = False
         if s.get("premium_emoji_status"):
             for trg in emap.keys():
-                if trg in txt:
-                    has_premium_trigger = True
-                    break
+                if not trg or trg not in txt:
+                    continue
+                if any(ch.isalpha() for ch in trg):
+                    # تریگر «کلمه‌ای» است؛ فقط وقتی از هر دو طرف با فاصله (یا ابتدا/انتهای متن) جدا شده باشه معتبره
+                    idx = txt.find(trg)
+                    ok = False
+                    while idx != -1:
+                        before_ok = (idx == 0) or txt[idx - 1].isspace()
+                        after_idx = idx + len(trg)
+                        after_ok = (after_idx >= len(txt)) or txt[after_idx].isspace()
+                        if before_ok and after_ok:
+                            ok = True
+                            break
+                        idx = txt.find(trg, idx + 1)
+                    if not ok:
+                        continue
+                has_premium_trigger = True
+                break
 
         if has_premium_trigger:
             apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))

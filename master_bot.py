@@ -117,7 +117,7 @@ def save_db(data):
 _db = load_db()
 if "config" not in _db: _db["config"] = {}
 _db["config"]["is_active"] = _db["config"].get("is_active", True)
-_db["config"]["price_per_mah"] = 28  # 🆕 با مصرف ۲ میلی‌آمپر در ساعت، ماهانه ≈ 40,320 تومان (بین ۳۵ تا ۴۵ هزار تومان)
+_db["config"]["price_per_mah"] = 20  # 🆕 با مصرف ۳ میلی‌آمپر در ساعت، ماهانه = 43,200 تومان (رند و بین ۳۵ تا ۴۵ هزار تومان)
 _db["config"]["gift_codes"] = _db["config"].get("gift_codes", {})
 _db["config"]["fjoin_active"] = _db["config"].get("fjoin_active", False)
 _db["config"]["fjoin"] = _db["config"].get("fjoin", [])
@@ -126,7 +126,7 @@ _db["config"]["discount_reseller_codes"] = _db["config"].get("discount_reseller_
 if "reseller_market" not in _db: _db["reseller_market"] = {}
 
 _db["config"]["module_prices"] = {
-    "full_package": 2, "p_clock": 5, "p_guard": 3, "p_ai": 3, "p_tabchi": 3,
+    "full_package": 3, "p_clock": 5, "p_guard": 3, "p_ai": 3, "p_tabchi": 3,
     "p_dl": 2, "p_music": 2, "p_v2ray": 2, "p_translate": 2, "p_forcejoin": 2,
     "p_locks": 2, "p_tag": 2, "p_purge": 2, "p_comment": 2, "p_cheat": 1,
     "p_action": 1, "p_textmode": 1, "p_monshi": 1, "p_filter": 1, "p_autoreply": 1,
@@ -474,7 +474,7 @@ async def send_manage_self_menu(db, user_id, callback_query=None):
     drain = get_hourly_drain(db, user_id)
     rem_time = calculate_remaining_time(db, user_id)
 
-    text = f"🎛 <b>پنل مدیریت سلف‌ربات شما</b>\n\n{E_WAL} موجودی پاوربانک: <code>{mah:,}</code> میلی‌آمپر\n{E_LGH} مصرف فعلی: <code>{drain}</code> میلی‌آمپر در ساعت\n⏱ زمان تقریبی روشن ماندن: <b>{rem_time}</b>\n\n💡 <b>نکته:</b> برای ۱ ماه استفاده ۲۴ ساعته، به <b>1,440 میلی‌آمپر</b> شارژ نیاز دارید (حدود 40 هزار تومان).\n"
+    text = f"🎛 <b>پنل مدیریت سلف‌ربات شما</b>\n\n{E_WAL} موجودی پاوربانک: <code>{mah:,}</code> میلی‌آمپر\n{E_LGH} مصرف فعلی: <code>{drain}</code> میلی‌آمپر در ساعت\n⏱ زمان تقریبی روشن ماندن: <b>{rem_time}</b>\n\n💡 <b>نکته:</b> برای ۱ ماه استفاده ۲۴ ساعته، به <b>2,160 میلی‌آمپر</b> شارژ نیاز دارید (حدود 43 هزار تومان).\n"
 
     kb = []
     if status == "inactive":
