@@ -1154,7 +1154,7 @@ def register_handlers(app, uid):
             emap = db[str(uid)].get("premium_emoji_map", {})
 
             if normal_word not in emap and len(emap) >= 10000:
-                return await safe_edit(message, "❌ حداکثر ۲۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
+                return await safe_edit(message, "❌ حداکثر ۱۰۰۰۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
 
             # فالبک واقعی (شکل خودِ ایموجی پریمیوم) رو می‌گیریم تا پیش‌نمایش‌ها درست رندر بشن
             fallback_char = normal_word
@@ -1175,9 +1175,8 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["premium_emoji_status"] = True
 
             # تاییدیه از طریق همون مکانیزم اثبات‌شده (via + ادیت مستقیم بات) که خودِ ایموجی پریمیوم رو نشون میده
-            confirm_raw = f"✅ ثبت شد: {normal_word} ➜ {fallback_char}  |  تعداد فعال: {len(emap)}"
             try:
-                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"p_send|none||{confirm_raw}")
+                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, f"confirm_reg|{custom_id}|{normal_word}|{fallback_char}|{len(emap)}")
                 if results.results:
                     reply_id = message.reply_to_message_id if message.reply_to_message else None
                     await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)

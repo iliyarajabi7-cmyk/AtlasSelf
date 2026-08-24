@@ -240,18 +240,20 @@ async def inline_helper_query(inline_query: InlineQuery):
         )
         await inline_query.answer([result], cache_time=1)
 
-    # --- 🧪 تست خالص و ایزوله: دقیقاً همون ساختار بالا (که ثابت شده کار می‌کنه)، فقط با محتوای ایموجی ---
-    elif query_text.startswith("emoji_test|"):
-        test_id = query_text.split("|", 1)[1]
+    # --- 🟢 پیام تاییدیه‌ی ثبت (ایزوله، بدون اسکن عمومی emap تا با تریگرهای دیگه تداخل نکنه) ---
+    elif query_text.startswith("confirm_reg|"):
+        try:
+            _, custom_id, normal_word, fallback_char, count = query_text.split("|", 4)
+        except ValueError:
+            return
+        placeholder = f"✅ ثبت شد: {html_lib.escape(normal_word)} ➜ {html_lib.escape(fallback_char)}  |  تعداد فعال: {count}"
         result = InlineQueryResultArticle(
-            id="emoji_test_msg",
-            title="تست خالص ایموجی پریمیوم",
-            input_message_content=InputTextMessageContent(
-                message_text=f'<tg-emoji emoji-id="{test_id}">🔥</tg-emoji>',
-                parse_mode=ParseMode.HTML
-            )
+            id="confirm_reg_msg",
+            title="تایید ثبت",
+            input_message_content=InputTextMessageContent(message_text=placeholder, parse_mode=ParseMode.HTML),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⠀", callback_data="noop")]])
         )
-        await inline_query.answer([result], cache_time=1)
+        await inline_query.answer([result], cache_time=0, is_personal=True)
 
     # --- 🟢 هندلر اصلی چت (ساخت HTML با تگ tg-emoji، دقیقاً مثل master_bot.py که تایید شده کار می‌کنه) ---
     elif query_text.startswith("p_send|"):
@@ -285,20 +287,13 @@ async def inline_helper_query(inline_query: InlineQuery):
         )
         await inline_query.answer([result], cache_time=0, is_personal=True)
 
-@dp.chosen_inline_result()
-async def handle_p_send_chosen(chosen):
-    query_text = chosen.query
-    if not query_text.startswith("p_send|"):
-        return
-    try:
-        _, mode_code, link, raw_text = query_text.split("|", 3)
-    except ValueError:
-        return
+def is_word_trigger(s):
+    # اگه تریگر حتی یه حرف الفبایی (فارسی/عربی/لاتین) داشته باشه، «کلمه» حساب میشه و باید با فاصله جدا شده باشه.
+    # ایموجی/نماد خالص نیازی به مرزبندی نداره (چسبیده هم باید تبدیل بشه).
+    return any(ch.isalpha() for ch in s)
 
-    owner_id = chosen.from_user.id
-    db = load_db()
-    emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
 
+def substitute_premium_emoji(raw_text, emap):
     inner_html_parts = []
     i = 0
     n = len(raw_text)
@@ -308,6 +303,12 @@ async def handle_p_send_chosen(chosen):
             if not trigger:
                 continue
             if raw_text.startswith(trigger, i):
+                if is_word_trigger(trigger):
+                    before_ok = (i == 0) or raw_text[i - 1].isspace()
+                    after_idx = i + len(trigger)
+                    after_ok = (after_idx >= n) or raw_text[after_idx].isspace()
+                    if not (before_ok and after_ok):
+                        continue
                 eid = info.get("id")
                 fb = html_lib.escape(info.get("fallback") or trigger)
                 if eid:
@@ -320,7 +321,42 @@ async def handle_p_send_chosen(chosen):
         if not matched:
             inner_html_parts.append(html_lib.escape(raw_text[i]))
             i += 1
-    inner_html = "".join(inner_html_parts)
+    return "".join(inner_html_parts)
+
+
+@dp.chosen_inline_result()
+async def handle_chosen_inline(chosen):
+    query_text = chosen.query
+
+    if query_text.startswith("confirm_reg|"):
+        try:
+            _, custom_id, normal_word, fallback_char, count = query_text.split("|", 4)
+        except ValueError:
+            return
+        final_html = f"✅ ثبت شد: {html_lib.escape(normal_word)} ➜ <tg-emoji emoji-id=\"{custom_id}\">{html_lib.escape(fallback_char)}</tg-emoji>  |  تعداد فعال: {count}"
+        try:
+            await bot.edit_message_text(
+                inline_message_id=chosen.inline_message_id,
+                text=final_html,
+                parse_mode=ParseMode.HTML,
+                reply_markup=None
+            )
+        except Exception as e:
+            print(f"[DEBUG] خطا در ادیت confirm_reg: {e}", flush=True)
+        return
+
+    if not query_text.startswith("p_send|"):
+        return
+    try:
+        _, mode_code, link, raw_text = query_text.split("|", 3)
+    except ValueError:
+        return
+
+    owner_id = chosen.from_user.id
+    db = load_db()
+    emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
+
+    inner_html = substitute_premium_emoji(raw_text, emap)
 
     if mode_code == "b": final_html = f"<b>{inner_html}</b>"
     elif mode_code == "i": final_html = f"<i>{inner_html}</i>"
@@ -338,7 +374,7 @@ async def handle_p_send_chosen(chosen):
             inline_message_id=chosen.inline_message_id,
             text=final_html,
             parse_mode=ParseMode.HTML,
-            reply_markup=None  # دکمه‌ی موقت ⏳ رو پاک می‌کنیم
+            reply_markup=None  # دکمه‌ی موقت رو پاک می‌کنیم
         )
     except Exception as e:
         print(f"[DEBUG] خطا در ادیت مستقیم p_send: {e}", flush=True)

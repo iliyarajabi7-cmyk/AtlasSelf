@@ -117,7 +117,7 @@ def save_db(data):
 _db = load_db()
 if "config" not in _db: _db["config"] = {}
 _db["config"]["is_active"] = _db["config"].get("is_active", True)
-_db["config"]["price_per_mah"] = _db["config"].get("price_per_mah", 1)
+_db["config"]["price_per_mah"] = 28  # 🆕 با مصرف ۲ میلی‌آمپر در ساعت، ماهانه ≈ 40,320 تومان (بین ۳۵ تا ۴۵ هزار تومان)
 _db["config"]["gift_codes"] = _db["config"].get("gift_codes", {})
 _db["config"]["fjoin_active"] = _db["config"].get("fjoin_active", False)
 _db["config"]["fjoin"] = _db["config"].get("fjoin", [])
@@ -126,7 +126,7 @@ _db["config"]["discount_reseller_codes"] = _db["config"].get("discount_reseller_
 if "reseller_market" not in _db: _db["reseller_market"] = {}
 
 _db["config"]["module_prices"] = {
-    "full_package": 50, "p_clock": 5, "p_guard": 3, "p_ai": 3, "p_tabchi": 3,
+    "full_package": 2, "p_clock": 5, "p_guard": 3, "p_ai": 3, "p_tabchi": 3,
     "p_dl": 2, "p_music": 2, "p_v2ray": 2, "p_translate": 2, "p_forcejoin": 2,
     "p_locks": 2, "p_tag": 2, "p_purge": 2, "p_comment": 2, "p_cheat": 1,
     "p_action": 1, "p_textmode": 1, "p_monshi": 1, "p_filter": 1, "p_autoreply": 1,
@@ -474,7 +474,7 @@ async def send_manage_self_menu(db, user_id, callback_query=None):
     drain = get_hourly_drain(db, user_id)
     rem_time = calculate_remaining_time(db, user_id)
 
-    text = f"🎛 <b>پنل مدیریت سلف‌ربات شما</b>\n\n{E_WAL} موجودی پاوربانک: <code>{mah:,}</code> میلی‌آمپر\n{E_LGH} مصرف فعلی: <code>{drain}</code> میلی‌آمپر در ساعت\n⏱ زمان تقریبی روشن ماندن: <b>{rem_time}</b>\n\n💡 <b>نکته:</b> برای ۱ ماه استفاده ۲۴ ساعته از پکیج فول، به <b>36,000 میلی‌آمپر</b> شارژ نیاز دارید.\n"
+    text = f"🎛 <b>پنل مدیریت سلف‌ربات شما</b>\n\n{E_WAL} موجودی پاوربانک: <code>{mah:,}</code> میلی‌آمپر\n{E_LGH} مصرف فعلی: <code>{drain}</code> میلی‌آمپر در ساعت\n⏱ زمان تقریبی روشن ماندن: <b>{rem_time}</b>\n\n💡 <b>نکته:</b> برای ۱ ماه استفاده ۲۴ ساعته، به <b>1,440 میلی‌آمپر</b> شارژ نیاز دارید (حدود 40 هزار تومان).\n"
 
     kb = []
     if status == "inactive":
@@ -489,8 +489,6 @@ async def send_manage_self_menu(db, user_id, callback_query=None):
         else:
             text += f"\n{E_CHK} وضعیت: <b>فعال و در حال کار</b>"
             kb.append([InlineKeyboardButton(text="🔴 خاموش کردن موقت (توقف مصرف)", callback_data="bot_turn_off", style=ButtonStyle.DANGER)])
-
-        kb.append([InlineKeyboardButton(text="🛍 فروشگاه قابلیت‌ها (نصب ماژول)", callback_data="open_app_store", style=ButtonStyle.PRIMARY)])
 
         kb.append([InlineKeyboardButton(text="🔄 لاگین مجدد اکانت", callback_data="start_login_flow", style=ButtonStyle.PRIMARY),
                    InlineKeyboardButton(text="📱 تغییر شماره", callback_data="change_phone_number", style=ButtonStyle.PRIMARY)])
@@ -1654,6 +1652,7 @@ async def finalize_login(user_id, tc, message):
         db[str(target_id)]["session"] = session_string
         db[str(target_id)]["temp_modules"] = []
         db[str(target_id)]["temp_has_full"] = False
+        db[str(target_id)]["has_full_package"] = True  # 🆕 فروشگاه ماژول حذف شده؛ همه امکانات به‌صورت پیش‌فرض فعاله
         
         if is_resell:
             db[str(target_id)]["status"] = "paused"
@@ -1692,8 +1691,6 @@ async def finalize_login(user_id, tc, message):
             await bot.send_message(user_id, f"{E_CHK} اکانت مشتری با موفقیت به پنل شما متصل شد!\n\nچه مقدار میلی آمپر از حساب خود به این مشتری اختصاص می‌دهید؟\n\n🔢 <b>مقدار تخصیص:</b> <code>0</code>", reply_markup=get_numpad_keyboard("kp_alloc"), parse_mode=ParseMode.HTML)
         else:
             await bot.send_message(user_id, f"🎉 <b>با موفقیت متصل شد.</b>\nقابلیت‌ها را انتخاب کنید 👇", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
-            text = get_app_store_text(db, user_id)
-            await bot.send_message(user_id, text, reply_markup=app_store_keyboard(db, user_id), parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Finalize Login Error: {e}\n{traceback.format_exc()}")
 
