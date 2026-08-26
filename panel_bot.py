@@ -383,7 +383,7 @@ def build_premium_emoji_view(owner_id, db):
     emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
     status = db.get(str(owner_id), {}).get("premium_emoji_status", False)
 
-    btn_text = "🟢 روشن" if status else "🔴 خاموش"
+    btn_text = "✔ روشن" if status else "✘ خاموش"
     btn_style = "success" if status else "danger"
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
@@ -541,7 +541,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
 
             elif action == "p_welcome":
                 w = db.get(str(owner_id), {}).get("welcome_status", False)
-                kb = [[InlineKeyboardButton(text="🟢 روشن" if w else "🔴 خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
+                kb = [[InlineKeyboardButton(text="✔ روشن" if w else "✘ خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
                       [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]]
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="👋 <b>خوشامدگویی گروه</b>\n\nمتن و مدیای خوشامد فقط از طریق دستور قابل تنظیمه:\n🔸 <code>.خوشامد متن [متن]</code>\n🔸 <code>.خوشامد مدیا</code> (ریپلای)", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 
@@ -550,7 +550,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["welcome_status"] = not db[str(owner_id)].get("welcome_status", False)
                 save_db(db)
                 w = db[str(owner_id)]["welcome_status"]
-                kb = [[InlineKeyboardButton(text="🟢 روشن" if w else "🔴 خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
+                kb = [[InlineKeyboardButton(text="✔ روشن" if w else "✘ خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
                       [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]]
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="👋 <b>خوشامدگویی گروه</b>\n\nمتن و مدیای خوشامد فقط از طریق دستور قابل تنظیمه:\n🔸 <code>.خوشامد متن [متن]</code>\n🔸 <code>.خوشامد مدیا</code> (ریپلای)", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 

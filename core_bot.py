@@ -1325,6 +1325,7 @@ async def main():
                     if uid not in running_clients:
                         session_string = data.get("session")
                         if session_string:
+                            print(f"🔵 [START-ATTEMPT] تلاش برای روشن‌کردن کلاینت {uid} ...", flush=True)
                             try:
                                 client = Client(
                                     name=f"core_{uid}",
@@ -1339,7 +1340,8 @@ async def main():
                                 register_handlers(client, uid)
                                 await client.start()
                                 running_clients[uid] = client
-                                bg_tasks[uid] = loop.create_task(background_tasks(client, uid))  
+                                bg_tasks[uid] = loop.create_task(background_tasks(client, uid))
+                                print(f"✅ [START-OK] کلاینت {uid} با موفقیت روشن و رجیستر شد.", flush=True)
                                 if data.get("notify_on"):
                                     try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
                                     except Exception: pass
@@ -1347,6 +1349,8 @@ async def main():
                                     save_db(db)
                             except Exception as e:
                                 print(f"❌ CORE START FAIL for {uid}: {repr(e)}")
+                        else:
+                            print(f"⚠️ [NO-SESSION] برای {uid} فیلد session خالیه یا وجود نداره.", flush=True)
                 else:
                     if uid in running_clients:
                         try:
