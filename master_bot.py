@@ -1037,7 +1037,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                 if inviter and not db[str(user_id)].get("fjoin_passed"):
                     db[str(user_id)]["fjoin_passed"] = True
                     if str(inviter) in db:
-                        db[str(inviter)]["mah_balance"] += 0
+                        db[str(inviter)]["mah_balance"] += 500
                         try: await bot.send_message(inviter, f"🎁 شما <code>500</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه دریافت کردید!", parse_mode=ParseMode.HTML)
                         except: pass
                 save_db(db)

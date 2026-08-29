@@ -167,22 +167,104 @@ def get_guardian_menu(owner_id, db):
     g = u.get("guardian_config", {"pv": {"delete": False, "edit": False, "ttl": False}, "group": {"delete": False, "edit": False, "ttl": False}})
     
     def btn_s(val): return "success" if val else "danger"
-    def btn_t(val, name): return f"🟢 {name}" if val else f"🔴 {name}"
+    def btn_t(val, name): return f"✔ {name}" if val else f"✘ {name}"
 
     kb = [
         [InlineKeyboardButton(text=btn_t(g["pv"]["delete"], "حذف پیوی"), callback_data=f"guard_tog|{owner_id}|pv|delete", style=btn_s(g["pv"]["delete"])),
          InlineKeyboardButton(text=btn_t(g["pv"]["edit"], "ویرایش پیوی"), callback_data=f"guard_tog|{owner_id}|pv|edit", style=btn_s(g["pv"]["edit"]))],
         [InlineKeyboardButton(text=btn_t(g["group"]["delete"], "حذف گروه"), callback_data=f"guard_tog|{owner_id}|group|delete", style=btn_s(g["group"]["delete"])),
          InlineKeyboardButton(text=btn_t(g["group"]["edit"], "ویرایش گروه"), callback_data=f"guard_tog|{owner_id}|group|edit", style=btn_s(g["group"]["edit"]))],
-        [InlineKeyboardButton(text=btn_t(g["pv"]["ttl"], "زماندار پیوی"), callback_data=f"guard_tog|{owner_id}|pv|ttl", style=btn_s(g["pv"]["ttl"])),
-         InlineKeyboardButton(text=btn_t(g["group"]["ttl"], "زماندار گروه"), callback_data=f"guard_tog|{owner_id}|group|ttl", style=btn_s(g["group"]["ttl"]))],
+        [InlineKeyboardButton(text=btn_t(g["pv"]["ttl"], "زماندار پیوی"), callback_data=f"guard_tog|{owner_id}|pv|ttl", style=btn_s(g["pv"]["ttl"]))],
         [InlineKeyboardButton(text="📋 لیست گروه‌های افزوده‌شده", callback_data=f"guard_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
+
+def get_guardian_list_view(owner_id, db):
+    targets = db.get(str(owner_id), {}).get("guardian_targets", [])
+    if targets:
+        lines = "\n".join(f"🔸 <code>{t}</code>" for t in targets)
+        body = f"📋 <b>گروه‌های تحت نظارت ({len(targets)}):</b>\n{lines}"
+    else:
+        body = "📋 لیست خالیه — یعنی نگهبان الان روی <b>همه‌ی گروه‌ها</b> فعاله."
+    text = (
+        "🛡 <b>لیست گروه‌های نگهبان</b>\n\n"
+        f"{body}\n\n"
+        "برای اضافه یا حذف کردن گروه فعلی از این لیست:\n"
+        "<code>. نگهبان گروه افزودن</code>\n"
+        "<code>. نگهبان گروه حذف</code>"
+    )
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_guard|{owner_id}", style="danger")]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+def get_action_menu(owner_id, db):
+    u = db.get(str(owner_id), {})
+    current = u.get("action_pv")
+    types = [("تایپ", "✍️"), ("ویس", "🎙"), ("عکس", "🖼"), ("ویدیو", "🎥"), ("گرد", "⭕️"), ("سند", "📄"), ("بازی", "🎮"), ("استیکر", "🧩")]
+    rows = []
+    row = []
+    for name, icon in types:
+        is_active = current == name
+        row.append(InlineKeyboardButton(text=f"{icon} {name}" + (" ✔" if is_active else ""), callback_data=f"action_set|{owner_id}|{name}", style="success" if is_active else "primary"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row: rows.append(row)
+
+    is_on = bool(current)
+    rows.append([InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"action_toggle|{owner_id}", style="success" if is_on else "danger")])
+    rows.append([InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_action_text(owner_id, db):
+    current = db.get(str(owner_id), {}).get("action_pv")
+    status_line = f"وضعیت فعلی: <b>{current}</b> ✅" if current else "وضعیت فعلی: <b>خاموش</b>"
+    return (
+        "🎭 <b>اکشن‌ساز فیک</b>\n\n"
+        "هر وقت کسی توی پیوی برات پیام بفرسته، بجاش وانمود می‌شه که داری یه کاری می‌کنی (مثلاً تایپ یا ارسال عکس) — فقط برای پیوی‌هاست.\n\n"
+        f"{status_line}\n\n"
+        "یکی از حالت‌های زیر رو انتخاب کن:"
+    )
+
+
+def get_locks_menu(owner_id, db):
+    u = db.get(str(owner_id), {})
+    is_on = u.get("locks_pv", False)
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"lock_pv_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="🔓 لیست استثناها", callback_data=f"lock_exceptions|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_locks_text(owner_id, db):
+    is_on = db.get(str(owner_id), {}).get("locks_pv", False)
+    status_line = "وضعیت فعلی: <b>روشن</b> ✅" if is_on else "وضعیت فعلی: <b>خاموش</b>"
+    return (
+        "🔐 <b>قفل پیوی</b>\n\n"
+        "وقتی روشن باشه، هیچ‌کس نمی‌تونه بهت پیام پیوی بده — پیامش همون لحظه پاک می‌شه. افرادی که توی لیست استثنا باشن از این قانون مستثنان.\n\n"
+        f"{status_line}\n\n"
+        "دستور:\n<code>. قفل پیوی روشن</code>\n<code>. افزودن استثنا (یوزرنیم یا آیدی)</code>"
+    )
+
+
+def get_lock_exceptions_view(owner_id, db):
+    exceptions = db.get(str(owner_id), {}).get("locks_pv_exceptions", [])
+    if exceptions:
+        lines = "\n".join(f"🔸 <code>{e}</code>" for e in exceptions)
+        body = f"🔓 <b>افراد استثنا ({len(exceptions)}):</b>\n{lines}"
+    else:
+        body = "هنوز کسی به لیست استثنا اضافه نشده."
+    text = f"{body}\n\nبرای اضافه کردن:\n<code>. افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
 PANEL_TEXTS = {
-    "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nاز طریق دکمه‌های زیر می‌توانید نگهبان پیوی و گروه را کنترل کنید.\n⚠️ <i>دستورات:</i>\n🔸 <code>.نگهبان پیوی حذف روشن</code>\n🔸 <code>.نگهبان پیوی زماندار روشن</code>",
+    "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nهر وقت کسی توی پیوی یا گروه‌هایی که توشونی، پیامشو ویرایش یا پاک کنه، همون لحظه یه کپی از نسخه‌ی اصلیش رو توی «پیام‌های ذخیره‌شده» برات می‌فرسته.\n\nبا دکمه‌های پایین، هر کدوم رو جدا برای پیوی و گروه روشن/خاموش کن.",
     "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>",
     "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>",
     "p_action": "🎭 <b>اکشن‌ساز فیک</b>",
@@ -499,7 +581,37 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_guard"], reply_markup=get_guardian_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
             elif action == "guard_list":
-                await callback_query.answer("⚠️ برای مشاهده لیست گروه‌ها باید از دستور متنی .نگهبان لیست در ربات استفاده کنید.", show_alert=True)
+                text, kb = get_guardian_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "p_action":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_action_text(owner_id, db), reply_markup=get_action_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "action_set":
+                new_type = parts[2]
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["action_pv"] = new_type
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_action_text(owner_id, db), reply_markup=get_action_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "action_toggle":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["action_pv"] = None
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_action_text(owner_id, db), reply_markup=get_action_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "p_locks":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_locks_text(owner_id, db), reply_markup=get_locks_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "lock_pv_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["locks_pv"] = not db[str(owner_id)].get("locks_pv", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_locks_text(owner_id, db), reply_markup=get_locks_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "lock_exceptions":
+                text, kb = get_lock_exceptions_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
             elif action == "dl_type_social":
                 await callback_query.answer("🔗 دستور\n.دانلود [لینک]\nرا در چت ارسال کنید.", show_alert=True)

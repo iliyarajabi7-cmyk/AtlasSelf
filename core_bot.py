@@ -152,6 +152,10 @@ async def background_tasks(app, uid):
 
             if "guardian_config" in db_u:
                 settings["guardian"] = db_u["guardian_config"]
+            if "guardian_targets" in db_u:
+                settings["guardian_targets"] = set(db_u["guardian_targets"])
+            if "action_pv" in db_u:
+                settings["action_pv"] = db_u["action_pv"]
             if "text_mode" in db_u:
                 settings["text_mode"] = db_u["text_mode"]
             if "monshi_status" in db_u:
@@ -162,6 +166,8 @@ async def background_tasks(app, uid):
                 settings["tabchi_status"] = db_u["tabchi_status"]
             if "locks_pv" in db_u:
                 settings["locks"]["pv"] = db_u["locks_pv"]
+            if "locks_pv_exceptions" in db_u:
+                settings["locks"]["pv_exceptions"] = set(db_u["locks_pv_exceptions"])
                 
             if "premium_emoji_status" in db_u:
                 settings["premium_emoji_status"] = db_u["premium_emoji_status"]
@@ -201,10 +207,10 @@ def register_handlers(app, uid):
                 "pv": {"delete": False, "edit": False, "ttl": False},
                 "group": {"delete": False, "edit": False, "ttl": False}
             },
-            "guardian_targets": set(), "message_cache": {},
-            "locks": {"pv": False, "groups": {}}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": {},
+            "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
+            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", []))}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": {},
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
-            "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": None, "action_group": None, "muted_users": {},
+            "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
             "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None,
             "premium_emoji_status": db_initial.get("premium_emoji_status", False),
             "premium_emoji_map": db_initial.get("premium_emoji_map", {})
@@ -223,13 +229,17 @@ def register_handlers(app, uid):
 
     @app.on_message(filters.me & filters.command(["پنل", "panel"], prefixes="."), group=-1)
     async def trigger_glass_panel(client, message):
+        print(f"🟣 [PANEL-CMD] .پنل از {uid} دریافت شد", flush=True)
         await safe_edit(message, "⏳ در حال ارتباط با پنل شیشه‌ای امکانات...")
         try:
             results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, "panel")
+            print(f"🟣 [PANEL-CMD] نتیجه از ربات پنل: {len(results.results) if results and results.results else 0} نتیجه", flush=True)
             if not results.results: return await safe_edit(message, f"❌ ربات پنل (`{HELPER_BOT_USERNAME}`) پاسخ نداد!\nمطمئن شوید Inline Mode در BotFather روشن است.")
             await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
             await message.delete()
-        except Exception as e: await safe_edit(message, f"⚠️ **خطا:**\n`{e}`\n\n💡 یوزرنیم ربات پنل را بررسی کنید.")
+        except Exception as e:
+            print(f"🔴 [PANEL-CMD] خطا برای {uid}: {repr(e)}", flush=True)
+            await safe_edit(message, f"⚠️ **خطا:**\n`{e}`\n\n💡 یوزرنیم ربات پنل را بررسی کنید.")
 
     @app.on_message(filters.me & filters.command("انقضا", prefixes="."))
     async def expire_cmd(client, message):
@@ -489,19 +499,25 @@ def register_handlers(app, uid):
             }
         parts = message.command
         if len(parts) < 2: 
-            return await safe_edit(message, "🛡 **نگهبان چت پیشرفته**\n\n🔸 `.نگهبان پیوی حذف روشن`\n🔸 `.نگهبان گروه ویرایش روشن`\n🔸 `.نگهبان پیوی زماندار روشن`\n🎯 `.نگهبان گروه افزودن`\n📋 `.نگهبان لیست`")
+            return await safe_edit(message, "🛡 **نگهبان چت پیشرفته**\n\n🔸 `.نگهبان پیوی حذف روشن`\n🔸 `.نگهبان گروه ویرایش روشن`\n🔸 `.نگهبان پیوی زماندار روشن`\n🎯 `.نگهبان گروه افزودن` (فقط این گروه رو زیر نظر بگیر)\n📋 `.نگهبان لیست`")
         
         target = parts[1]
         
         if target == "لیست":
-            if not s["guardian_targets"]: return await safe_edit(message, "📭 لیست اهداف نگهبان خالی است (روی همه فعال است).")
+            if not s["guardian_targets"]: return await safe_edit(message, "📭 لیست خالیه؛ یعنی نگهبان روی **همه‌ی گروه‌ها** فعاله.")
             msg_str = "📋 **لیست گروه‌های تحت نظارت نگهبان:**\n"
             for t in s["guardian_targets"]: msg_str += f"🔸 `{t}`\n"
             return await safe_edit(message, msg_str)
             
         if target == "گروه" and len(parts) >= 3 and parts[2] in ["افزودن", "حذف"]:
-            if parts[2] == "افزودن": s["guardian_targets"].add(message.chat.id); return await safe_edit(message, "✅ گروه فعلی به لیست نگهبان افزوده شد.")
-            else: s["guardian_targets"].discard(message.chat.id); return await safe_edit(message, "❌ گروه فعلی از لیست نگهبان خارج شد.")
+            if parts[2] == "افزودن": s["guardian_targets"].add(message.chat.id)
+            else: s["guardian_targets"].discard(message.chat.id)
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["guardian_targets"] = list(s["guardian_targets"])
+            save_db(db)
+            if parts[2] == "افزودن": return await safe_edit(message, "✅ گروه فعلی به لیست نگهبان افزوده شد.")
+            else: return await safe_edit(message, "❌ گروه فعلی از لیست نگهبان خارج شد.")
             
         if len(parts) < 4: return await safe_edit(message, "❌ فرمت اشتباه است. مثال: `.نگهبان پیوی حذف روشن`")
         
@@ -515,7 +531,6 @@ def register_handlers(app, uid):
         elif target == "گروه":
             if action_type == "حذف": s["guardian"]["group"]["delete"] = state_bool
             elif action_type == "ویرایش": s["guardian"]["group"]["edit"] = state_bool
-            elif action_type == "زماندار": s["guardian"]["group"]["ttl"] = state_bool
 
         db = load_db()
         if str(uid) not in db: db[str(uid)] = {}
@@ -810,14 +825,40 @@ def register_handlers(app, uid):
     async def locks_cmd(client, message):
         if not has_perm(uid, "p_locks"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]["locks"]
-        if len(parts) < 2: return await safe_edit(message, "🔐 **قفل‌های امنیتی**\n\n🔸 `.قفل پیوی روشن/خاموش`\n🔸 `.قفل [لینک/عکس/فوروارد/یوزرنیم/ویدیو] روشن/خاموش`")
+        if len(parts) < 2: return await safe_edit(message, "🔐 **قفل‌های امنیتی**\n\n🔸 `.قفل پیوی روشن/خاموش` (پیوی رو کاملاً می‌بنده؛ پیام هرکسی جز افراد استثنا فوراً پاک میشه)\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n🔸 `.قفل [لینک/عکس/فوروارد/یوزرنیم/ویدیو] روشن/خاموش` (مخصوص گروه)")
         if parts[1] == "پیوی":
-            if len(parts) == 3: s["pv"] = (parts[2] == "روشن"); return await safe_edit(message, f"{'✅ قفل پیوی فعال شد.' if s['pv'] else '❌ قفل پیوی غیرفعال شد.'}")
+            if len(parts) == 3:
+                s["pv"] = (parts[2] == "روشن")
+                db = load_db()
+                if str(uid) not in db: db[str(uid)] = {}
+                db[str(uid)]["locks_pv"] = s["pv"]
+                save_db(db)
+                return await safe_edit(message, f"{'✅ قفل پیوی فعال شد. از این به بعد فقط افراد استثنا می‌تونن بهت پیام بدن.' if s['pv'] else '❌ قفل پیوی غیرفعال شد.'}")
         else:
             tid, tlock, state = message.chat.id, parts[1], parts[2] if len(parts) > 2 else ""
             if tid not in s["groups"]: s["groups"][tid] = set()
             if state == "روشن": s["groups"][tid].add(tlock); await safe_edit(message, f"✅ قفل {tlock} فعال شد.")
             elif state == "خاموش": s["groups"][tid].discard(tlock); await safe_edit(message, f"❌ قفل {tlock} خاموش شد.")
+
+    @app.on_message(filters.me & filters.command("افزودن", prefixes="."))
+    async def add_lock_exception_cmd(client, message):
+        if not has_perm(uid, "p_locks"): return await locked_msg(message)
+        parts = message.command
+        if len(parts) < 3 or parts[1] != "استثنا":
+            return await safe_edit(message, "🔓 **افزودن استثنای قفل پیوی**\n\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n\nاین افراد حتی وقتی قفل پیوی روشنه، می‌تونن بهت پیام بدن.")
+        target = parts[2].replace("@", "")
+        s = USER_SETTINGS[uid]["locks"]
+        try:
+            chat = await app.get_chat(target if not target.isdigit() else int(target))
+            resolved = chat.id
+        except Exception:
+            resolved = int(target) if target.isdigit() else target
+        s["pv_exceptions"].add(resolved)
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        db[str(uid)]["locks_pv_exceptions"] = list(s["pv_exceptions"])
+        save_db(db)
+        await safe_edit(message, f"✅ `{target}` به لیست استثناهای قفل پیوی اضافه شد.")
 
     @app.on_message(filters.me & filters.command("فیلتر", prefixes="."))
     async def filter_cmd(client, message):
@@ -885,16 +926,22 @@ def register_handlers(app, uid):
     async def action_cmd(client, message):
         if not has_perm(uid, "p_action"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 3: return await safe_edit(message, "🎭 **اکشن فیک**\n\n🔸 `.اکشن پیوی تایپ`\n🔸 `.اکشن گروه عکس`\n❌ `.اکشن پیوی/گروه خاموش`")
-        t, m = parts[1], parts[2]
+        if len(parts) < 2:
+            types_list = "، ".join(ACTION_MAP.keys())
+            return await safe_edit(message, f"🎭 **اکشن فیک پیوی**\n\nهر وقت کسی توی پیوی برات پیام بفرسته، بجاش وانمود میشه که داری {types_list} می‌کنی.\n\n🔸 `.اکشن تایپ`\n🔸 `.اکشن ویدیو`\n❌ `.اکشن خاموش`\n\nانواع: {types_list}")
+        m = parts[1]
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
         if m == "خاموش":
-            if t == "پیوی": s["action_pv"] = None
-            elif t == "گروه": s["action_group"] = None
-            return await safe_edit(message, f"❌ اکشن فیک {t} خاموش شد.")
+            s["action_pv"] = None
+            db[str(uid)]["action_pv"] = None
+            save_db(db)
+            return await safe_edit(message, "❌ اکشن فیک خاموش شد.")
         if m not in ACTION_MAP: return await safe_edit(message, "❌ حالت نامعتبر است.")
-        if t == "پیوی": s["action_pv"] = m
-        elif t == "گروه": s["action_group"] = m
-        await safe_edit(message, f"✅ اکشن فیک روی {m} تنظیم شد.")
+        s["action_pv"] = m
+        db[str(uid)]["action_pv"] = m
+        save_db(db)
+        await safe_edit(message, f"✅ اکشن فیک روی «{m}» تنظیم شد. از این به بعد هر کی توی پیویت پیام بده، این اکشن رو می‌بینه.")
 
     @app.on_message(filters.me & filters.command("حالت", prefixes="."))
     async def text_mode_cmd(client, message):
@@ -947,7 +994,7 @@ def register_handlers(app, uid):
                     if len(u_spam) >= 5:
                         try: return await message.delete()
                         except: pass
-                if mtype == enums.ChatType.PRIVATE and s["locks"]["pv"]:
+                if mtype == enums.ChatType.PRIVATE and s["locks"]["pv"] and sender not in s["locks"]["pv_exceptions"]:
                     try: return await message.delete()
                     except: pass
             targets = [cid]
@@ -1013,7 +1060,6 @@ def register_handlers(app, uid):
         s = USER_SETTINGS[uid]
         try:
             if message.chat.type == enums.ChatType.PRIVATE and s["action_pv"]: await app.send_chat_action(message.chat.id, ACTION_MAP[s["action_pv"]])
-            elif message.chat.type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP] and s["action_group"]: await app.send_chat_action(message.chat.id, ACTION_MAP[s["action_group"]])
         except: pass
 
     @app.on_message(filters.private & ~filters.me, group=3)
@@ -1047,6 +1093,20 @@ def register_handlers(app, uid):
                     os.remove(dl)
                 except: pass
 
+    def get_media_fingerprint(m):
+        for mt in ["photo", "video", "voice", "document", "animation", "video_note", "sticker"]:
+            obj = getattr(m, mt, None)
+            if obj: return getattr(obj, "file_unique_id", None)
+        return None
+
+    def build_msg_link(chat, message_id):
+        if getattr(chat, "username", None):
+            return f"https://t.me/{chat.username}/{message_id}"
+        cid = str(chat.id)
+        if cid.startswith("-100"):
+            return f"https://t.me/c/{cid[4:]}/{message_id}"
+        return None
+
     @app.on_edited_message(~filters.me)
     async def anti_edit(client, message):
         if not has_perm(uid, "p_guard"): return
@@ -1066,9 +1126,23 @@ def register_handlers(app, uid):
         guard_conf = s["guardian"]
         if is_pv and not guard_conf["pv"]["edit"]: return
         if is_group and not guard_conf["group"]["edit"]: return
+
+        # ⚠️ وقتی یکی روی پیام ریکت میزنه، تلگرام همون آپدیت "edited_message" رو میفرسته
+        # (نه یه ایونت جدا برای ریکت). اگه متن و مدیا هیچ‌کدوم عوض نشده، یعنی این فقط ریکته، ویرایش واقعی نیست.
+        if old:
+            old_text, new_text = (old.text or old.caption), (message.text or message.caption)
+            if old_text == new_text and get_media_fingerprint(old) == get_media_fingerprint(message):
+                s["message_cache"][message.id] = message
+                return
+
+        link_part = ""
+        if is_group:
+            link = build_msg_link(message.chat, message.id)
+            if link: link_part = f"\n\n🔗 [مشاهده پیام در گروه]({link})"
         
-        try: await app.send_message("me", f"✏️ **ویرایش شد!**\n👤 `{message.from_user.first_name}`\n❌ **اصلی:**\n{old.text if old and old.text else '[مدیا]'}\n✅ **جدید:**\n{message.text or '[حذف]'}")
+        try: await app.send_message("me", f"✏️ **ویرایش شد!**\n👤 `{message.from_user.first_name}`\n❌ **اصلی:**\n{old.text if old and old.text else '[مدیا]'}\n✅ **جدید:**\n{message.text or '[حذف]'}{link_part}")
         except: pass
+        s["message_cache"][message.id] = message
 
     @app.on_deleted_messages()
     async def anti_delete(client, messages):
@@ -1091,8 +1165,18 @@ def register_handlers(app, uid):
                 guard_conf = s["guardian"]
                 if is_pv and not guard_conf["pv"]["delete"]: continue
                 if is_group and not guard_conf["group"]["delete"]: continue
-                
-                try: await app.send_message("me", f"🗑 **حذف شد!**\n👤 `{c.from_user.first_name if c.from_user else 'ناشناس'}`\n💬 **متن:**\n{c.text or '[بدون متن]'}")
+
+                link_part = ""
+                if is_group:
+                    link = build_msg_link(c.chat, msg.id)
+                    if link: link_part = f"\n\n🔗 [مشاهده در گروه]({link})"
+
+                info = f"🗑 **حذف شد!**\n👤 `{c.from_user.first_name if c.from_user else 'ناشناس'}`{link_part}"
+                try:
+                    if get_media_fingerprint(c):
+                        await c.copy("me", caption=info)
+                    else:
+                        await app.send_message("me", f"{info}\n💬 **متن:**\n{c.text or '[بدون متن]'}")
                 except: pass
 
     @app.on_message(filters.new_chat_members & filters.group)
@@ -1196,7 +1280,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
