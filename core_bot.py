@@ -47,6 +47,20 @@ MODE_CODE_MAP = {
 
 ACTION_MAP = {"تایپ": enums.ChatAction.TYPING, "ویس": enums.ChatAction.RECORD_AUDIO, "عکس": enums.ChatAction.UPLOAD_PHOTO, "ویدیو": enums.ChatAction.UPLOAD_VIDEO, "گرد": enums.ChatAction.RECORD_VIDEO_NOTE, "سند": enums.ChatAction.UPLOAD_DOCUMENT, "بازی": enums.ChatAction.PLAYING, "استیکر": enums.ChatAction.CHOOSE_STICKER}
 
+# ۱۰ مدل لوگوی آماده — هر مدل یه ترکیب رنگ پس‌زمینه/متن و فونت مجزا
+LOGO_TEMPLATES = {
+    1: {"bg": "1e1e1e", "fg": "00ffaa", "font": "montserrat", "name": "نئون تیره"},
+    2: {"bg": "ff6b6b", "fg": "ffffff", "font": "playfair-display", "name": "غروب گرم"},
+    3: {"bg": "0f3460", "fg": "e94560", "font": "oswald", "name": "اقیانوسی"},
+    4: {"bg": "0d0d0d", "fg": "ffd700", "font": "playfair-display", "name": "طلایی لوکس"},
+    5: {"bg": "ffd1dc", "fg": "4a4a4a", "font": "lora", "name": "صورتی ملایم"},
+    6: {"bg": "2d1b4e", "fg": "ff2fd6", "font": "oswald", "name": "سایبرپانک"},
+    7: {"bg": "1b4332", "fg": "ffffff", "font": "montserrat", "name": "جنگلی"},
+    8: {"bg": "3d0000", "fg": "f4c2c2", "font": "playfair-display", "name": "رزگلد"},
+    9: {"bg": "e0f7fa", "fg": "006064", "font": "roboto", "name": "یخی"},
+    10: {"bg": "ffffff", "fg": "111111", "font": "lato", "name": "کلاسیک مینیمال"},
+}
+
 def get_iran_time(): return datetime.now(IRAN_TZ)
 
 def load_db():
@@ -174,6 +188,10 @@ async def background_tasks(app, uid):
                 settings["auto_react"] = db_u["auto_react"]
             if "auto_react_status" in db_u:
                 settings["auto_react_status"] = db_u["auto_react_status"]
+            if "global_filter_words" in db_u:
+                settings["global_filter_words"] = set(db_u["global_filter_words"])
+            if "filter_status" in db_u:
+                settings["filter_status"] = db_u["filter_status"]
                 
             if "premium_emoji_status" in db_u:
                 settings["premium_emoji_status"] = db_u["premium_emoji_status"]
@@ -215,6 +233,7 @@ def register_handlers(app, uid):
             },
             "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
             "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
+            "global_filter_words": set(db_initial.get("global_filter_words", [])), "filter_status": db_initial.get("filter_status", False),
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
             "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None,
@@ -420,15 +439,26 @@ def register_handlers(app, uid):
                         clean_text = re.sub(r'(t.me/[a-zA-Z0-9_])', '', text)
                         links = re.findall(r'(vless://\S+|vmess://\S+|trojan://\S+|ss://\S+)', clean_text)
                         if links: results.extend(links)
-                        if msg.document and msg.document.file_name and msg.document.file_name.endswith(('.npvt', '.ovpn', '.conf')): doc_files.append(msg)
+                        if msg.document and msg.document.file_name and msg.document.file_name.endswith(('.npvt', '.ovpn', '.conf')) and len(doc_files) < 3: doc_files.append(msg)
             except: pass
         results = list(set(results))
+
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+
         if is_proxy:
+            db[str(uid)]["last_proxies"] = results[:10]
+            save_db(db)
             if results: await safe_edit(message, "🛡 **پروکسی‌های پرسرعت:**\n\n" + "\n\n".join(results[:10]))
             else: await safe_edit(message, "❌ پروکسی جدیدی یافت نشد.")
         else:
+            db[str(uid)]["last_configs"] = results[:7]
+            save_db(db)
             final_text = "🌐 **کانفیگ‌های استخراج شده:**\n\n" + ("\n\n".join(results[:7]) if results else "یافت نشد.")
             await safe_edit(message, final_text)
+            for doc_msg in doc_files:
+                try: await doc_msg.copy(message.chat.id, caption=f"📎 {doc_msg.document.file_name}")
+                except: pass
             for d_msg in doc_files[:3]:
                 try: fp = await app.download_media(d_msg); await app.send_document(message.chat.id, fp, caption="✅ فایل کانفیگ اختصاصی"); os.remove(fp)
                 except: pass
@@ -741,11 +771,16 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("لوگو", prefixes="."))
     async def make_logo_cmd(client, message):
         if not has_perm(uid, "p_logo"): return await locked_msg(message)
-        text = " ".join(message.command[1:])
-        if not text: return await safe_edit(message, "🎨 **لوگو اختصاصی**\n\n🔸 `.لوگو [متن]`")
+        parts = message.command[1:]
+        if len(parts) < 2 or not parts[-1].isdigit() or int(parts[-1]) not in LOGO_TEMPLATES:
+            models_list = "\n".join(f"`{k}` — {v['name']}" for k, v in LOGO_TEMPLATES.items())
+            return await safe_edit(message, f"🎨 **لوگو اختصاصی**\n\n🔸 `.لوگو [متن] [شماره مدل]`\n\n**مدل‌ها:**\n{models_list}")
+        model_num = int(parts[-1])
+        text = " ".join(parts[:-1])
+        tpl = LOGO_TEMPLATES[model_num]
         await safe_edit(message, "⏳ طراحی لوگو...")
         try:
-            url = f"https://placehold.co/800x400/1e1e1e/00ffaa.png?text={urllib.parse.quote(text)}&font=lobster"
+            url = f"https://placehold.co/800x400/{tpl['bg']}/{tpl['fg']}.png?text={urllib.parse.quote(text)}&font={tpl['font']}"
             res = await asyncio.to_thread(requests.get, url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
             fn = f"logo_{uid}.png"
             with open(fn, "wb") as f: f.write(res.content)
@@ -816,6 +851,15 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["auto_react"] = {}
             return await safe_edit(message, "🧹 تمام لیست ریکت‌های خودکار پاک شد.")
 
+        if len(parts) >= 3 and parts[1] == "لیست" and "فیلتر" in parts[2]:
+            if not has_perm(uid, "p_filter"): return await locked_msg(message)
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["global_filter_words"] = []
+            save_db(db)
+            USER_SETTINGS[uid]["global_filter_words"] = set()
+            return await safe_edit(message, "🧹 تمام لیست فیلتر کلمات پاک شد.")
+
         if not has_perm(uid, "p_purge"): return await locked_msg(message)
         cid, s = message.chat.id, USER_SETTINGS[uid]
         if len(parts) < 2: return await safe_edit(message, "🧹 **پاکسازی هوشمند**\n\n🔸 `.پاکسازی 12`\n🔸 `.پاکسازی خاموش`")
@@ -839,6 +883,20 @@ def register_handlers(app, uid):
                 USER_SETTINGS[uid]["auto_react"] = react_map
                 return await safe_edit(message, "🗑 ریکت خودکار این فرد حذف شد.")
             return await safe_edit(message, "❌ این فرد توی لیست ریکت‌ها نبود.")
+
+        if len(message.command) >= 3 and message.command[1] == "فیلتر":
+            if not has_perm(uid, "p_filter"): return await locked_msg(message)
+            word = " ".join(message.command[2:]).strip().lower()
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            words = set(db[str(uid)].get("global_filter_words", []))
+            if word in words:
+                words.discard(word)
+                db[str(uid)]["global_filter_words"] = list(words)
+                save_db(db)
+                USER_SETTINGS[uid]["global_filter_words"] = words
+                return await safe_edit(message, f"🗑 کلمه‌ی «{word}» از فیلتر حذف شد.")
+            return await safe_edit(message, "❌ این کلمه توی لیست فیلتر نبود.")
 
         if not has_perm(uid, "p_purge"): return await locked_msg(message)
         if len(message.command) < 2 or not message.command[1].isdigit(): return await safe_edit(message, "🧹 **حذف پیام‌ها**\n\n🔸 `.حذف 50`")
@@ -904,13 +962,36 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("فیلتر", prefixes="."))
     async def filter_cmd(client, message):
         if not has_perm(uid, "p_filter"): return await locked_msg(message)
-        content, s = message.text.split(maxsplit=1)[1] if len(message.text.split(maxsplit=1)) > 1 else "", USER_SETTINGS[uid]["filters"]
-        parts = content.split()
-        if len(parts) < 2: return await safe_edit(message, "🚫 **فیلتر کلمات**\n\n🔸 `.فیلتر افزودن [کلمه]`\n🔸 `.فیلتر حذف [کلمه]`")
-        tid, act, word = message.chat.id, parts[0], content.split(maxsplit=1)[1] if len(content.split(maxsplit=1)) > 1 else ""
-        if tid not in s: s[tid] = set()
-        if act == "افزودن" and word: s[tid].add(word.lower()); await safe_edit(message, f"✅ کلمه `{word}` فیلتر شد.")
-        elif act == "حذف" and word: s[tid].discard(word.lower()); await safe_edit(message, f"❌ کلمه `{word}` از فیلتر خارج شد.")
+        s = USER_SETTINGS[uid]
+        parts = message.text.split(maxsplit=2)
+
+        if len(parts) >= 2 and parts[1].strip() in ("روشن", "خاموش"):
+            s["filter_status"] = (parts[1].strip() == "روشن")
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["filter_status"] = s["filter_status"]
+            save_db(db)
+            return await safe_edit(message, f"{'✅ فیلتر کلمات روشن شد.' if s['filter_status'] else '❌ فیلتر کلمات خاموش شد.'}")
+
+        if len(parts) < 3 or parts[1] != "کلمه":
+            count = len(s["global_filter_words"])
+            return await safe_edit(
+                message,
+                f"🚫 **فیلتر کلمات**\n\nهر کلمه‌ای که فیلتر کنی، توی هر گروه و پیویی که دسترسی داری، وقتی کسی بفرستدش خودکار پاک می‌شه.\n\n"
+                f"🔸 `.فیلتر کلمه [کلمه]`\n🗑 `.حذف فیلتر [کلمه]`\n🧹 `.پاکسازی لیست فیلتر`\n✅ `.فیلتر روشن`\n❌ `.فیلتر خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
+            )
+        word = parts[2].strip().lower()
+        if not word: return
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        words = set(db[str(uid)].get("global_filter_words", []))
+        words.add(word)
+        db[str(uid)]["global_filter_words"] = list(words)
+        db[str(uid)]["filter_status"] = True
+        save_db(db)
+        s["global_filter_words"] = words
+        s["filter_status"] = True
+        await safe_edit(message, f"✅ کلمه‌ی «{word}» به فیلتر اضافه شد. از این به بعد هرجا کسی این کلمه رو بفرسته، پیامش پاک می‌شه.")
 
     @app.on_message(filters.me & filters.command("اجباری", prefixes="."))
     async def forcejoin_cmd(client, message):
@@ -972,7 +1053,7 @@ def register_handlers(app, uid):
             count = len(s["auto_react"])
             return await safe_edit(
                 message,
-                f"😍 **ریکت خودکار**\n\nروی پیام یه نفر ریپلای کن و بنویس:\n`. ریکت 🤣`\n(یا با ایموجی پریمیوم پیست‌شده)\n\nاز اون به بعد، هرجا (پیوی یا گروه) پیامی ازون آدم ببینی، خودکار همون ریکت رو می‌زنی.\n\n🗑 `.حذف ریکت` (با ریپلای روی پیام همون فرد)\n🧹 `.پاکسازی لیست ریکت‌ها`\n\n📌 تعداد ثبت‌شده: {count}"
+                f"😍 **ریکت خودکار**\n\nروی پیام یه نفر ریپلای کن و ریکتش رو تنظیم کن. از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون آدم ببینی، خودکار همون ریکت رو می‌زنی.\n\n🔸 `.ریکت 🤣` (یا با ایموجی پریمیوم پیست‌شده)\n🗑 `.حذف ریکت`\n🧹 `.پاکسازی لیست ریکت‌ها`\n✅ `.ریکت روشن`\n❌ `.ریکت خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
             )
 
         if not message.reply_to_message or not message.reply_to_message.from_user:
@@ -1138,21 +1219,15 @@ def register_handlers(app, uid):
                             except: pass
             if getattr(message, "text", None):
                 tl = message.text.lower()
-                if has_perm(uid, "p_filter"):
-                    for t in targets:
-                        if t in s["filters"] and any(bw in tl for bw in s["filters"][t]):
-                            try: return await message.delete()
-                            except: pass
+                if has_perm(uid, "p_filter") and s.get("filter_status") and s.get("global_filter_words"):
+                    if any(bw in tl for bw in s["global_filter_words"]):
+                        try: return await message.delete()
+                        except: pass
                 if has_perm(uid, "p_autoreply"):
                     for t in targets:
                         if t in s["auto_reply"] and tl in s["auto_reply"][t]:
                             try: await message.reply_text(s["auto_reply"][t][tl])
                             except: pass
-            if has_perm(uid, "p_react"):
-                for t in targets:
-                    if t in s["auto_react"]:
-                        try: await app.send_reaction(cid, message.id, s["auto_react"][t]); break
-                        except: pass
         except Exception as e: print(f"Incoming Error: {e}")
 
     @app.on_message(filters.channel & ~filters.me, group=-1)
@@ -1339,7 +1414,7 @@ def register_handlers(app, uid):
                     message,
                     "❌ **ایموجی پریمیوم واقعی پیدا نشد!**\n\n"
                     "ایموجی هدف باید یه ایموجی پریمیوم *واقعی* باشه (پیست‌شده، نه تایپ‌شده) — یا می‌تونی روی پیامی که توشه ریپلای کنی.\n\n"
-                    "مثال:\n`. ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`"
+                    "مثال:\n`.ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`"
                 )
 
             db = load_db()
@@ -1347,7 +1422,7 @@ def register_handlers(app, uid):
             emap = db[str(uid)].get("premium_emoji_map", {})
 
             if normal_word not in emap and len(emap) >= 10000:
-                return await safe_edit(message, "❌ حداکثر ۱۰۰۰۰ جفت ایموجی قابل ثبته. اول با `. ثبت ایموجی پاکسازی` پاکشون کن.")
+                return await safe_edit(message, "❌ حداکثر ۱۰۰۰۰ جفت ایموجی قابل ثبته. اول با `.ثبت ایموجی پاکسازی` پاکشون کن.")
 
             # فالبک واقعی (شکل خودِ ایموجی پریمیوم) رو می‌گیریم تا پیش‌نمایش‌ها درست رندر بشن
             fallback_char = normal_word
@@ -1383,9 +1458,9 @@ def register_handlers(app, uid):
             await safe_edit(
                 message,
                 "❌ فرمت دستور اشتباهه. مثال صحیح:\n"
-                "`. ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`\n\n"
+                "`.ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`\n\n"
                 "(ایموجی پریمیوم باید پیست‌شده باشه، نه تایپ‌شده — یا می‌تونی به‌جاش روی یه پیام حاوی ایموجی پریمیوم ریپلای کنی)\n\n"
-                "برای پاکسازی همه:\n`. ثبت ایموجی پاکسازی`"
+                "برای پاکسازی همه:\n`.ثبت ایموجی پاکسازی`"
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
@@ -1398,12 +1473,16 @@ def register_handlers(app, uid):
 
         # --- 🆕 حالت «تدریجی»: حرف به حرف ادیت میشه، جدا از مسیر ایموجی پریمیوم/سایر حالت‌ها ---
         if has_perm(uid, "p_textmode") and m == "تدریجی" and not txt.startswith((".", "/")):
-            try:
-                for i in range(1, len(txt) + 1):
+            for i in range(1, len(txt) + 1):
+                try:
                     await message.edit_text(txt[:i], disable_web_page_preview=True)
-                    await asyncio.sleep(0.4)
-            except:
-                pass
+                except FloodWait as fw:
+                    await asyncio.sleep(fw.value)
+                    try: await message.edit_text(txt[:i], disable_web_page_preview=True)
+                    except: pass
+                except:
+                    pass  # مثلاً وقتی متن جدید (بعد از trim فضای خالی) با نسخه‌ی قبلی یکیه؛ رد می‌شیم به کاراکتر بعدی
+                await asyncio.sleep(0.4)
             return
 
         has_premium_trigger = False
@@ -1452,13 +1531,22 @@ def register_handlers(app, uid):
 
         if has_perm(uid, "p_textmode") and m and not message.text.startswith((".", "/")):
             txt2 = message.text
+
+            if m == "نقل‌قول":
+                # از پارس HTML ردیف پایروگرام رد میشیم (که معلوم شد قابل‌اعتماد نیست) و مستقیم entity میسازیم
+                from pyrogram.types import MessageEntity as PyroMessageEntity
+                q_len = len(txt2.encode("utf-16-le")) // 2
+                try:
+                    await message.edit_text(txt2, entities=[PyroMessageEntity(type=enums.MessageEntityType.BLOCKQUOTE, offset=0, length=q_len)], disable_web_page_preview=True)
+                except: pass
+                return
+
             if m == "بولد": fmt = f"<b>{txt2}</b>"; parse_mode = enums.ParseMode.HTML
             elif m == "کج": fmt = f"<i>{txt2}</i>"; parse_mode = enums.ParseMode.HTML
             elif m == "مونو": fmt = f"<code>{txt2}</code>"; parse_mode = enums.ParseMode.HTML
             elif m == "خط‌خورده": fmt = f"<s>{txt2}</s>"; parse_mode = enums.ParseMode.HTML
             elif m == "زیرخط": fmt = f"<u>{txt2}</u>"; parse_mode = enums.ParseMode.HTML
             elif m == "اسپویلر": fmt = f"||{txt2}||"; parse_mode = enums.ParseMode.MARKDOWN
-            elif m == "نقل‌قول": fmt = f"<blockquote>{txt2}</blockquote>"; parse_mode = enums.ParseMode.HTML
             elif m == "link": fmt = f"<a href='{s.get('text_link', '')}'>{txt2}</a>"; parse_mode = enums.ParseMode.HTML
             else: fmt = txt2; parse_mode = enums.ParseMode.DEFAULT
 

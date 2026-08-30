@@ -60,7 +60,7 @@ def get_entry_keyboard(owner_id):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="ورود به داشبورد", callback_data=f"enter|{owner_id}", style="success"), 
          InlineKeyboardButton(text="بستن پنل", callback_data=f"close|{owner_id}", style="danger")],
-        [InlineKeyboardButton(text="پشتیبانی", url="https://t.me/Im_Iliiya", style="primary")]
+        [InlineKeyboardButton(text="🔋 شارژ من", callback_data=f"p_expire|{owner_id}", style="primary")]
     ])
 
 def get_categories_keyboard(user_id):
@@ -192,8 +192,8 @@ def get_guardian_list_view(owner_id, db):
         "🛡 <b>لیست گروه‌های نگهبان</b>\n\n"
         f"{body}\n\n"
         "برای اضافه یا حذف کردن گروه فعلی از این لیست:\n"
-        "<code>. نگهبان گروه افزودن</code>\n"
-        "<code>. نگهبان گروه حذف</code>"
+        "<code>.نگهبان گروه افزودن</code>\n"
+        "<code>.نگهبان گروه حذف</code>"
     )
     kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_guard|{owner_id}", style="danger")]]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
@@ -248,7 +248,7 @@ def get_locks_menu(owner_id, db):
     if row: type_rows.append(row)
 
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"lock_pv_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✔ قفل پیوی روشن" if is_on else "✘ قفل پیوی خاموش", callback_data=f"lock_pv_tog|{owner_id}", style="success" if is_on else "danger")],
         *type_rows,
         [InlineKeyboardButton(text="🔓 لیست استثناها", callback_data=f"lock_exceptions|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
@@ -274,7 +274,7 @@ def get_lock_exceptions_view(owner_id, db):
         body = f"🔓 <b>افراد استثنا ({len(exceptions)}):</b>\n{lines}"
     else:
         body = "هنوز کسی به لیست استثنا اضافه نشده."
-    text = f"{body}\n\nبرای اضافه کردن:\n<code>. افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
+    text = f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
     kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -286,7 +286,10 @@ def get_react_text(owner_id, db):
     status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "😍 <b>ریکت‌زن خودکار</b>\n\n"
-        "روی پیام یه نفر ریپلای کن و بنویس <code>. ریکت 🤣</code> (یا با ایموجی پریمیوم). از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون فرد ببینی، خودکار همون ریکت رو می‌زنی.\n\n"
+        "روی پیام یه نفر ریپلای کن و ریکتش رو تنظیم کن. از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون فرد ببینی، خودکار همون ریکت رو می‌زنی.\n\n"
+        "🔸 <code>.ریکت 🤣</code> (یا با ایموجی پریمیوم)\n"
+        "🗑 <code>.حذف ریکت</code>\n"
+        "🧹 <code>.پاکسازی لیست ریکت‌ها</code>\n\n"
         f"📌 تعداد ثبت‌شده: <b>{len(react_map)}</b>\n{status_line}"
     )
 
@@ -311,8 +314,69 @@ def get_react_list_view(owner_id, db):
         body = "📋 <b>لیست ریکت‌ها:</b>\n" + "\n".join(lines_list)
     else:
         body = "هنوز کسی به لیست ریکت‌ها اضافه نشده."
-    text = f"{body}\n\nبرای اضافه کردن، روی پیام همون فرد ریپلای کن:\n<code>. ریکت 🤣</code>"
+    text = f"{body}\n\nبرای اضافه کردن، روی پیام همون فرد ریپلای کن:\n<code>.ریکت 🤣</code>"
     kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_react|{owner_id}", style="danger")]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_v2ray_menu(owner_id):
+    kb = [
+        [InlineKeyboardButton(text="🛡 پروکسی", callback_data=f"v2ray_show|{owner_id}|proxy", style="primary"),
+         InlineKeyboardButton(text="🌐 کانفیگ", callback_data=f"v2ray_show|{owner_id}|config", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_v2ray_result_view(owner_id, db, kind):
+    u = db.get(str(owner_id), {})
+    if kind == "proxy":
+        items = u.get("last_proxies", [])
+        title = "🛡 <b>آخرین پروکسی‌های استخراج‌شده</b>"
+        refresh_cmd = "<code>.پروکسی</code>"
+    else:
+        items = u.get("last_configs", [])
+        title = "🌐 <b>آخرین کانفیگ‌های استخراج‌شده</b>"
+        refresh_cmd = "<code>.کانفیگ</code>"
+    body = "\n\n".join(html_lib.escape(i) for i in items) if items else "هنوز چیزی استخراج نشده."
+    text = f"{title}\n\n{body}\n\nبرای دریافت لیست تازه:\n{refresh_cmd}"
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_v2ray|{owner_id}", style="danger")]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_filter_text(owner_id, db):
+    u = db.get(str(owner_id), {})
+    words = u.get("global_filter_words", [])
+    is_on = u.get("filter_status", False)
+    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    return (
+        "🚫 <b>فیلتر کلمات</b>\n\n"
+        "هر کلمه‌ای که فیلتر کنی، توی هر گروه و پیویی که دسترسی داری، وقتی کسی بفرستدش خودکار پاک می‌شه.\n\n"
+        "🔸 <code>.فیلتر کلمه [کلمه]</code>\n"
+        "🗑 <code>.حذف فیلتر [کلمه]</code>\n"
+        "🧹 <code>.پاکسازی لیست فیلتر</code>\n\n"
+        f"📌 تعداد ثبت‌شده: <b>{len(words)}</b>\n{status_line}"
+    )
+
+
+def get_filter_menu(owner_id, db):
+    is_on = db.get(str(owner_id), {}).get("filter_status", False)
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"filter_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="📋 لیست کلمات فیلترشده", callback_data=f"filter_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_filter_list_view(owner_id, db):
+    words = db.get(str(owner_id), {}).get("global_filter_words", [])
+    if words:
+        body = "📋 <b>کلمات فیلترشده:</b>\n" + "\n".join(f"🔸 {html_lib.escape(w)}" for w in words)
+    else:
+        body = "هنوز کلمه‌ای فیلتر نشده."
+    text = f"{body}\n\nبرای اضافه کردن:\n<code>.فیلتر کلمه [کلمه]</code>"
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_filter|{owner_id}", style="danger")]]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -323,7 +387,7 @@ PANEL_TEXTS = {
     "p_action": "🎭 <b>اکشن‌ساز فیک</b>",
     "p_locks": "🔐 <b>قفل‌های امنیتی</b>",
     "p_logo": "🎨 <b>لوگوی اختصاصی</b>",
-    "p_ping": "🏓 <b>تست سرعت</b>",
+    "p_ping": "🏓 <b>تست سرعت</b>\n\nسرعت پاسخ‌دهی سلف‌ربات رو نشون می‌ده.\n\n🔸 <code>.ping</code>\n🔸 <code>.پینگ</code>",
     "p_filter": "🚫 <b>فیلتر کلمات</b>",
     "p_monshi": "🤖 <b>منشی هوشمند</b>",
     "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
@@ -345,7 +409,7 @@ PANEL_TEXTS = {
     "p_comment": "📝 <b>کامنت‌گذار خودکار</b>",
     "p_crypto": "💰 <b>قیمت ارزها</b>",
     "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
-    "p_v2ray": "🌐 <b>استخراج پروکسی و V2ray</b>",
+    "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
     "p_qr": "⬛️ <b>کیوآر کد</b>",
     "p_profile": "👤 <b>پروفایل</b>",
     "p_schedule": "⏱ <b>ارسال زمان‌دار</b>",
@@ -541,9 +605,9 @@ def build_premium_emoji_view(owner_id, db):
         "✨ <b>ایموجی پریمیوم</b>\n\n"
         "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
         f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-        "برای ثبت جدید:\n<code>. ثبت ایموجی (پریمیوم) (ساده)</code>\n"
+        "برای ثبت جدید:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
         "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
-        "برای پاک‌کردن همه:\n<code>. ثبت ایموجی پاکسازی</code>"
+        "برای پاک‌کردن همه:\n<code>.ثبت ایموجی پاکسازی</code>"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -682,6 +746,27 @@ async def helper_callback_handler(callback_query: CallbackQuery):
 
             elif action == "react_list":
                 text, kb = get_react_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "p_v2ray":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_v2ray"], reply_markup=get_v2ray_menu(owner_id), parse_mode=ParseMode.HTML)
+
+            elif action == "v2ray_show":
+                kind = parts[2]
+                text, kb = get_v2ray_result_view(owner_id, db, kind)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "p_filter":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_filter_text(owner_id, db), reply_markup=get_filter_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "filter_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["filter_status"] = not db[str(owner_id)].get("filter_status", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_filter_text(owner_id, db), reply_markup=get_filter_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "filter_list":
+                text, kb = get_filter_list_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
             elif action == "lock_exceptions":
