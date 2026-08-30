@@ -150,7 +150,7 @@ def get_downloader_menu(owner_id):
 def get_textmode_menu(owner_id, db):
     u = db.get(str(owner_id), {})
     current = u.get("text_mode")
-    modes = [("بولد", "بولد"), ("کج", "کج"), ("مونو", "مونو"), ("خط‌خورده", "خط‌خورده"), ("زیرخط", "زیرخط"), ("اسپویلر", "اسپویلر"), ("نقل‌قول", "نقل‌قول")]
+    modes = [("بولد", "بولد"), ("کج", "کج"), ("مونو", "مونو"), ("خط‌خورده", "خط‌خورده"), ("زیرخط", "زیرخط"), ("اسپویلر", "اسپویلر"), ("نقل‌قول", "نقل‌قول"), ("تدریجی", "تدریجی")]
     kb = []; row = []
     for m_id, m_name in modes:
         style = "success" if current == m_id else "primary"
@@ -232,8 +232,24 @@ def get_action_text(owner_id, db):
 def get_locks_menu(owner_id, db):
     u = db.get(str(owner_id), {})
     is_on = u.get("locks_pv", False)
+    pv_types = u.get("locks_pv_types", {})
+
+    def t(name): return ("✔ " if pv_types.get(name) else "✘ ") + name
+    def s(name): return "success" if pv_types.get(name) else "danger"
+
+    type_names = ["یوزرنیم", "لینک", "هایدلینک", "عکس", "ریپلای", "گیف", "استیکر", "فوروارد"]
+    type_rows = []
+    row = []
+    for name in type_names:
+        row.append(InlineKeyboardButton(text=t(name), callback_data=f"lock_type_tog|{owner_id}|{name}", style=s(name)))
+        if len(row) == 2:
+            type_rows.append(row)
+            row = []
+    if row: type_rows.append(row)
+
     kb = [
         [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"lock_pv_tog|{owner_id}", style="success" if is_on else "danger")],
+        *type_rows,
         [InlineKeyboardButton(text="🔓 لیست استثناها", callback_data=f"lock_exceptions|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -242,12 +258,12 @@ def get_locks_menu(owner_id, db):
 
 def get_locks_text(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("locks_pv", False)
-    status_line = "وضعیت فعلی: <b>روشن</b> ✅" if is_on else "وضعیت فعلی: <b>خاموش</b>"
+    status_line = "وضعیت کلی: <b>روشن</b> ✅" if is_on else "وضعیت کلی: <b>خاموش</b>"
     return (
         "🔐 <b>قفل پیوی</b>\n\n"
-        "وقتی روشن باشه، هیچ‌کس نمی‌تونه بهت پیام پیوی بده — پیامش همون لحظه پاک می‌شه. افرادی که توی لیست استثنا باشن از این قانون مستثنان.\n\n"
-        f"{status_line}\n\n"
-        "دستور:\n<code>. قفل پیوی روشن</code>\n<code>. افزودن استثنا (یوزرنیم یا آیدی)</code>"
+        "دکمه‌ی اول، همه‌ی پیوی رو کاملاً می‌بنده. دکمه‌های پایین‌تر، فقط پیام‌هایی با اون نوع خاص محتوا رو پاک می‌کنن (مثلاً فقط پیام‌های حاوی لینک).\n"
+        "افرادی که توی لیست استثنا باشن، از همه‌ی این قفل‌ها معافن.\n\n"
+        f"{status_line}"
     )
 
 
@@ -260,6 +276,43 @@ def get_lock_exceptions_view(owner_id, db):
         body = "هنوز کسی به لیست استثنا اضافه نشده."
     text = f"{body}\n\nبرای اضافه کردن:\n<code>. افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
     kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_react_text(owner_id, db):
+    u = db.get(str(owner_id), {})
+    react_map = u.get("auto_react", {})
+    is_on = u.get("auto_react_status", False)
+    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    return (
+        "😍 <b>ریکت‌زن خودکار</b>\n\n"
+        "روی پیام یه نفر ریپلای کن و بنویس <code>. ریکت 🤣</code> (یا با ایموجی پریمیوم). از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون فرد ببینی، خودکار همون ریکت رو می‌زنی.\n\n"
+        f"📌 تعداد ثبت‌شده: <b>{len(react_map)}</b>\n{status_line}"
+    )
+
+
+def get_react_menu(owner_id, db):
+    is_on = db.get(str(owner_id), {}).get("auto_react_status", False)
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"react_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="📋 لیست ریکت‌ها", callback_data=f"react_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_react_list_view(owner_id, db):
+    react_map = db.get(str(owner_id), {}).get("auto_react", {})
+    if react_map:
+        lines_list = []
+        for _, info in react_map.items():
+            uname = f"@{info.get('username')}" if info.get("username") else info.get("name", "؟")
+            lines_list.append(f"🔸 {html_lib.escape(str(info.get('value')))} — {html_lib.escape(uname)}")
+        body = "📋 <b>لیست ریکت‌ها:</b>\n" + "\n".join(lines_list)
+    else:
+        body = "هنوز کسی به لیست ریکت‌ها اضافه نشده."
+    text = f"{body}\n\nبرای اضافه کردن، روی پیام همون فرد ریپلای کن:\n<code>. ریکت 🤣</code>"
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_react|{owner_id}", style="danger")]]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -608,6 +661,28 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["locks_pv"] = not db[str(owner_id)].get("locks_pv", False)
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_locks_text(owner_id, db), reply_markup=get_locks_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "lock_type_tog":
+                lock_name = parts[2]
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                pv_types = db[str(owner_id)].get("locks_pv_types", {})
+                pv_types[lock_name] = not pv_types.get(lock_name, False)
+                db[str(owner_id)]["locks_pv_types"] = pv_types
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_locks_text(owner_id, db), reply_markup=get_locks_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "p_react":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_react_text(owner_id, db), reply_markup=get_react_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "react_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["auto_react_status"] = not db[str(owner_id)].get("auto_react_status", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_react_text(owner_id, db), reply_markup=get_react_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "react_list":
+                text, kb = get_react_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
             elif action == "lock_exceptions":
                 text, kb = get_lock_exceptions_view(owner_id, db)

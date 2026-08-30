@@ -168,6 +168,12 @@ async def background_tasks(app, uid):
                 settings["locks"]["pv"] = db_u["locks_pv"]
             if "locks_pv_exceptions" in db_u:
                 settings["locks"]["pv_exceptions"] = set(db_u["locks_pv_exceptions"])
+            if "locks_pv_types" in db_u:
+                settings["locks"]["pv_types"] = db_u["locks_pv_types"]
+            if "auto_react" in db_u:
+                settings["auto_react"] = db_u["auto_react"]
+            if "auto_react_status" in db_u:
+                settings["auto_react_status"] = db_u["auto_react_status"]
                 
             if "premium_emoji_status" in db_u:
                 settings["premium_emoji_status"] = db_u["premium_emoji_status"]
@@ -208,7 +214,7 @@ def register_handlers(app, uid):
                 "group": {"delete": False, "edit": False, "ttl": False}
             },
             "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
-            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", []))}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": {},
+            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
             "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None,
@@ -800,14 +806,40 @@ def register_handlers(app, uid):
 
     @app.on_message(filters.me & filters.command("پاکسازی", prefixes="."))
     async def auto_clear_cmd(client, message):
+        parts = message.command
+        if len(parts) >= 3 and parts[1] == "لیست" and "ریکت" in parts[2]:
+            if not has_perm(uid, "p_react"): return await locked_msg(message)
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["auto_react"] = {}
+            save_db(db)
+            USER_SETTINGS[uid]["auto_react"] = {}
+            return await safe_edit(message, "🧹 تمام لیست ریکت‌های خودکار پاک شد.")
+
         if not has_perm(uid, "p_purge"): return await locked_msg(message)
-        cid, parts, s = message.chat.id, message.command, USER_SETTINGS[uid]
+        cid, s = message.chat.id, USER_SETTINGS[uid]
         if len(parts) < 2: return await safe_edit(message, "🧹 **پاکسازی هوشمند**\n\n🔸 `.پاکسازی 12`\n🔸 `.پاکسازی خاموش`")
         if parts[1] == "خاموش": s["auto_clear_chats"].pop(cid, None); await safe_edit(message, "❌ پاکسازی خودکار متوقف شد.")
         elif parts[1].isdigit(): s["auto_clear_chats"][cid] = int(parts[1]); await safe_edit(message, f"✅ هر `{parts[1]}` ساعت پاکسازی خواهد شد.")
 
     @app.on_message(filters.me & filters.command("حذف", prefixes="."))
     async def purge_msgs(client, message):
+        if len(message.command) >= 2 and message.command[1] == "ریکت":
+            if not has_perm(uid, "p_react"): return await locked_msg(message)
+            if not message.reply_to_message or not message.reply_to_message.from_user:
+                return await safe_edit(message, "❌ باید روی پیام همون فردی که می‌خوای ریکتش رو حذف کنی، ریپلای کنی.")
+            target_id = str(message.reply_to_message.from_user.id)
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            react_map = db[str(uid)].get("auto_react", {})
+            if target_id in react_map:
+                react_map.pop(target_id, None)
+                db[str(uid)]["auto_react"] = react_map
+                save_db(db)
+                USER_SETTINGS[uid]["auto_react"] = react_map
+                return await safe_edit(message, "🗑 ریکت خودکار این فرد حذف شد.")
+            return await safe_edit(message, "❌ این فرد توی لیست ریکت‌ها نبود.")
+
         if not has_perm(uid, "p_purge"): return await locked_msg(message)
         if len(message.command) < 2 or not message.command[1].isdigit(): return await safe_edit(message, "🧹 **حذف پیام‌ها**\n\n🔸 `.حذف 50`")
         count, deleted = int(message.command[1]), 0
@@ -825,7 +857,7 @@ def register_handlers(app, uid):
     async def locks_cmd(client, message):
         if not has_perm(uid, "p_locks"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]["locks"]
-        if len(parts) < 2: return await safe_edit(message, "🔐 **قفل‌های امنیتی**\n\n🔸 `.قفل پیوی روشن/خاموش` (پیوی رو کاملاً می‌بنده؛ پیام هرکسی جز افراد استثنا فوراً پاک میشه)\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n🔸 `.قفل [لینک/عکس/فوروارد/یوزرنیم/ویدیو] روشن/خاموش` (مخصوص گروه)")
+        if len(parts) < 2: return await safe_edit(message, "🔐 **قفل‌های امنیتی**\n\n🔸 `.قفل پیوی روشن/خاموش` (پیوی رو کاملاً می‌بنده؛ پیام هرکسی جز افراد استثنا فوراً پاک میشه)\n🔸 `.قفل پیوی یوزرنیم روشن` (فقط پیام‌های حاوی یوزرنیم پاک میشه)\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n🔸 `.قفل [لینک/عکس/فوروارد/یوزرنیم/ویدیو] روشن/خاموش` (مخصوص گروه)")
         if parts[1] == "پیوی":
             if len(parts) == 3:
                 s["pv"] = (parts[2] == "روشن")
@@ -834,6 +866,15 @@ def register_handlers(app, uid):
                 db[str(uid)]["locks_pv"] = s["pv"]
                 save_db(db)
                 return await safe_edit(message, f"{'✅ قفل پیوی فعال شد. از این به بعد فقط افراد استثنا می‌تونن بهت پیام بدن.' if s['pv'] else '❌ قفل پیوی غیرفعال شد.'}")
+            elif len(parts) == 4:
+                lock_type, state = parts[2], parts[3]
+                s.setdefault("pv_types", {})
+                s["pv_types"][lock_type] = (state == "روشن")
+                db = load_db()
+                if str(uid) not in db: db[str(uid)] = {}
+                db[str(uid)]["locks_pv_types"] = s["pv_types"]
+                save_db(db)
+                return await safe_edit(message, f"{'✅' if state == 'روشن' else '❌'} قفل {lock_type} پیوی {'فعال' if state == 'روشن' else 'غیرفعال'} شد.")
         else:
             tid, tlock, state = message.chat.id, parts[1], parts[2] if len(parts) > 2 else ""
             if tid not in s["groups"]: s["groups"][tid] = set()
@@ -916,11 +957,47 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("ریکت", prefixes="."))
     async def autoreact_cmd(client, message):
         if not has_perm(uid, "p_react"): return await locked_msg(message)
-        parts, s = message.command, USER_SETTINGS[uid]["auto_react"]
-        if len(parts) < 2: return await safe_edit(message, "❤️ **ریکت خودکار**\n\n🔸 `.ریکت تنظیم ❤️`\n🔸 `.ریکت خاموش`")
-        tid, act, emoji = parts[1], parts[2] if len(parts) > 2 else ""
-        if act == "خاموش": s.pop(message.chat.id, None); await safe_edit(message, "❌ لغو شد.")
-        elif act == "تنظیم" and emoji: s[message.chat.id] = emoji; await safe_edit(message, f"✅ تنظیم شد.")
+        s = USER_SETTINGS[uid]
+        parts = message.text.split(maxsplit=1)
+
+        if len(parts) >= 2 and parts[1].strip() in ("روشن", "خاموش"):
+            s["auto_react_status"] = (parts[1].strip() == "روشن")
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["auto_react_status"] = s["auto_react_status"]
+            save_db(db)
+            return await safe_edit(message, f"{'✅ ریکت خودکار روشن شد.' if s['auto_react_status'] else '❌ ریکت خودکار خاموش شد.'}")
+
+        if len(parts) < 2:
+            count = len(s["auto_react"])
+            return await safe_edit(
+                message,
+                f"😍 **ریکت خودکار**\n\nروی پیام یه نفر ریپلای کن و بنویس:\n`. ریکت 🤣`\n(یا با ایموجی پریمیوم پیست‌شده)\n\nاز اون به بعد، هرجا (پیوی یا گروه) پیامی ازون آدم ببینی، خودکار همون ریکت رو می‌زنی.\n\n🗑 `.حذف ریکت` (با ریپلای روی پیام همون فرد)\n🧹 `.پاکسازی لیست ریکت‌ها`\n\n📌 تعداد ثبت‌شده: {count}"
+            )
+
+        if not message.reply_to_message or not message.reply_to_message.from_user:
+            return await safe_edit(message, "❌ باید روی پیام همون فردی که می‌خوای براش ریکت تنظیم کنی، ریپلای کنی.")
+
+        target = message.reply_to_message.from_user
+        custom_id = None
+        for ent in (message.entities or []):
+            if ent.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                custom_id = ent.custom_emoji_id
+                break
+
+        reaction_value = custom_id if custom_id else parts[1].strip()
+
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        react_map = db[str(uid)].get("auto_react", {})
+        react_map[str(target.id)] = {"value": reaction_value, "name": target.first_name or "", "username": target.username or ""}
+        db[str(uid)]["auto_react"] = react_map
+        db[str(uid)]["auto_react_status"] = True
+        save_db(db)
+        s["auto_react"] = react_map
+        s["auto_react_status"] = True
+
+        await safe_edit(message, f"✅ از این به بعد روی پیام‌های **{target.first_name}** (پیوی و گروه) خودکار ریکت می‌زنی.")
 
     @app.on_message(filters.me & filters.command("اکشن", prefixes="."))
     async def action_cmd(client, message):
@@ -947,14 +1024,27 @@ def register_handlers(app, uid):
     async def text_mode_cmd(client, message):
         if not has_perm(uid, "p_textmode"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 2: return await safe_edit(message, "✨ **حالت متن**\n\n🎨 `.حالت بولد`\n🎨 `.حالت کج`\n🎨 `.حالت مونو`\n🎨 `.حالت خط‌خورده`\n🎨 `.حالت زیرخط`\n🎨 `.حالت اسپویلر`\n🎨 `.حالت نقل‌قول`\n🔗 `.حالت لینکدار [لینک]`\n❌ `.حالت خاموش`")
+        if len(parts) < 2: return await safe_edit(message, "✨ **حالت متن**\n\n🎨 `.حالت بولد`\n🎨 `.حالت کج`\n🎨 `.حالت مونو`\n🎨 `.حالت خط‌خورده`\n🎨 `.حالت زیرخط`\n🎨 `.حالت اسپویلر`\n🎨 `.حالت نقل‌قول`\n⌨️ `.حالت تدریجی` (حرف به حرف نمایش داده میشه)\n🔗 `.حالت لینکدار [لینک]`\n❌ `.حالت خاموش`")
         m = parts[1]
-        if m in ["بولد", "کج", "مونو", "خط‌خورده", "زیرخط", "اسپویلر", "نقل‌قول"]:
-            s["text_mode"] = m; await safe_edit(message, f"✅ حالت {m} تنظیم شد.")
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        if m in ["بولد", "کج", "مونو", "خط‌خورده", "زیرخط", "اسپویلر", "نقل‌قول", "تدریجی"]:
+            s["text_mode"] = m
+            db[str(uid)]["text_mode"] = m
+            save_db(db)
+            await safe_edit(message, f"✅ حالت {m} تنظیم شد.")
         elif m == "لینکدار":
             if len(parts) < 3: return await safe_edit(message, "❌ لینک را وارد کنید.")
-            s["text_mode"] = "link"; s["text_link"] = parts[2]; await safe_edit(message, f"✅ حالت لینکدار تنظیم شد.")
-        elif m == "خاموش": s["text_mode"] = None; await safe_edit(message, "❌ استایل متن خاموش شد.")
+            s["text_mode"] = "link"; s["text_link"] = parts[2]
+            db[str(uid)]["text_mode"] = "link"
+            db[str(uid)]["text_link"] = parts[2]
+            save_db(db)
+            await safe_edit(message, f"✅ حالت لینکدار تنظیم شد.")
+        elif m == "خاموش":
+            s["text_mode"] = None
+            db[str(uid)]["text_mode"] = None
+            save_db(db)
+            await safe_edit(message, "❌ استایل متن خاموش شد.")
 
     @app.on_message(filters.me & filters.command("کامنت", prefixes="."))
     async def first_comment_cmd(client, message):
@@ -997,6 +1087,25 @@ def register_handlers(app, uid):
                 if mtype == enums.ChatType.PRIVATE and s["locks"]["pv"] and sender not in s["locks"]["pv_exceptions"]:
                     try: return await message.delete()
                     except: pass
+                if mtype == enums.ChatType.PRIVATE and sender not in s["locks"]["pv_exceptions"]:
+                    pv_types = s["locks"].get("pv_types", {})
+                    should_delete = False
+                    if pv_types.get("یوزرنیم") and message.entities and any(e.type == enums.MessageEntityType.MENTION for e in message.entities): should_delete = True
+                    if pv_types.get("لینک") and message.entities and any(e.type == enums.MessageEntityType.URL for e in message.entities): should_delete = True
+                    if pv_types.get("هایدلینک") and message.entities and any(e.type == enums.MessageEntityType.TEXT_LINK for e in message.entities): should_delete = True
+                    if pv_types.get("عکس") and message.photo: should_delete = True
+                    if pv_types.get("ریپلای") and message.reply_to_message: should_delete = True
+                    if pv_types.get("گیف") and message.animation: should_delete = True
+                    if pv_types.get("استیکر") and message.sticker: should_delete = True
+                    if pv_types.get("فوروارد") and message.forward_date: should_delete = True
+                    if should_delete:
+                        try: return await message.delete()
+                        except: pass
+            if has_perm(uid, "p_react") and s.get("auto_react_status") and sender and str(sender) in s["auto_react"]:
+                try:
+                    react_info = s["auto_react"][str(sender)]
+                    await app.send_reaction(cid, message.id, react_info["value"] if isinstance(react_info, dict) else react_info)
+                except: pass
             targets = [cid]
             if has_perm(uid, "p_forcejoin"):
                 for t in targets:
@@ -1287,6 +1396,16 @@ def register_handlers(app, uid):
         txt = message.text
         emap = s.get("premium_emoji_map") or {}
 
+        # --- 🆕 حالت «تدریجی»: حرف به حرف ادیت میشه، جدا از مسیر ایموجی پریمیوم/سایر حالت‌ها ---
+        if has_perm(uid, "p_textmode") and m == "تدریجی" and not txt.startswith((".", "/")):
+            try:
+                for i in range(1, len(txt) + 1):
+                    await message.edit_text(txt[:i], disable_web_page_preview=True)
+                    await asyncio.sleep(0.4)
+            except:
+                pass
+            return
+
         has_premium_trigger = False
         if s.get("premium_emoji_status"):
             for trg in emap.keys():
@@ -1339,7 +1458,7 @@ def register_handlers(app, uid):
             elif m == "خط‌خورده": fmt = f"<s>{txt2}</s>"; parse_mode = enums.ParseMode.HTML
             elif m == "زیرخط": fmt = f"<u>{txt2}</u>"; parse_mode = enums.ParseMode.HTML
             elif m == "اسپویلر": fmt = f"||{txt2}||"; parse_mode = enums.ParseMode.MARKDOWN
-            elif m == "نقل‌قول": fmt = f"```{txt2}```"; parse_mode = enums.ParseMode.MARKDOWN
+            elif m == "نقل‌قول": fmt = f"<blockquote>{txt2}</blockquote>"; parse_mode = enums.ParseMode.HTML
             elif m == "link": fmt = f"<a href='{s.get('text_link', '')}'>{txt2}</a>"; parse_mode = enums.ParseMode.HTML
             else: fmt = txt2; parse_mode = enums.ParseMode.DEFAULT
 
