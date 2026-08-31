@@ -197,8 +197,20 @@ async def background_tasks(app, uid):
                 settings["premium_emoji_status"] = db_u["premium_emoji_status"]
             if "premium_emoji_map" in db_u:
                 settings["premium_emoji_map"] = db_u["premium_emoji_map"]
+            if "always_online_status" in db_u:
+                settings["always_online_status"] = db_u["always_online_status"]
+            if "muted_users" in db_u:
+                settings["muted_users"] = {int(cid): {int(uid2): info for uid2, info in users.items()} for cid, users in db_u["muted_users"].items()}
 
             USER_SETTINGS[uid] = settings
+
+            if settings.get("always_online_status"):
+                last_online = settings.get("last_online_ping", 0)
+                if time.time() - last_online >= 50:
+                    try:
+                        await app.invoke(raw.functions.account.UpdateStatus(offline=False))
+                    except: pass
+                    USER_SETTINGS[uid]["last_online_ping"] = time.time()
 
             if settings.get("tabchi_status") and settings.get("tabchi_text") and has_perm(uid, "p_tabchi"):
                 last_t = settings.get("last_tabchi", 0)
@@ -512,12 +524,13 @@ def register_handlers(app, uid):
     async def spam_tool(client, message):
         if not has_perm(uid, "p_spam"): return await locked_msg(message)
         parts = message.command
-        if len(parts) < 4: return await safe_edit(message, "💣 **موتور اسپم**\n\n🔸 `.اسپم [متن] [تعداد] [سرعت]`")
-        speed_str, count_str = parts[-1], parts[-2]; spam_text = " ".join(parts[1:-2])
-        if not count_str.isdigit(): return
+        if len(parts) < 4:
+            return await safe_edit(message, "💣 **موتور اسپم**\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 `.اسپم [تعداد] [سرعت] [متن]`\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: `.اسپم 10 سریع سلام`")
+        count_str, speed_str, spam_text = parts[1], parts[2], " ".join(parts[3:])
+        if not count_str.isdigit(): return await safe_edit(message, "❌ تعداد باید عدد باشه.")
         try: delay = float(speed_str)
-        except ValueError: delay = 0.1 if speed_str == "سریع" else 1.0 if speed_str == "معمولی" else 3.0 if speed_str == "اهسته" else None
-        if delay is None or delay < 0: return
+        except ValueError: delay = 0.1 if speed_str == "سریع" else 1.0 if speed_str == "متوسط" else 3.0 if speed_str == "آهسته" else None
+        if delay is None or delay < 0: return await safe_edit(message, "❌ سرعت نامعتبره.")
         try: await message.delete()
         except: pass
         for _ in range(int(count_str)):
@@ -597,12 +610,50 @@ def register_handlers(app, uid):
     async def monshi_cmd(client, message):
         if not has_perm(uid, "p_monshi"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 2: return await safe_edit(message, "🤖 **منشی هوشمند**\n\n🔸 `.منشی روشن`\n🔸 `.منشی متن [پیام]`")
+        if len(parts) < 2:
+            return await safe_edit(
+                message,
+                "🤖 **منشی هوشمند**\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ زمانی که تنظیم کردی، از ارسال دوباره‌ی پیام برای همون فرد جلوگیری می‌کنه.\n\n"
+                f"🔸 `.منشی متن [متن]`\n🔸 `.منشی تایم [ثانیه]`\n✅ `.منشی روشن`\n❌ `.منشی خاموش`\n\n📝 متن فعلی: {s['monshi_text']}\n⏱ تایم فعلی: {s['monshi_delay']} ثانیه"
+            )
         act = parts[1]
-        if act == "روشن": s["monshi_status"] = True; await safe_edit(message, "✅ منشی روشن شد.")
-        elif act == "خاموش": s["monshi_status"], s["monshi_cache"] = False, {}; await safe_edit(message, "❌ منشی خاموش شد.")
-        elif act == "متن" and len(parts) >= 3: s["monshi_text"] = " ".join(parts[2:]); await safe_edit(message, "✅ متن منشی آپدیت شد.")
-        elif act == "زمان" and len(parts) >= 3 and parts[2].isdigit(): s["monshi_delay"] = int(parts[2]); await safe_edit(message, "✅ زمان منشی آپدیت شد.")
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+
+        if act == "روشن":
+            s["monshi_status"] = True
+            db[str(uid)]["monshi_status"] = True
+            save_db(db)
+            await safe_edit(message, "✅ منشی روشن شد.")
+        elif act == "خاموش":
+            s["monshi_status"], s["monshi_cache"] = False, {}
+            db[str(uid)]["monshi_status"] = False
+            save_db(db)
+            await safe_edit(message, "❌ منشی خاموش شد.")
+        elif act == "متن" and len(parts) >= 3:
+            new_text = " ".join(parts[2:])
+            s["monshi_text"] = new_text
+            # اگه فرد خودش پرمیوم داره و ایموجی پریمیوم واقعی توی متن پیست کرده، entity هاش رو با آفست تنظیم‌شده نگه می‌داریم
+            s["monshi_entities"] = None
+            if message.entities:
+                idx = message.text.find(new_text)
+                if idx != -1:
+                    prefix_utf16 = len(message.text[:idx].encode("utf-16-le")) // 2
+                    adjusted = []
+                    for ent in message.entities:
+                        if ent.offset >= prefix_utf16:
+                            try: ent.offset = ent.offset - prefix_utf16
+                            except Exception: continue
+                            adjusted.append(ent)
+                    if adjusted: s["monshi_entities"] = adjusted
+            db[str(uid)]["monshi_text"] = s["monshi_text"]
+            save_db(db)
+            await safe_edit(message, "✅ متن منشی آپدیت شد.")
+        elif act == "تایم" and len(parts) >= 3 and parts[2].isdigit():
+            s["monshi_delay"] = int(parts[2])
+            db[str(uid)]["monshi_delay"] = s["monshi_delay"]
+            save_db(db)
+            await safe_edit(message, "✅ تایم منشی آپدیت شد.")
 
     @app.on_message(filters.me & filters.command("دانلود", prefixes="."))
     async def dl_cmd(client, message):
@@ -660,7 +711,7 @@ def register_handlers(app, uid):
 
     @app.on_message(filters.me & filters.command("ایدی", prefixes="."))
     async def get_target_id_cmd(client, message):
-        if not message.reply_to_message: return await safe_edit(message, "🆔 **اطلاعات حساب**\n\n🔸 ریپلای کنید و بنویسید `.ایدی`")
+        if not message.reply_to_message: return await safe_edit(message, "🆔 **اطلاعات حساب**\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 `.ایدی` (با ریپلای روی پیام همون فرد)")
         target = message.reply_to_message.from_user
         info_text = f"👤 **نام:** {target.first_name}\n🌐 **یوزرنیم:** @{target.username}\n🆔 **آیدی:** `{target.id}`\n🔗 **لینک:** [کلیک کنید](tg://user?id={target.id})"
         try:
@@ -825,18 +876,31 @@ def register_handlers(app, uid):
     async def tag_all_members(client, message):
         if not has_perm(uid, "p_tag"): return await locked_msg(message)
         cid, parts = message.chat.id, message.command
-        if len(parts) < 2: return await safe_edit(message, "🎯 **تگ همگانی**\n\n🔸 `.تگ [متن]`")
-        txt = " ".join(parts[1:])
+        admins_only = len(parts) >= 2 and parts[1] == "ادمین"
+        text_parts = parts[2:] if admins_only else parts[1:]
+        txt = " ".join(text_parts)
+        reply_to = message.reply_to_message.id if message.reply_to_message else None
+
+        if not txt and not reply_to:
+            return await safe_edit(
+                message,
+                "🎯 **تگ همگانی**\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n"
+                "🔸 `.تگ [متن]`\n🔸 `.تگ` (با ریپلای روی یه پیام)\n🔸 `.تگ ادمین [متن]` (فقط ادمین‌ها و مالک)\n\n"
+                "اگه هم متن بدی هم ریپلای کنی، هر دو با هم اعمال میشن."
+            )
         try: await message.delete()
         except: pass
         try:
             batch = []
-            async for m in app.get_chat_members(cid):
+            kwargs = {"reply_to_message_id": reply_to} if reply_to else {}
+            header = f"🔊 **{txt}**\n\n" if txt else ""
+            source = app.get_chat_members(cid, filter=enums.ChatMembersFilter.ADMINISTRATORS) if admins_only else app.get_chat_members(cid)
+            async for m in source:
                 if m.user and not m.user.is_bot and not m.user.is_deleted:
                     batch.append(f"[{m.user.first_name}](tg://user?id={m.user.id})")
                     if len(batch) == 5:
-                        await app.send_message(cid, f"🔊 **{txt}**\n\n" + " ".join(batch)); batch = []; await asyncio.sleep(1.5)
-            if batch: await app.send_message(cid, f"🔊 **{txt}**\n\n" + " ".join(batch))
+                        await app.send_message(cid, header + " ".join(batch), **kwargs); batch = []; await asyncio.sleep(1.5)
+            if batch: await app.send_message(cid, header + " ".join(batch), **kwargs)
         except: pass
 
     @app.on_message(filters.me & filters.command("پاکسازی", prefixes="."))
@@ -1013,13 +1077,34 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command(["سکوت", "ازادی"], prefixes="."))
     async def mute_user_cmd(client, message):
         if not has_perm(uid, "p_mute"): return await locked_msg(message)
-        if not message.reply_to_message: return await safe_edit(message, "🔇 **سکوت کاربران**\n\n🔸 روی کاربر ریپلای کنید و بنویسید `.سکوت`")
-        cid, tid, s = message.chat.id, message.reply_to_message.from_user.id, USER_SETTINGS[uid]["muted_users"]
+        if not message.reply_to_message or not message.reply_to_message.from_user:
+            return await safe_edit(
+                message,
+                "🔇 **سکوت**\n\nروی پیام یه نفر ریپلای کن؛ پیام‌های بعدیش توی همین چت خودکار پاک می‌شن.\n\n"
+                "🔸 `.سکوت` (سکوت‌دادن)\n🔸 `.ازادی` (برداشتن سکوت)"
+            )
+        cid, tid = message.chat.id, message.reply_to_message.from_user.id
+        s = USER_SETTINGS[uid]["muted_users"]
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        muted_db = db[str(uid)].get("muted_users", {})
+
         if message.command[0] == "سکوت":
-            if cid not in s: s[cid] = set()
-            s[cid].add(tid); await safe_edit(message, "🔇 **به حالت سکوت درآمد!**")
+            if cid not in s: s[cid] = {}
+            chat_title = message.chat.title or "پیوی"
+            try: chat_link = await app.export_chat_invite_link(cid) if message.chat.type != enums.ChatType.PRIVATE else f"tg://user?id={cid}"
+            except: chat_link = f"tg://user?id={cid}" if message.chat.type == enums.ChatType.PRIVATE else ""
+            info = {"user_name": message.reply_to_message.from_user.first_name or "", "chat_title": chat_title, "chat_link": chat_link}
+            s[cid][tid] = info
+            muted_db.setdefault(str(cid), {})[str(tid)] = info
+            db[str(uid)]["muted_users"] = muted_db
+            save_db(db)
+            await safe_edit(message, "🔇 **به حالت سکوت درآمد!**")
         else:
-            if cid in s: s[cid].discard(tid)
+            if cid in s: s[cid].pop(tid, None)
+            if str(cid) in muted_db: muted_db[str(cid)].pop(str(tid), None)
+            db[str(uid)]["muted_users"] = muted_db
+            save_db(db)
             await safe_edit(message, "✅ **آزاد شد.**")
 
     @app.on_message(filters.me & filters.command("پاسخ", prefixes="."))
@@ -1255,7 +1340,12 @@ def register_handlers(app, uid):
         if not s["monshi_status"] or (message.from_user and message.from_user.is_bot): return
         cid = message.chat.id
         if time.time() - s["monshi_cache"].get(cid, 0) >= s["monshi_delay"]:
-            try: await message.reply_text(s["monshi_text"]); s["monshi_cache"][cid] = time.time()
+            try:
+                if s.get("monshi_entities"):
+                    await message.reply_text(s["monshi_text"], entities=s["monshi_entities"], parse_mode=enums.ParseMode.DISABLED)
+                else:
+                    await message.reply_text(s["monshi_text"])
+                s["monshi_cache"][cid] = time.time()
             except: pass
 
     @app.on_message(~filters.me, group=4)
@@ -1533,12 +1623,19 @@ def register_handlers(app, uid):
             txt2 = message.text
 
             if m == "نقل‌قول":
-                # از پارس HTML ردیف پایروگرام رد میشیم (که معلوم شد قابل‌اعتماد نیست) و مستقیم entity میسازیم
+                # از پارس HTML ردیف پایروگرام رد میشیم و مستقیم entity میسازیم؛ باید parse_mode رو هم صریح
+                # خاموش کنیم وگرنه پارسر پیش‌فرض با entity دستی تداخل می‌کنه (دقیقاً مثل باگ ایموجی پریمیوم)
                 from pyrogram.types import MessageEntity as PyroMessageEntity
                 q_len = len(txt2.encode("utf-16-le")) // 2
                 try:
-                    await message.edit_text(txt2, entities=[PyroMessageEntity(type=enums.MessageEntityType.BLOCKQUOTE, offset=0, length=q_len)], disable_web_page_preview=True)
-                except: pass
+                    await message.edit_text(
+                        txt2,
+                        entities=[PyroMessageEntity(type=enums.MessageEntityType.BLOCKQUOTE, offset=0, length=q_len)],
+                        parse_mode=enums.ParseMode.DISABLED,
+                        disable_web_page_preview=True
+                    )
+                except Exception as e:
+                    print(f"[DEBUG] خطا در نقل‌قول: {repr(e)}", flush=True)
                 return
 
             if m == "بولد": fmt = f"<b>{txt2}</b>"; parse_mode = enums.ParseMode.HTML

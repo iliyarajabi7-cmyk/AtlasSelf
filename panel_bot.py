@@ -48,13 +48,29 @@ def get_expire_text(owner_id, db):
     u = db.get(str(owner_id), {})
     mah = u.get("mah_balance", 0)
     prices = db.get("config", {}).get("module_prices", {})
-    if u.get("has_full_package", False): drain = prices.get("full_package", 50)
+    if u.get("has_full_package", False): drain = prices.get("full_package", 3)
     else: drain = sum(prices.get(m, 0) for m in u.get("active_modules", []))
-    if drain == 0: rem = "مصرف شما صفر است (نامحدود)"
+    if drain == 0: rem = "نامحدود"
     else:
         hours = mah / drain
         rem = f"{int(hours // 24)} روز و {int(hours % 24)} ساعت"
-    return f"🔋 <b>وضعیت حساب سلف‌ربات شما:</b>\n\n💰 موجودی: <code>{mah:,}</code> میلی‌آمپر\n⚡️ مصرف فعلی: <code>{drain}</code> در ساعت\n⏱ زمان باقیمانده: <b>{rem}</b>"
+    return u, mah, drain, rem
+
+
+def get_expire_keyboard(owner_id, db):
+    u, mah, drain, rem = get_expire_text(owner_id, db)
+    name = u.get("first_name") or "—"
+    username = f"@{u.get('username')}" if u.get("username") else "—"
+    kb = [
+        [InlineKeyboardButton(text="نام", callback_data="noop"), InlineKeyboardButton(text=name, callback_data="noop")],
+        [InlineKeyboardButton(text="یوزرنیم", callback_data="noop"), InlineKeyboardButton(text=username, callback_data="noop")],
+        [InlineKeyboardButton(text="آیدی عددی", callback_data="noop"), InlineKeyboardButton(text=str(owner_id), callback_data="noop")],
+        [InlineKeyboardButton(text="موجودی", callback_data="noop"), InlineKeyboardButton(text=f"{mah:,} میلی‌آمپر", callback_data="noop")],
+        [InlineKeyboardButton(text="نرخ فعلی", callback_data="noop"), InlineKeyboardButton(text=f"{drain} میلی‌آمپر/ساعت", callback_data="noop")],
+        [InlineKeyboardButton(text="انقضا", callback_data="noop"), InlineKeyboardButton(text=rem, callback_data="noop")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"close_expire|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
 
 def get_entry_keyboard(owner_id):
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -195,7 +211,10 @@ def get_guardian_list_view(owner_id, db):
         "<code>.نگهبان گروه افزودن</code>\n"
         "<code>.نگهبان گروه حذف</code>"
     )
-    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_guard|{owner_id}", style="danger")]]
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"guard_clear_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_guard|{owner_id}", style="danger")]
+    ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 def get_action_menu(owner_id, db):
@@ -212,8 +231,8 @@ def get_action_menu(owner_id, db):
             row = []
     if row: rows.append(row)
 
-    is_on = bool(current)
-    rows.append([InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"action_toggle|{owner_id}", style="success" if is_on else "danger")])
+    is_online = u.get("always_online_status", False)
+    rows.append([InlineKeyboardButton(text="✔ همیشه آنلاین" if is_online else "✘ همیشه آنلاین", callback_data=f"always_online_tog|{owner_id}", style="success" if is_online else "danger")])
     rows.append([InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -275,7 +294,10 @@ def get_lock_exceptions_view(owner_id, db):
     else:
         body = "هنوز کسی به لیست استثنا اضافه نشده."
     text = f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
-    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]]
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"lock_exc_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]
+    ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -315,7 +337,10 @@ def get_react_list_view(owner_id, db):
     else:
         body = "هنوز کسی به لیست ریکت‌ها اضافه نشده."
     text = f"{body}\n\nبرای اضافه کردن، روی پیام همون فرد ریپلای کن:\n<code>.ریکت 🤣</code>"
-    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_react|{owner_id}", style="danger")]]
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"react_clear_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_react|{owner_id}", style="danger")]
+    ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -376,7 +401,10 @@ def get_filter_list_view(owner_id, db):
     else:
         body = "هنوز کلمه‌ای فیلتر نشده."
     text = f"{body}\n\nبرای اضافه کردن:\n<code>.فیلتر کلمه [کلمه]</code>"
-    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_filter|{owner_id}", style="danger")]]
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"filter_clear_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_filter|{owner_id}", style="danger")]
+    ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -386,7 +414,7 @@ PANEL_TEXTS = {
     "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>",
     "p_action": "🎭 <b>اکشن‌ساز فیک</b>",
     "p_locks": "🔐 <b>قفل‌های امنیتی</b>",
-    "p_logo": "🎨 <b>لوگوی اختصاصی</b>",
+    "p_logo": "🎨 <b>لوگوی اختصاصی</b>\n\nمتنی که بخوای رو روی یکی از ۱۰ مدل پس‌زمینه‌ی آماده می‌ذاره و برات عکس می‌فرسته.\n\n🔸 <code>.لوگو [متن] [شماره مدل]</code>\n\nمثال: <code>.لوگو AtlasSelf 4</code>\n\nمدل‌ها: ۱ نئون تیره، ۲ غروب گرم، ۳ اقیانوسی، ۴ طلایی لوکس، ۵ صورتی ملایم، ۶ سایبرپانک، ۷ جنگلی، ۸ رزگلد، ۹ یخی، ۱۰ کلاسیک مینیمال",
     "p_ping": "🏓 <b>تست سرعت</b>\n\nسرعت پاسخ‌دهی سلف‌ربات رو نشون می‌ده.\n\n🔸 <code>.ping</code>\n🔸 <code>.پینگ</code>",
     "p_filter": "🚫 <b>فیلتر کلمات</b>",
     "p_monshi": "🤖 <b>منشی هوشمند</b>",
@@ -701,19 +729,28 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 text, kb = get_guardian_list_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
+            elif action == "guard_clear_list":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["guardian_targets"] = []
+                save_db(db)
+                text, kb = get_guardian_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
+
             elif action == "p_action":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_action_text(owner_id, db), reply_markup=get_action_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
             elif action == "action_set":
                 new_type = parts[2]
                 if str(owner_id) not in db: db[str(owner_id)] = {}
-                db[str(owner_id)]["action_pv"] = new_type
+                current = db[str(owner_id)].get("action_pv")
+                db[str(owner_id)]["action_pv"] = None if current == new_type else new_type
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_action_text(owner_id, db), reply_markup=get_action_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
-            elif action == "action_toggle":
+            elif action == "always_online_tog":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
-                db[str(owner_id)]["action_pv"] = None
+                db[str(owner_id)]["always_online_status"] = not db[str(owner_id)].get("always_online_status", False)
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_action_text(owner_id, db), reply_markup=get_action_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
@@ -748,6 +785,14 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 text, kb = get_react_list_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
+            elif action == "react_clear_list":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["auto_react"] = {}
+                save_db(db)
+                text, kb = get_react_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
+
             elif action == "p_v2ray":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_v2ray"], reply_markup=get_v2ray_menu(owner_id), parse_mode=ParseMode.HTML)
 
@@ -769,9 +814,25 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 text, kb = get_filter_list_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
+            elif action == "filter_clear_list":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["global_filter_words"] = []
+                save_db(db)
+                text, kb = get_filter_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
+
             elif action == "lock_exceptions":
                 text, kb = get_lock_exceptions_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "lock_exc_clear":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["locks_pv_exceptions"] = []
+                save_db(db)
+                text, kb = get_lock_exceptions_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
 
             elif action == "dl_type_social":
                 await callback_query.answer("🔗 دستور\n.دانلود [لینک]\nرا در چت ارسال کنید.", show_alert=True)
@@ -809,7 +870,13 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             # ---------------------------
 
             elif action == "p_expire":
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_expire_text(owner_id, db), reply_markup=get_back_button(owner_id), parse_mode=ParseMode.HTML)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🔋 <b>شارژ من</b>", reply_markup=get_expire_keyboard(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "close_expire":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🔒 <b>پنل بسته شد.</b>\nبرای باز کردن دوباره، دستور <code>.پنل</code> رو بزن.", parse_mode=ParseMode.HTML)
+
+            elif action == "noop":
+                await callback_query.answer()
 
             elif action == "p_welcome":
                 w = db.get(str(owner_id), {}).get("welcome_status", False)
