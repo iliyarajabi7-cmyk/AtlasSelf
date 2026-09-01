@@ -881,13 +881,6 @@ def register_handlers(app, uid):
         txt = " ".join(text_parts)
         reply_to = message.reply_to_message.id if message.reply_to_message else None
 
-        if not txt and not reply_to:
-            return await safe_edit(
-                message,
-                "🎯 **تگ همگانی**\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n"
-                "🔸 `.تگ [متن]`\n🔸 `.تگ` (با ریپلای روی یه پیام)\n🔸 `.تگ ادمین [متن]` (فقط ادمین‌ها و مالک)\n\n"
-                "اگه هم متن بدی هم ریپلای کنی، هر دو با هم اعمال میشن."
-            )
         try: await message.delete()
         except: pass
         try:
@@ -1627,15 +1620,27 @@ def register_handlers(app, uid):
                 # خاموش کنیم وگرنه پارسر پیش‌فرض با entity دستی تداخل می‌کنه (دقیقاً مثل باگ ایموجی پریمیوم)
                 from pyrogram.types import MessageEntity as PyroMessageEntity
                 q_len = len(txt2.encode("utf-16-le")) // 2
-                try:
-                    await message.edit_text(
-                        txt2,
-                        entities=[PyroMessageEntity(type=enums.MessageEntityType.BLOCKQUOTE, offset=0, length=q_len)],
-                        parse_mode=enums.ParseMode.DISABLED,
-                        disable_web_page_preview=True
-                    )
-                except Exception as e:
-                    print(f"[DEBUG] خطا در نقل‌قول: {repr(e)}", flush=True)
+                bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
+                success = False
+                if bq_type is not None:
+                    try:
+                        await message.edit_text(
+                            txt2,
+                            entities=[PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
+                            parse_mode=enums.ParseMode.DISABLED,
+                            disable_web_page_preview=True
+                        )
+                        success = True
+                    except Exception as e:
+                        print(f"[DEBUG] روش entity برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
+                else:
+                    print("[DEBUG] enums.MessageEntityType.BLOCKQUOTE توی این نسخه پایروگرام وجود نداره", flush=True)
+                if not success:
+                    # فال‌بک: امتحان با تگ HTML
+                    try:
+                        await message.edit_text(f"<blockquote>{txt2}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
+                    except Exception as e2:
+                        print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
                 return
 
             if m == "بولد": fmt = f"<b>{txt2}</b>"; parse_mode = enums.ParseMode.HTML

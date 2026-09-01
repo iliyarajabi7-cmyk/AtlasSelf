@@ -62,13 +62,13 @@ def get_expire_keyboard(owner_id, db):
     name = u.get("first_name") or "—"
     username = f"@{u.get('username')}" if u.get("username") else "—"
     kb = [
-        [InlineKeyboardButton(text="نام", callback_data="noop"), InlineKeyboardButton(text=name, callback_data="noop")],
-        [InlineKeyboardButton(text="یوزرنیم", callback_data="noop"), InlineKeyboardButton(text=username, callback_data="noop")],
-        [InlineKeyboardButton(text="آیدی عددی", callback_data="noop"), InlineKeyboardButton(text=str(owner_id), callback_data="noop")],
-        [InlineKeyboardButton(text="موجودی", callback_data="noop"), InlineKeyboardButton(text=f"{mah:,} میلی‌آمپر", callback_data="noop")],
-        [InlineKeyboardButton(text="نرخ فعلی", callback_data="noop"), InlineKeyboardButton(text=f"{drain} میلی‌آمپر/ساعت", callback_data="noop")],
-        [InlineKeyboardButton(text="انقضا", callback_data="noop"), InlineKeyboardButton(text=rem, callback_data="noop")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"close_expire|{owner_id}", style="danger")]
+        [InlineKeyboardButton(text=name, callback_data="noop", style="primary"), InlineKeyboardButton(text="نام", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=username, callback_data="noop", style="primary"), InlineKeyboardButton(text="یوزرنیم", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=str(owner_id), callback_data="noop", style="primary"), InlineKeyboardButton(text="آیدی عددی", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=f"{mah:,} میلی‌آمپر", callback_data="noop", style="primary"), InlineKeyboardButton(text="موجودی", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=f"{drain} میلی‌آمپر/ساعت", callback_data="noop", style="primary"), InlineKeyboardButton(text="نرخ فعلی", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=rem, callback_data="noop", style="primary"), InlineKeyboardButton(text="انقضا", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"back_entry|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -232,7 +232,7 @@ def get_action_menu(owner_id, db):
     if row: rows.append(row)
 
     is_online = u.get("always_online_status", False)
-    rows.append([InlineKeyboardButton(text="✔ همیشه آنلاین" if is_online else "✘ همیشه آنلاین", callback_data=f"always_online_tog|{owner_id}", style="success" if is_online else "danger")])
+    rows.append([InlineKeyboardButton(text="✔ همیشه آنلاین" if is_online else "✘ همیشه آنلاین", callback_data=f"always_online_tog|{owner_id}", style="success" if is_online else "primary")])
     rows.append([InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -408,25 +408,48 @@ def get_filter_list_view(owner_id, db):
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
+def get_monshi_text(owner_id, db):
+    u = db.get(str(owner_id), {})
+    text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
+    delay = u.get("monshi_delay", 60)
+    is_on = u.get("monshi_status", False)
+    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    return (
+        "🤖 <b>منشی هوشمند</b>\n\n"
+        "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
+        "🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n\n"
+        f"📝 متن فعلی: {html_lib.escape(text)}\n⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
+    )
+
+
+def get_monshi_menu(owner_id, db):
+    is_on = db.get(str(owner_id), {}).get("monshi_status", False)
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"monshi_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
 PANEL_TEXTS = {
     "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nهر وقت کسی توی پیوی یا گروه‌هایی که توشونی، پیامشو ویرایش یا پاک کنه، همون لحظه یه کپی از نسخه‌ی اصلیش رو توی «پیام‌های ذخیره‌شده» برات می‌فرسته.\n\nبا دکمه‌های پایین، هر کدوم رو جدا برای پیوی و گروه روشن/خاموش کن.",
     "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>",
     "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>",
     "p_action": "🎭 <b>اکشن‌ساز فیک</b>",
     "p_locks": "🔐 <b>قفل‌های امنیتی</b>",
-    "p_logo": "🎨 <b>لوگوی اختصاصی</b>\n\nمتنی که بخوای رو روی یکی از ۱۰ مدل پس‌زمینه‌ی آماده می‌ذاره و برات عکس می‌فرسته.\n\n🔸 <code>.لوگو [متن] [شماره مدل]</code>\n\nمثال: <code>.لوگو AtlasSelf 4</code>\n\nمدل‌ها: ۱ نئون تیره، ۲ غروب گرم، ۳ اقیانوسی، ۴ طلایی لوکس، ۵ صورتی ملایم، ۶ سایبرپانک، ۷ جنگلی، ۸ رزگلد، ۹ یخی، ۱۰ کلاسیک مینیمال",
+    "p_logo": "🎨 <b>لوگوی اختصاصی</b>\n\nمتنی که بخوای رو روی یکی از ۱۰ مدل پس‌زمینه‌ی آماده می‌ذاره و برات عکس می‌فرسته.\n\n🔸 <code>.لوگو [متن] [شماره مدل]</code>\n\nمثال: <code>.لوگو AtlasSelf 4</code>",
     "p_ping": "🏓 <b>تست سرعت</b>\n\nسرعت پاسخ‌دهی سلف‌ربات رو نشون می‌ده.\n\n🔸 <code>.ping</code>\n🔸 <code>.پینگ</code>",
     "p_filter": "🚫 <b>فیلتر کلمات</b>",
-    "p_monshi": "🤖 <b>منشی هوشمند</b>",
+    "p_monshi": "🤖 <b>منشی هوشمند</b>\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n✅ <code>.منشی روشن</code>\n❌ <code>.منشی خاموش</code>",
     "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
     "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>",
     "p_dl": "📥 <b>دانلودر مدیا</b>",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
-    "p_spam": "💣 <b>موتور اسپم</b>",
-    "p_mute": "🔇 <b>سکوت و آزادی</b>",
-    "p_info": "🆔 <b>اطلاعات حساب</b>",
-    "p_tag": "🎯 <b>تگ همگانی</b>",
-    "p_purge": "🧹 <b>پاکسازی هوشمند</b>",
+    "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
+    "p_mute": "🔇 <b>سکوت</b>\n\nروی پیام یه نفر ریپلای کن؛ پیام‌های بعدیش توی همین چت خودکار پاک می‌شن.\n\n🔸 <code>.سکوت</code>\n🔸 <code>.ازادی</code>",
+    "p_info": "🆔 <b>اطلاعات حساب</b>\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 <code>.ایدی</code> (با ریپلای روی پیام همون فرد)",
+    "p_tag": "🎯 <b>تگ همگانی</b>\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n🔸 <code>.تگ</code>\n🔸 <code>.تگ [متن]</code>\n🔸 <code>.تگ</code> (با ریپلای روی یه پیام)\n🔸 <code>.تگ ادمین [متن]</code>",
+    "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
     "p_ai": "🧠 <b>هوش مصنوعی</b>",
     "p_translate": "🌍 <b>مترجم آنلاین</b>",
     "p_anim": "💖 <b>انیمیشن‌های چت</b>",
@@ -872,8 +895,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "p_expire":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🔋 <b>شارژ من</b>", reply_markup=get_expire_keyboard(owner_id, db), parse_mode=ParseMode.HTML)
 
-            elif action == "close_expire":
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🔒 <b>پنل بسته شد.</b>\nبرای باز کردن دوباره، دستور <code>.پنل</code> رو بزن.", parse_mode=ParseMode.HTML)
+            elif action == "back_entry":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🤖 داشبورد مدیریت سوپر سلف‌ربات VIP 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇", reply_markup=get_entry_keyboard(owner_id), parse_mode=ParseMode.HTML)
 
             elif action == "noop":
                 await callback_query.answer()
@@ -892,6 +915,15 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 kb = [[InlineKeyboardButton(text="✔ روشن" if w else "✘ خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
                       [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]]
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="👋 <b>خوشامدگویی گروه</b>\n\nمتن و مدیای خوشامد فقط از طریق دستور قابل تنظیمه:\n🔸 <code>.خوشامد متن [متن]</code>\n🔸 <code>.خوشامد مدیا</code> (ریپلای)", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+
+            elif action == "p_monshi":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_monshi_text(owner_id, db), reply_markup=get_monshi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "monshi_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["monshi_status"] = not db[str(owner_id)].get("monshi_status", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_monshi_text(owner_id, db), reply_markup=get_monshi_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
             elif action in PANEL_TEXTS: 
                 if action not in ["p_ping", "p_info"] and not db.get(str(owner_id), {}).get("has_full_package", False) and action not in db.get(str(owner_id), {}).get("active_modules", []):

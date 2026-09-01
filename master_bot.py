@@ -155,7 +155,7 @@ _db["config"]["panel_config"] = {
         "p_action": "اکشن", "p_monshi": "منشی", "p_filter": "فیلترکلمات",
         "p_autoreply": "پاسخ‌خودکار", "p_forcejoin": "عضویت اجباری",
         "p_dl": "دانلودر", "p_react": "ریکت", "p_spam": "اسپم",
-        "p_mute": "سکوت/آزادی", "p_info": "آیدی", "p_tag": "تگ",
+        "p_mute": "سکوت", "p_info": "آیدی", "p_tag": "تگ",
         "p_purge": "پاکسازی", "p_ai": "هوش مصنوعی", "p_translate": "ترجمه",
         "p_anim": "انیمیشن", "p_cheat": "تقلب", "p_tts": "تبدیل به ویس",
         "p_music": "سرچ آهنگ", "p_tabchi": "تبچی", "p_comment": "کامنت اول",
