@@ -192,6 +192,14 @@ async def background_tasks(app, uid):
                 settings["global_filter_words"] = set(db_u["global_filter_words"])
             if "filter_status" in db_u:
                 settings["filter_status"] = db_u["filter_status"]
+            if "auto_seen" in db_u:
+                settings["auto_seen"] = db_u["auto_seen"]
+            if "force_join_channels" in db_u:
+                settings["force_join_channels"] = db_u["force_join_channels"]
+            if "force_join_status" in db_u:
+                settings["force_join_status"] = db_u["force_join_status"]
+            if "force_join_verified_users" in db_u:
+                settings.setdefault("force_join_verified", set()).update(db_u["force_join_verified_users"])
                 
             if "premium_emoji_status" in db_u:
                 settings["premium_emoji_status"] = db_u["premium_emoji_status"]
@@ -246,6 +254,8 @@ def register_handlers(app, uid):
             "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
             "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
             "global_filter_words": set(db_initial.get("global_filter_words", [])), "filter_status": db_initial.get("filter_status", False),
+            "auto_seen": db_initial.get("auto_seen", {}),
+            "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
             "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None,
@@ -380,23 +390,35 @@ def register_handlers(app, uid):
         except Exception as e:
             await safe_edit(message, f"❌ خطا: {e}")
 
-    @app.on_message(filters.me & filters.command(["سین پیوی", "سین گروه", "سین کانال", "سین ربات"], prefixes="."))
+    @app.on_message(filters.me & filters.command(["سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات"], prefixes="."))
     async def read_all_cmd(client, message):
         if not has_perm(uid, "p_readall"): return await locked_msg(message)
-        cmd = message.command[0]; await safe_edit(message, "⏳ در حال پاکسازی تیک‌های نخوانده..."); count = 0
+        cmd = message.command[0]
+        cat_map = {"سین مخاطبین": "contacts", "سین غریبه": "strangers", "سین گروه": "groups", "سین کانال": "channels", "سین ربات": "bots"}
+        cat = cat_map.get(cmd)
+        s = USER_SETTINGS[uid]
+        s.setdefault("auto_seen", {})
+        s["auto_seen"][cat] = True
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        db[str(uid)]["auto_seen"] = s["auto_seen"]
+        save_db(db)
+
+        await safe_edit(message, "⏳ در حال پاکسازی تیک‌های نخوانده..."); count = 0
         try:
             async for dialog in app.get_dialogs():
                 if dialog.unread_messages_count > 0:
                     ct = dialog.chat.type; should_read = False
-                    if "پیوی" in cmd and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot: should_read = True
-                    elif "گروه" in cmd and ct in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]: should_read = True
-                    elif "کانال" in cmd and ct == enums.ChatType.CHANNEL: should_read = True
-                    elif "ربات" in cmd and ct == enums.ChatType.PRIVATE and dialog.chat.is_bot: should_read = True
+                    if cat == "contacts" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and dialog.chat.is_contact: should_read = True
+                    elif cat == "strangers" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and not dialog.chat.is_contact: should_read = True
+                    elif cat == "groups" and ct in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]: should_read = True
+                    elif cat == "channels" and ct == enums.ChatType.CHANNEL: should_read = True
+                    elif cat == "bots" and ct == enums.ChatType.PRIVATE and dialog.chat.is_bot: should_read = True
                     if should_read:
                         try: await app.read_chat_history(dialog.chat.id); count += 1; await asyncio.sleep(0.5)
                         except FloodWait as e: await asyncio.sleep(e.value)
                         except: pass
-            await safe_edit(message, f"✅ تعداد `{count}` گفتگو با موفقیت خوانده شد.")
+            await safe_edit(message, f"✅ تعداد `{count}` گفتگو خونده شد و از این به بعد پیام‌های جدید این دسته هم خودکار سین می‌خورن.")
         except Exception as e: await safe_edit(message, f"❌ خطا: {e}")
 
     @app.on_message(filters.me & filters.command("کیوار", prefixes="."))
@@ -658,9 +680,12 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("دانلود", prefixes="."))
     async def dl_cmd(client, message):
         if not has_perm(uid, "p_dl"): return await locked_msg(message)
-        if len(message.command) < 2: return await safe_edit(message, "📥 **دانلودر مدیا قدرتمند**\n\n🔸 `.دانلود [لینک]`")
-        link = message.command[1]
-        
+        link = message.command[1] if len(message.command) >= 2 else None
+        if not link and message.reply_to_message and message.reply_to_message.text:
+            link = message.reply_to_message.text.strip()
+        if not link:
+            return await safe_edit(message, "📥 **دانلودر اینستا، یوتیوب، تیک‌تاک**\n\nلینک هر ویدیویی از این سه پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n🔸 `.دانلود [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.دانلود` رو بزن هم کار می‌کنه.")
+
         if not any(x in link for x in ["tiktok", "instagram", "youtube", "youtu.be"]):
             return await safe_edit(message, "❌ این لینک معتبر نیست. لطفاً یکی از لینک‌های اینستاگرام، تیک‌تاک یا یوتیوب را بفرستید.")
             
@@ -695,6 +720,44 @@ def register_handlers(app, uid):
                 if downloaded: break
             if not downloaded: await safe_edit(message, "❌ سرور دانلودر پاسخ نداد (تایم‌اوت).")
         except Exception as e: await safe_edit(message, f"❌ خطا در دانلودر:\n`{e}`")
+
+    @app.on_message(filters.me & filters.command("تلگرام", prefixes="."))
+    async def telegram_dl_cmd(client, message):
+        if not has_perm(uid, "p_dl"): return await locked_msg(message)
+        link = message.command[1] if len(message.command) >= 2 else None
+        if not link and message.reply_to_message and message.reply_to_message.text:
+            link = message.reply_to_message.text.strip()
+        if not link:
+            return await safe_edit(
+                message,
+                "📥 **دانلودر تلگرام**\n\n"
+                "لینک هر پیام (عکس/ویدیو/فایل) از گروه یا کانالی که خودت توشی رو بده؛ حتی اگه فوروارد/دانلود بسته باشه، برات دانلود و تحویل می‌ده.\n\n"
+                "🔸 `.تلگرام [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.تلگرام` رو بزن هم کار می‌کنه."
+            )
+        m = re.match(r'https?://t\.me/(c/)?([\w\d_]+)/(\d+)', link)
+        if not m:
+            return await safe_edit(message, "❌ لینک تلگرام معتبر نیست.")
+        is_private, chat_part, msg_id = m.group(1), m.group(2), int(m.group(3))
+        chat_ref = int(f"-100{chat_part}") if is_private else chat_part
+
+        await safe_edit(message, "⏳ در حال دانلود...")
+        try:
+            src_msg = await app.get_messages(chat_ref, msg_id)
+            if not src_msg or not src_msg.media:
+                return await safe_edit(message, "❌ این پیام مدیا نداره یا پیدا نشد.")
+            dl_path = await src_msg.download()
+            cap = "📥 دانلود شده از تلگرام"
+            if src_msg.video: await app.send_video(message.chat.id, dl_path, caption=cap)
+            elif src_msg.photo: await app.send_photo(message.chat.id, dl_path, caption=cap)
+            elif src_msg.document: await app.send_document(message.chat.id, dl_path, caption=cap)
+            elif src_msg.audio: await app.send_audio(message.chat.id, dl_path, caption=cap)
+            else:
+                os.remove(dl_path)
+                return await safe_edit(message, "❌ نوع این فایل پشتیبانی نمی‌شه.")
+            os.remove(dl_path)
+            await message.delete()
+        except Exception as e:
+            await safe_edit(message, f"❌ خطا: {e}")
 
     @app.on_message(filters.me & filters.command("هوش", prefixes="."))
     async def ai_cmd(client, message):
@@ -955,6 +1018,20 @@ def register_handlers(app, uid):
                 return await safe_edit(message, f"🗑 کلمه‌ی «{word}» از فیلتر حذف شد.")
             return await safe_edit(message, "❌ این کلمه توی لیست فیلتر نبود.")
 
+        if len(message.command) >= 3 and message.command[1] == "اجباری":
+            if not has_perm(uid, "p_forcejoin"): return await locked_msg(message)
+            target = " ".join(message.command[2:]).strip()
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            channels = db[str(uid)].get("force_join_channels", [])
+            new_channels = [c for c in channels if c.get("label") != target and c.get("link") != target]
+            if len(new_channels) == len(channels):
+                return await safe_edit(message, "❌ همچین موردی توی لیست عضویت اجباری نبود.")
+            db[str(uid)]["force_join_channels"] = new_channels
+            save_db(db)
+            USER_SETTINGS[uid]["force_join_channels"] = new_channels
+            return await safe_edit(message, f"🗑 «{target}» از لیست عضویت اجباری حذف شد.")
+
         if not has_perm(uid, "p_purge"): return await locked_msg(message)
         if len(message.command) < 2 or not message.command[1].isdigit(): return await safe_edit(message, "🧹 **حذف پیام‌ها**\n\n🔸 `.حذف 50`")
         count, deleted = int(message.command[1]), 0
@@ -998,10 +1075,31 @@ def register_handlers(app, uid):
 
     @app.on_message(filters.me & filters.command("افزودن", prefixes="."))
     async def add_lock_exception_cmd(client, message):
-        if not has_perm(uid, "p_locks"): return await locked_msg(message)
         parts = message.command
+
+        if len(parts) >= 4 and parts[1] == "اجباری":
+            if not has_perm(uid, "p_forcejoin"): return await locked_msg(message)
+            link = parts[2]
+            label = " ".join(parts[3:])
+            s = USER_SETTINGS[uid]
+            s.setdefault("force_join_channels", [])
+            s["force_join_channels"].append({"link": link, "label": label})
+            s["force_join_status"] = True
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["force_join_channels"] = s["force_join_channels"]
+            db[str(uid)]["force_join_status"] = True
+            save_db(db)
+            return await safe_edit(message, f"✅ «{label}» به لیست عضویت اجباری اضافه شد.")
+
+        if not has_perm(uid, "p_locks"): return await locked_msg(message)
         if len(parts) < 3 or parts[1] != "استثنا":
-            return await safe_edit(message, "🔓 **افزودن استثنای قفل پیوی**\n\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n\nاین افراد حتی وقتی قفل پیوی روشنه، می‌تونن بهت پیام بدن.")
+            return await safe_edit(
+                message,
+                "🔓 **افزودن**\n\n"
+                "🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]` (استثنای قفل پیوی)\n"
+                "🔸 `.افزودن اجباری [لینک] [اسم دکمه]` (عضویت اجباری پیوی)"
+            )
         target = parts[2].replace("@", "")
         s = USER_SETTINGS[uid]["locks"]
         try:
@@ -1053,11 +1151,20 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("اجباری", prefixes="."))
     async def forcejoin_cmd(client, message):
         if not has_perm(uid, "p_forcejoin"): return await locked_msg(message)
-        parts, s = message.command, USER_SETTINGS[uid]["force_join"]
-        if len(parts) < 2: return await safe_edit(message, "🛑 **عضویت اجباری**\n\n🔸 `.اجباری تنظیم @channel`\n🔸 `.اجباری خاموش`")
-        tid, act, ch = message.chat.id, parts[1], parts[2] if len(parts) > 2 else ""
-        if act == "خاموش": s.pop(tid, None); await safe_edit(message, "❌ عضویت اجباری لغو شد.")
-        elif act == "تنظیم" and ch: s[tid] = ch.replace("@", ""); await safe_edit(message, f"✅ عضویت اجباری بر روی کانال {ch} تنظیم شد.")
+        parts, s = message.command, USER_SETTINGS[uid]
+        if len(parts) >= 2 and parts[1] in ("روشن", "خاموش"):
+            s["force_join_status"] = (parts[1] == "روشن")
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["force_join_status"] = s["force_join_status"]
+            save_db(db)
+            return await safe_edit(message, f"{'✅ عضویت اجباری روشن شد.' if s['force_join_status'] else '❌ عضویت اجباری خاموش شد.'}")
+        count = len(s.get("force_join_channels", []))
+        await safe_edit(
+            message,
+            "🛑 **عضویت اجباری پیوی**\n\nتا وقتی کسی توی این لیست عضو نشه، پیام‌هاش توی پیویت خودکار پاک می‌شن و به‌جاش یه پیام با دکمه‌ی عضویت و بررسی براش می‌ره.\n\n"
+            f"🔸 `.افزودن اجباری [لینک] [اسم دکمه]`\n🗑 `.حذف اجباری [اسم یا لینک]`\n✅ `.اجباری روشن`\n❌ `.اجباری خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
+        )
 
     @app.on_message(filters.me & filters.command("انتی", prefixes="."))
     async def anti_spam_cmd(client, message):
@@ -1233,6 +1340,33 @@ def register_handlers(app, uid):
     async def master_incoming_processor(client, message):
         try:
             cid, mtype, sender, s = message.chat.id, message.chat.type, message.from_user.id if message.from_user else None, USER_SETTINGS[uid]
+
+            if has_perm(uid, "p_readall") and s.get("auto_seen"):
+                aseen = s["auto_seen"]
+                should_seen = False
+                if mtype == enums.ChatType.PRIVATE and message.from_user and not message.from_user.is_bot:
+                    if message.from_user.is_contact and aseen.get("contacts"): should_seen = True
+                    elif not message.from_user.is_contact and aseen.get("strangers"): should_seen = True
+                elif mtype == enums.ChatType.PRIVATE and message.from_user and message.from_user.is_bot and aseen.get("bots"): should_seen = True
+                elif mtype in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP] and aseen.get("groups"): should_seen = True
+                elif mtype == enums.ChatType.CHANNEL and aseen.get("channels"): should_seen = True
+                if should_seen:
+                    try: await app.read_chat_history(cid)
+                    except: pass
+
+            if (has_perm(uid, "p_forcejoin") and mtype == enums.ChatType.PRIVATE and sender
+                    and s.get("force_join_status") and s.get("force_join_channels")
+                    and sender not in s.setdefault("force_join_verified", set())):
+                try: await message.delete()
+                except: pass
+                try:
+                    labels = "|".join(f"{c['label']}::{c['link']}" for c in s["force_join_channels"])
+                    results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fj_gate|{uid}|{labels}")
+                    if results.results:
+                        await app.send_inline_bot_result(cid, results.query_id, results.results[0].id)
+                except: pass
+                return
+
             if has_perm(uid, "p_mute") and cid in s["muted_users"] and sender in s["muted_users"][cid]:
                 try: return await message.delete()
                 except: pass
@@ -1547,7 +1681,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین پیوی", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
