@@ -463,8 +463,8 @@ def get_forcejoin_text(owner_id, db):
     status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "🛑 <b>عضویت اجباری پیوی</b>\n\n"
-        "تا وقتی کسی توی لیست عضو نشه، پیام‌هاش توی پیویت خودکار پاک می‌شن و به‌جاش یه پیام با دکمه‌ی عضویت و دکمه‌ی «بررسی عضویت» براش می‌ره.\n\n"
-        "⚠️ برای اینکه بررسی عضویت درست کار کنه، باید ربات پنل رو به‌عنوان عضو یا ادمین به کانال/گروه‌های موردنظر اضافه کنی.\n\n"
+        "خودِ سلف‌ربات هر پیام جدید رو زنده چک می‌کنه؛ اگه فرد عضو باشه پیامش رد می‌شه، اگه نباشه (یا بعداً لفت بده) پیامش پاک می‌شه و یه پیام با دکمه‌ی عضویت و دکمه‌ی «بررسی عضویت» براش می‌ره.\n\n"
+        "⚠️ برای اینکه دکمه‌ها کار کنن، باید ربات <code>@AtlasInlineBot</code> رو به‌عنوان عضو یا ادمین به کانال/گروه‌های موردنظر اضافه کنی؛ چون تلگرام به اکانت‌های عادی (نه بات) اجازه‌ی ساخت دکمه‌ی فعال روی پیام‌هاشون رو نمی‌ده — این محدودیت خودِ تلگرامه.\n\n"
         "🔸 <code>.افزودن اجباری [لینک] [اسم دکمه]</code>\n"
         "🗑 <code>.حذف اجباری [اسم یا لینک]</code>\n\n"
         f"📌 تعداد ثبت‌شده: <b>{count}</b>\n{status_line}"
@@ -514,19 +514,19 @@ PANEL_TEXTS = {
     "p_info": "🆔 <b>اطلاعات حساب</b>\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 <code>.ایدی</code> (با ریپلای روی پیام همون فرد)",
     "p_tag": "🎯 <b>تگ همگانی</b>\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n🔸 <code>.تگ</code>\n🔸 <code>.تگ [متن]</code>\n🔸 <code>.تگ</code> (با ریپلای روی یه پیام)\n🔸 <code>.تگ ادمین [متن]</code>",
     "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
-    "p_ai": "🧠 <b>هوش مصنوعی</b>",
-    "p_translate": "🌍 <b>مترجم آنلاین</b>",
+    "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده. اگه در مورد هویتش بپرسی، خودش رو Atlas Self معرفی می‌کنه.\n\n🔸 <code>.هوش [سوال]</code>",
+    "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
     "p_anim": "💖 <b>انیمیشن‌های چت</b>",
-    "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>",
+    "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
     "p_tts": "🎤 <b>تبدیل متن به ویس</b>",
     "p_music": "🎵 <b>جستجوی موسیقی</b>",
     "p_tabchi": "📢 <b>تبچی</b>",
     "p_comment": "📝 <b>کامنت‌گذار خودکار</b>",
-    "p_crypto": "💰 <b>قیمت ارزها</b>",
+    "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)",
     "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
     "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
-    "p_qr": "⬛️ <b>کیوآر کد</b>",
-    "p_profile": "👤 <b>پروفایل</b>",
+    "p_qr": "⬛️ <b>کیوآر کد</b>\n\nمتن، لینک یا عکسی که بدی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی عکس یه کیوآرکد، محتواش رو بخونه.\n\n🔸 <code>.کیوار ساخت [متن یا لینک]</code>\n🔸 <code>.کیوار خواندن</code> (با ریپلای روی عکس کیوآرکد)",
+    "p_profile": "👤 <b>مدیریت پروفایل</b>\n\nبدون نیاز به رفتن به پروفایل، اطلاعات حسابت رو مستقیم از همین چت تغییر بده.\n\n🔸 <code>.پروفایل عکس</code> (ریپلای روی یک عکس)\n🔸 <code>.پروفایل اسم رضا | محمدی</code>\n🔸 <code>.پروفایل بیو [متن]</code>\n🔸 <code>.پروفایل یوزرنیم [ID]</code>",
     "p_schedule": "⏱ <b>ارسال زمان‌دار</b>",
     "p_screen": "📸 <b>اسکرین‌شات</b>"
 }
@@ -564,7 +564,7 @@ async def inline_helper_query(inline_query: InlineQuery):
         for pair in labels_str.split("|"):
             if "::" not in pair: continue
             label, link = pair.split("::", 1)
-            kb_rows.append([InlineKeyboardButton(text=label, url=link)])
+            kb_rows.append([InlineKeyboardButton(text=label, url=link, style="primary")])
         kb_rows.append([InlineKeyboardButton(text="✅ بررسی عضویت", callback_data=f"fj_check|{target_uid}", style="success")])
         result = InlineQueryResultArticle(
             id="fj_gate_msg",
@@ -723,7 +723,7 @@ def build_premium_emoji_view(owner_id, db):
     btn_style = "success" if status else "danger"
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
-        [InlineKeyboardButton(text="🗑 پاکسازی همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🗑 حذف همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
 

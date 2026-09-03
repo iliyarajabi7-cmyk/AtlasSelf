@@ -47,6 +47,25 @@ MODE_CODE_MAP = {
 
 ACTION_MAP = {"تایپ": enums.ChatAction.TYPING, "ویس": enums.ChatAction.RECORD_AUDIO, "عکس": enums.ChatAction.UPLOAD_PHOTO, "ویدیو": enums.ChatAction.UPLOAD_VIDEO, "گرد": enums.ChatAction.RECORD_VIDEO_NOTE, "سند": enums.ChatAction.UPLOAD_DOCUMENT, "بازی": enums.ChatAction.PLAYING, "استیکر": enums.ChatAction.CHOOSE_STICKER}
 
+# نگاشت نام فارسیِ زبان‌ها به کد ISO برای دستور .ترجمه (بیش از ۵۰ زبان)
+LANG_MAP = {
+    "فارسی": "fa", "انگلیسی": "en", "عربی": "ar", "فرانسوی": "fr", "روسی": "ru",
+    "المانی": "de", "آلمانی": "de", "ترکی": "tr", "اسپانیایی": "es", "ایتالیایی": "it",
+    "کره ای": "ko", "کره‌ای": "ko", "ژاپنی": "ja", "چینی": "zh-cn", "هندی": "hi",
+    "اردو": "ur", "پرتغالی": "pt", "هلندی": "nl", "سوئدی": "sv", "نروژی": "no",
+    "دانمارکی": "da", "فنلاندی": "fi", "لهستانی": "pl", "یونانی": "el", "چکی": "cs",
+    "رومانیایی": "ro", "مجارستانی": "hu", "اوکراینی": "uk", "بلغاری": "bg", "صربی": "sr",
+    "کرواتی": "hr", "اسلواکی": "sk", "اسلوونیایی": "sl", "لیتوانیایی": "lt", "لتونیایی": "lv",
+    "استونیایی": "et", "ویتنامی": "vi", "تایلندی": "th", "اندونزیایی": "id", "مالایی": "ms",
+    "فیلیپینی": "tl", "بنگالی": "bn", "تامیل": "ta", "تلوگو": "te", "مراتی": "mr",
+    "گجراتی": "gu", "پنجابی": "pa", "کردی": "ku", "پشتو": "ps", "عبری": "he",
+    "سواحیلی": "sw", "آذربایجانی": "az", "ارمنی": "hy", "گرجی": "ka", "قزاقی": "kk",
+    "ازبکی": "uz", "مغولی": "mn", "آفریکانس": "af", "آلبانیایی": "sq", "ایسلندی": "is",
+    "ایرلندی": "ga", "ولزی": "cy", "مالتی": "mt", "باسکی": "eu", "کاتالان": "ca",
+    "گالیسی": "gl", "زولو": "zu", "یوروبا": "yo", "هاوسا": "ha", "سومالیایی": "so",
+    "نپالی": "ne", "سینهالی": "si", "خمری": "km", "لائوسی": "lo", "برمه ای": "my",
+}
+
 # ۱۰ مدل لوگوی آماده — هر مدل یه ترکیب رنگ پس‌زمینه/متن و فونت مجزا
 LOGO_TEMPLATES = {
     1: {"bg": "1e1e1e", "fg": "00ffaa", "font": "montserrat", "name": "نئون تیره"},
@@ -104,6 +123,27 @@ def has_perm(uid, mod_key):
 
 def format_time(time_str, font_id):
     return time_str.translate(str.maketrans("0123456789", FONTS.get(font_id, FONTS[1])))
+
+async def sweep_read_category(app, cat):
+    count = 0
+    try:
+        async for dialog in app.get_dialogs():
+            if dialog.unread_messages_count > 0:
+                ct = dialog.chat.type; should_read = False
+                if cat == "contacts" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and dialog.chat.is_contact: should_read = True
+                elif cat == "strangers" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and not dialog.chat.is_contact: should_read = True
+                elif cat == "groups" and ct in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]: should_read = True
+                elif cat == "channels" and ct == enums.ChatType.CHANNEL: should_read = True
+                elif cat == "bots" and ct == enums.ChatType.PRIVATE and dialog.chat.is_bot: should_read = True
+                if should_read:
+                    for attempt in range(2):
+                        try: await app.read_chat_history(dialog.chat.id); count += 1; break
+                        except FloodWait as e: await asyncio.sleep(e.value)
+                        except: break
+                    await asyncio.sleep(0.5)
+    except Exception as e:
+        print(f"[DEBUG] خطا در sweep_read_category({cat}): {e}", flush=True)
+    return count
 
 async def background_tasks(app, uid):
     last_clock_time = ""
@@ -193,7 +233,12 @@ async def background_tasks(app, uid):
             if "filter_status" in db_u:
                 settings["filter_status"] = db_u["filter_status"]
             if "auto_seen" in db_u:
-                settings["auto_seen"] = db_u["auto_seen"]
+                old_seen = settings.get("auto_seen", {})
+                new_seen = db_u["auto_seen"]
+                for cat_key, val in new_seen.items():
+                    if val and not old_seen.get(cat_key):
+                        asyncio.create_task(sweep_read_category(app, cat_key))
+                settings["auto_seen"] = new_seen
             if "force_join_channels" in db_u:
                 settings["force_join_channels"] = db_u["force_join_channels"]
             if "force_join_status" in db_u:
@@ -307,7 +352,7 @@ def register_handlers(app, uid):
         if not has_perm(uid, "p_profile"): return await locked_msg(message)
         parts = message.command
         if len(parts) < 2:
-            return await safe_edit(message, "👤 **مدیریت پیشرفته پروفایل**\n\n🔸 `.پروفایل عکس` (ریپلای روی یک عکس)\n🔸 `.پروفایل اسم رضا | محمدی`\n🔸 `.پروفایل بیو [متن]`\n🔸 `.پروفایل یوزرنیم [ID]`\n🔸 `.پروفایل تولد [2005-04-15]`")
+            return await safe_edit(message, "👤 **مدیریت پروفایل**\n\nبدون نیاز به رفتن به پروفایل، اطلاعات حسابت رو مستقیم از همین چت تغییر بده.\n\n🔸 `.پروفایل عکس` (ریپلای روی یک عکس)\n🔸 `.پروفایل اسم رضا | محمدی`\n🔸 `.پروفایل بیو [متن]`\n🔸 `.پروفایل یوزرنیم [ID]`")
         act = parts[1]
         try:
             if act == "عکس":
@@ -341,14 +386,6 @@ def register_handlers(app, uid):
                         await safe_edit(message, f"❌ **خطا:** این یوزرنیم توسط شخص دیگری ثبت شده است!\n\n💬 برای پیام به مالک فعلی کلیک کنید: @{uname}")
                     elif "INVALID" in err_str: await safe_edit(message, "❌ **خطا:** یوزرنیم نامعتبر است.")
                     else: await safe_edit(message, f"❌ **خطا در تنظیم:**\n`{e}`")
-            elif act == "تولد":
-                if len(parts) < 3: return await safe_edit(message, "❌ تاریخ را با فرمت سال-ماه-روز وارد کنید. مثال: 2005-04-15")
-                y_str, m_str, d_str = parts[2].split("-")
-                try:
-                    await app.invoke(raw.functions.account.UpdateBirthday(birthday=raw.types.Birthday(day=int(d_str), month=int(m_str), year=int(y_str))))
-                    await safe_edit(message, f"✅ تاریخ تولد شما با موفقیت تنظیم شد.")
-                except Exception as e:
-                    await safe_edit(message, f"❌ خطا در تنظیم تولد:\n`{e}`")
         except Exception as e: await safe_edit(message, f"❌ خطای سیستمی:\n`{e}`")
 
     @app.on_message(filters.me & filters.command("زماندار", prefixes="."))
@@ -404,28 +441,15 @@ def register_handlers(app, uid):
         db[str(uid)]["auto_seen"] = s["auto_seen"]
         save_db(db)
 
-        await safe_edit(message, "⏳ در حال پاکسازی تیک‌های نخوانده..."); count = 0
-        try:
-            async for dialog in app.get_dialogs():
-                if dialog.unread_messages_count > 0:
-                    ct = dialog.chat.type; should_read = False
-                    if cat == "contacts" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and dialog.chat.is_contact: should_read = True
-                    elif cat == "strangers" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and not dialog.chat.is_contact: should_read = True
-                    elif cat == "groups" and ct in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]: should_read = True
-                    elif cat == "channels" and ct == enums.ChatType.CHANNEL: should_read = True
-                    elif cat == "bots" and ct == enums.ChatType.PRIVATE and dialog.chat.is_bot: should_read = True
-                    if should_read:
-                        try: await app.read_chat_history(dialog.chat.id); count += 1; await asyncio.sleep(0.5)
-                        except FloodWait as e: await asyncio.sleep(e.value)
-                        except: pass
-            await safe_edit(message, f"✅ تعداد `{count}` گفتگو خونده شد و از این به بعد پیام‌های جدید این دسته هم خودکار سین می‌خورن.")
-        except Exception as e: await safe_edit(message, f"❌ خطا: {e}")
+        await safe_edit(message, "⏳ در حال پاکسازی تیک‌های نخوانده...")
+        count = await sweep_read_category(app, cat)
+        await safe_edit(message, f"✅ تعداد `{count}` گفتگو خونده شد و از این به بعد پیام‌های جدید این دسته هم خودکار سین می‌خورن.")
 
     @app.on_message(filters.me & filters.command("کیوار", prefixes="."))
     async def qr_manager_cmd(client, message):
         if not has_perm(uid, "p_qr"): return await locked_msg(message)
         parts = message.command
-        if len(parts) < 2: return await safe_edit(message, "⬛️ **مدیریت کیوآر کد**\n\n🔸 `.کیوار ساخت [لینک]`\n🔸 `.کیوار خواندن` (ریپلای)")
+        if len(parts) < 2: return await safe_edit(message, "⬛️ **مدیریت کیوآر کد**\n\nمتن، لینک یا عکسی که ریپلای کنی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی یه عکس کیوآرکد، محتواش رو بخونه.\n\n🔸 `.کیوار ساخت [متن یا لینک]`\n🔸 `.کیوار ساخت` (با ریپلای روی یه عکس)\n🔸 `.کیوار خواندن` (با ریپلای روی عکس کیوآرکد)")
         act = parts[1]
         if act == "ساخت":
             text = " ".join(parts[2:])
@@ -763,10 +787,11 @@ def register_handlers(app, uid):
     async def ai_cmd(client, message):
         if not has_perm(uid, "p_ai"): return await locked_msg(message)
         query = " ".join(message.command[1:])
-        if not query: return await safe_edit(message, "🧠 **هوش مصنوعی**\n\n🔸 `.هوش [سوال]`")
+        if not query: return await safe_edit(message, "🧠 **هوش مصنوعی**\n\nهر سوالی داری بپرس، جواب می‌ده.\n\n🔸 `.هوش [سوال]`")
         await safe_edit(message, "🧠 **در حال تفکر...**")
         try:
-            url = f"https://text.pollinations.ai/prompt/{urllib.parse.quote(query)}"
+            identity_note = "اگه در مورد نام، هویت یا اینکه چه هوش مصنوعی‌ای هستی پرسیدن، بگو اسمت «Atlas Self» هست. حالا به این پیام پاسخ بده: "
+            url = f"https://text.pollinations.ai/prompt/{urllib.parse.quote(identity_note + query)}"
             res = await asyncio.to_thread(requests.get, url, headers={'User-Agent': 'Mozilla'}, timeout=20)
             if res.status_code == 200: await safe_edit(message, f"🤖 **پاسخ:**\n\n{res.text}")
             else: await safe_edit(message, "❌ سرور در دسترس نیست.")
@@ -784,26 +809,40 @@ def register_handlers(app, uid):
             else: await safe_edit(message, info_text)
         except: await safe_edit(message, info_text)
 
-    @app.on_message(filters.me & filters.command(["تاس", "تقلب"], prefixes="."))
+    GAME_CONFIG = {
+        "تاس": {"emoji": "🎲", "needs_value": True, "max_val": 6},
+        "دارت": {"emoji": "🎯", "target": 6},
+        "بسکتبال": {"emoji": "🏀", "target": 5},
+        "فوتبال": {"emoji": "⚽", "target": 5},
+        "بولینگ": {"emoji": "🎳", "target": 6},
+        "کازینو": {"emoji": "🎰", "target": 64},
+    }
+
+    @app.on_message(filters.me & filters.command(["تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو"], prefixes="."))
     async def cheat_dice_cmd(client, message):
         if not has_perm(uid, "p_cheat"): return await locked_msg(message)
         parts = message.command
-        if len(parts) < 3: return await safe_edit(message, "🎲 **تقلب در بازی‌ها**\n\n🔸 `.تقلب تاس 6`")
-        game, target_val = parts[1], int(parts[2])
-        emojis = {"تاس": "🎲", "دارت": "🎯", "بسکتبال": "🏀", "فوتبال": "⚽", "بولینگ": "🎳", "کازینو": "🎰"}
-        if game not in emojis: return await safe_edit(message, "❌ بازی نامعتبر است.")
+        game = parts[0]
+        cfg = GAME_CONFIG[game]
+        if cfg.get("needs_value"):
+            if len(parts) < 2 or not parts[1].isdigit() or not (1 <= int(parts[1]) <= cfg["max_val"]):
+                return await safe_edit(message, "🎲 **تقلب در بازی‌ها**\n\nهمون بار اول نتیجه‌ی دلخواهت رو میاره.\n\n🔸 `.تاس [1 تا 6]`\n🔸 `.فوتبال` `.بسکتبال` `.بولینگ` `.دارت` `.کازینو` (بدون عدد؛ خودش برنده می‌شه)")
+            target_val = int(parts[1])
+        else:
+            target_val = cfg["target"]
+        emoji = cfg["emoji"]
         try: await message.delete()
         except: pass
         attempts = 0
         while attempts < 30:
             try:
-                msg = await app.send_dice(message.chat.id, emoji=emojis[game])
-                if msg.dice.value == target_val: break 
+                msg = await app.send_dice(message.chat.id, emoji=emoji)
+                if msg.dice.value == target_val: break
                 await msg.delete(); await asyncio.sleep(0.5); attempts += 1
             except FloodWait as e: await asyncio.sleep(e.value)
             except: break
 
-    @app.on_message(filters.me & filters.command(["ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل"], prefixes="."))
+    @app.on_message(filters.me & filters.command(["ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا"], prefixes="."))
     async def crypto_price(client, message):
         if not has_perm(uid, "p_crypto"): return await locked_msg(message)
         cmd = message.command[0]
@@ -817,11 +856,23 @@ def register_handlers(app, uid):
                 "ترون": ("TRX", "🔴"), "دوج": ("DOGE", "🐕"), "سولانا": ("SOL", "🌞"),
                 "شیبا": ("SHIB", "🐶"), "کاردانو": ("ADA", "💠"), "ریپل": ("XRP", "🌊"),
                 "تون": ("TON", "💎"), "نات‌کوین": ("NOT", "🪙"), "پپ": ("PEPE", "🐸"),
-                "لایت‌کوین": ("LTC", "🪙"), "بیت‌کوین‌کش": ("BCH", "💵"), "طلا": ("XAU", "🪙")
+                "لایت‌کوین": ("LTC", "🪙"), "بیت‌کوین‌کش": ("BCH", "💵"), "طلا": ("XAU", "🪙"),
+                "بایننس‌کوین": ("BNB", "🟡"), "پولکادات": ("DOT", "⚫"), "چین‌لینک": ("LINK", "🔗"),
+                "استلار": ("XLM", "✨"), "مونرو": ("XMR", "🔒"), "اتریوم‌کلاسیک": ("ETC", "💎"),
+                "فایل‌کوین": ("FIL", "📁"), "اپتوس": ("APT", "🅰️"), "آربیتروم": ("ARB", "🔵"),
+                "اپتیمیزم": ("OP", "🔴"), "آوالانچ": ("AVAX", "🔺"), "نئو": ("NEO", "🟢"),
+                "وی‌چین": ("VET", "⛓"), "الگورند": ("ALGO", "⚪"), "کازماس": ("ATOM", "⚛️"),
+                "تزوس": ("XTZ", "🔷"), "آیوتا": ("IOTA", "🔗"), "زدکش": ("ZEC", "🛡"),
+                "دش": ("DASH", "💨"), "ایاس": ("EOS", "⬛"), "کوانتوم": ("QTUM", "🟣"),
+                "ویوز": ("WAVES", "🌊"), "زیلیکا": ("ZIL", "🔶"), "انجین‌کوین": ("ENJ", "🎮"),
+                "دیسنترالند": ("MANA", "🏝"), "سندباکس": ("SAND", "🏖"), "اپیکوین": ("APE", "🐵"),
+                "چیلیز": ("CHZ", "⚽"), "گالا": ("GALA", "🎪"), "فلوکی": ("FLOKI", "🐕‍🦺"),
+                "بونک": ("BONK", "🐕"), "وردکوین": ("WLD", "🌐"), "رندر": ("RENDER", "🖥"),
+                "هدرا": ("HBAR", "♦️"),
             }
             
             if cmd == "ارز":
-                out = "💰 **قیمت لحظه‌ای ارزها و کریپتو:**\n(برای دریافت قیمت تکی، نام ارز را به عنوان دستور بفرستید، مثال: `.تون`)\n\n"
+                out = "💰 **قیمت لحظه‌ای بیش از ۵۰ ارز و کریپتو:**\n(برای قیمت تکی، نام ارز رو به‌عنوان دستور بفرست، مثال: `.تون`)\n\n"
                 for c_name, (sym, emoji) in coins.items():
                     try:
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
@@ -840,15 +891,15 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("ترجمه", prefixes="."))
     async def translate_text(client, message):
         if not has_perm(uid, "p_translate"): return await locked_msg(message)
-        if not message.reply_to_message or not message.reply_to_message.text: return await safe_edit(message, "🌍 **مترجم آنلاین**\n\n🔸 ریپلای کنید و بنویسید `.ترجمه انگلیسی`")
-        
-        LANG_MAP = {"انگلیسی": "en", "فارسی": "fa", "عربی": "ar", "فرانسوی": "fr", "روسی": "ru", "المانی": "de", "ترکی": "tr", "اسپانیایی": "es", "ایتالیایی": "it", "کره": "ko", "ژاپنی": "ja"}
+        if not message.reply_to_message or not message.reply_to_message.text:
+            return await safe_edit(message, "🌍 **مترجم آنلاین**\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه.\n\n🔸 `.ترجمه [زبان]` (با ریپلای)\n\nمثال: `.ترجمه انگلیسی`")
+
         t_lang = message.command[1] if len(message.command) > 1 else "fa"
         t_lang = LANG_MAP.get(t_lang, t_lang)
-        
-        if len(t_lang) > 2 and t_lang not in ["zh-cn", "zh-tw"]:
-            return await safe_edit(message, "❌ زبان ناشناخته است. لطفاً کد زبان (مثل en) یا نام معتبر وارد کنید.")
-            
+
+        if len(t_lang) > 5:
+            return await safe_edit(message, "❌ زبان ناشناخته است. لطفاً نام فارسی زبان (مثل انگلیسی) یا کد آن (مثل en) را وارد کنید.")
+
         await safe_edit(message, "⏳ در حال ترجمه...")
         try:
             tr = await translator.translate(message.reply_to_message.text, targetlang=t_lang)
@@ -1355,17 +1406,27 @@ def register_handlers(app, uid):
                     except: pass
 
             if (has_perm(uid, "p_forcejoin") and mtype == enums.ChatType.PRIVATE and sender
-                    and s.get("force_join_status") and s.get("force_join_channels")
-                    and sender not in s.setdefault("force_join_verified", set())):
-                try: await message.delete()
-                except: pass
-                try:
-                    labels = "|".join(f"{c['label']}::{c['link']}" for c in s["force_join_channels"])
-                    results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fj_gate|{uid}|{labels}")
-                    if results.results:
-                        await app.send_inline_bot_result(cid, results.query_id, results.results[0].id)
-                except: pass
-                return
+                    and s.get("force_join_status") and s.get("force_join_channels")):
+                not_joined = False
+                for ch in s["force_join_channels"]:
+                    ident = ch.get("link", "").rstrip("/").split("/")[-1]
+                    ident = ident if ident.startswith("@") else f"@{ident}"
+                    try:
+                        member = await app.get_chat_member(ident, sender)
+                        if member.status in (enums.ChatMemberStatus.LEFT, enums.ChatMemberStatus.BANNED):
+                            not_joined = True; break
+                    except Exception:
+                        not_joined = True; break
+                if not_joined:
+                    try: await message.delete()
+                    except: pass
+                    try:
+                        labels = "|".join(f"{c['label']}::{c['link']}" for c in s["force_join_channels"])
+                        results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fj_gate|{uid}|{labels}")
+                        if results.results:
+                            await app.send_inline_bot_result(cid, results.query_id, results.results[0].id)
+                    except: pass
+                    return
 
             if has_perm(uid, "p_mute") and cid in s["muted_users"] and sender in s["muted_users"][cid]:
                 try: return await message.delete()
@@ -1681,7 +1742,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تقلب", "تاس", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
