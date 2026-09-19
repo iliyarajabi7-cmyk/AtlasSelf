@@ -495,6 +495,114 @@ def get_forcejoin_list_view(owner_id, db):
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
+MEDIA_LABELS = {"photo": "عکس", "video": "ویدیو", "document": "فایل", "animation": "گیف", "audio": "آهنگ", "voice": "ویس", "video_note": "ویدیو گرد", "sticker": "استیکر"}
+
+
+def build_banner_html(banner):
+    raw_text = banner.get("text", "")
+    ents = banner.get("entities") or []
+    if not ents:
+        html_text = html_lib.escape(raw_text)
+    else:
+        # مرتب‌سازی بر اساس offset و ساخت HTML با تگ tg-emoji برای بخش‌های ایموجی پریمیوم
+        ents_sorted = sorted(ents, key=lambda e: e["offset"])
+        raw_utf16 = raw_text.encode("utf-16-le")
+        parts_html, cursor = [], 0
+        for e in ents_sorted:
+            start, length, cid = e["offset"], e["length"], e["custom_emoji_id"]
+            if start < cursor: continue
+            before = raw_utf16[cursor * 2:start * 2].decode("utf-16-le", errors="ignore")
+            parts_html.append(html_lib.escape(before))
+            fb = raw_utf16[start * 2:(start + length) * 2].decode("utf-16-le", errors="ignore")
+            parts_html.append(f'<tg-emoji emoji-id="{cid}">{html_lib.escape(fb)}</tg-emoji>')
+            cursor = start + length
+        rest = raw_utf16[cursor * 2:].decode("utf-16-le", errors="ignore")
+        parts_html.append(html_lib.escape(rest))
+        html_text = "".join(parts_html)
+
+    media_type = banner.get("media_type")
+    if media_type:
+        label = MEDIA_LABELS.get(media_type, "رسانه")
+        html_text = f"[{label}]\n{html_text}" if html_text.strip() else f"[{label}]"
+    return html_text
+
+
+def get_tabchi_text(owner_id, db):
+    u = db.get(str(owner_id), {})
+    banners = u.get("tabchi_banners", {})
+    is_on = u.get("tabchi_status", False)
+    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    return (
+        "📢 <b>تبچی خودکار</b>\n\n"
+        "بنرهای تبلیغاتی رو ثبت کن، بعد توی هر چتی که بخوای هر چند وقت یه‌بار خودکار ارسال بشه.\n\n"
+        "🔸 <code>.ثبت بنر</code> (با ریپلای روی پیام موردنظر)\n"
+        "🔸 <code>.تایم بنر [شماره بنر] [ثانیه]</code> (توی همون چتی که می‌خوای ارسال بشه بزن)\n\n"
+        f"📌 تعداد بنرهای ثبت‌شده: <b>{len(banners)}</b>\n{status_line}"
+    )
+
+
+def get_tabchi_menu(owner_id, db):
+    is_on = db.get(str(owner_id), {}).get("tabchi_status", False)
+    is_antirip = db.get(str(owner_id), {}).get("tabchi_antirip", True)
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"tabchi_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="📋 بنرها", callback_data=f"tabchi_banners|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="✔ ضد ریپ" if is_antirip else "✘ ضد ریپ", callback_data=f"tabchi_antirip_tog|{owner_id}", style="success" if is_antirip else "danger")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_tabchi_antirip_text():
+    return (
+        "🛡 <b>ضد ریپ</b>\n\n"
+        "ضد ریپ روشن: اگر بنر ۱ و ۲ هر دو روی ۳۰ ثبت شوند، تایم بعدی پله‌ای می‌شود و بنر ۲ بعد از بنر ۱ می‌افتد.\n"
+        "ضد ریپ خاموش: هر تایمی خودت ثبت کنی همان می‌ماند؛ دو بنر روی ۳۰ پشت هم ارسال می‌شوند.\n\n"
+        "پیشنهاد: همه بنرها را همزمان ثبت نکن تا محدودیت تلگرام کمتر شود."
+    )
+
+
+def get_tabchi_banners_view(owner_id, db):
+    banners = db.get(str(owner_id), {}).get("tabchi_banners", {})
+    kb = []
+    row = []
+    for bnum in sorted(banners.keys(), key=lambda x: int(x)):
+        row.append(InlineKeyboardButton(text=f"بنر شماره {bnum}", callback_data=f"tabchi_view|{owner_id}|{bnum}", style="primary"))
+        if len(row) == 2:
+            kb.append(row); row = []
+    if row: kb.append(row)
+    kb.append([InlineKeyboardButton(text="🗑 پاکسازی همه بنرها", callback_data=f"tabchi_clear_all|{owner_id}", style="danger")])
+    kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"p_tabchi|{owner_id}", style="danger")])
+    text = "📋 <b>لیست بنرها</b>\n\nروی هر بنر بزن تا محتوا، حالت ارسال و چت‌های ثبت‌شده‌ش رو ببینی." if banners else "📭 هنوز هیچ بنری ثبت نشده.\n\nبا <code>.ثبت بنر</code> (ریپلای روی یه پیام) شروع کن."
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_banner_detail_menu(owner_id, db, bnum):
+    banner = db.get(str(owner_id), {}).get("tabchi_banners", {}).get(bnum, {})
+    mode = banner.get("mode", "کپی")
+    target_count = len(banner.get("targets", {}))
+    kb = [
+        [InlineKeyboardButton(text=f"حالت بنر: {mode}", callback_data=f"tabchi_mode_tog|{owner_id}|{bnum}", style="primary")],
+        [InlineKeyboardButton(text=f"چت‌های ثبت‌شده: {target_count}", callback_data=f"tabchi_targets|{owner_id}|{bnum}", style="primary")],
+        [InlineKeyboardButton(text="🗑 حذف بنر", callback_data=f"tabchi_del|{owner_id}|{bnum}", style="danger")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_banners|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_banner_targets_view(owner_id, db, bnum):
+    banner = db.get(str(owner_id), {}).get("tabchi_banners", {}).get(bnum, {})
+    targets = banner.get("targets", {})
+    if targets:
+        lines = "\n".join(f"🔸 <code>{cid}</code> — هر {sec} ثانیه" for cid, sec in targets.items())
+        body = f"📋 <b>چت‌های ثبت‌شده برای بنر {bnum}:</b>\n{lines}"
+    else:
+        body = f"هنوز هیچ چتی برای بنر {bnum} ثبت نشده."
+    text = f"{body}\n\nبرای اضافه کردن، توی چت موردنظر بزن:\n<code>.تایم بنر {bnum} [ثانیه]</code>"
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_view|{owner_id}|{bnum}", style="danger")]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
 PANEL_TEXTS = {
     "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nهر وقت کسی توی پیوی یا گروه‌هایی که توشونی، پیامشو ویرایش یا پاک کنه، همون لحظه یه کپی از نسخه‌ی اصلیش رو توی «پیام‌های ذخیره‌شده» برات می‌فرسته.\n\nبا دکمه‌های پایین، هر کدوم رو جدا برای پیوی و گروه روشن/خاموش کن.",
     "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>",
@@ -1078,6 +1186,68 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["auto_seen"] = aseen
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_readall_text(owner_id, db), reply_markup=get_readall_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "p_tabchi":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_tabchi_text(owner_id, db), reply_markup=get_tabchi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "tabchi_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["tabchi_status"] = not db[str(owner_id)].get("tabchi_status", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_tabchi_text(owner_id, db), reply_markup=get_tabchi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "tabchi_antirip_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["tabchi_antirip"] = not db[str(owner_id)].get("tabchi_antirip", True)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_tabchi_antirip_text(), reply_markup=get_tabchi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+                await callback_query.answer()
+
+            elif action == "tabchi_banners":
+                text, kb = get_tabchi_banners_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "tabchi_clear_all":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["tabchi_banners"] = {}
+                save_db(db)
+                text, kb = get_tabchi_banners_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
+
+            elif action == "tabchi_view":
+                bnum = parts[2]
+                banner = db.get(str(owner_id), {}).get("tabchi_banners", {}).get(bnum, {})
+                text = f"📢 <b>بنر شماره {bnum}</b>\n\n{build_banner_html(banner)}"
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_banner_detail_menu(owner_id, db, bnum), parse_mode=ParseMode.HTML)
+
+            elif action == "tabchi_mode_tog":
+                bnum = parts[2]
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                banners = db[str(owner_id)].get("tabchi_banners", {})
+                if bnum in banners:
+                    banners[bnum]["mode"] = "فور" if banners[bnum].get("mode", "کپی") == "کپی" else "کپی"
+                    db[str(owner_id)]["tabchi_banners"] = banners
+                    save_db(db)
+                banner = banners.get(bnum, {})
+                text = f"📢 <b>بنر شماره {bnum}</b>\n\n{build_banner_html(banner)}"
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_banner_detail_menu(owner_id, db, bnum), parse_mode=ParseMode.HTML)
+
+            elif action == "tabchi_targets":
+                bnum = parts[2]
+                text, kb = get_banner_targets_view(owner_id, db, bnum)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "tabchi_del":
+                bnum = parts[2]
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                banners = db[str(owner_id)].get("tabchi_banners", {})
+                banners.pop(bnum, None)
+                db[str(owner_id)]["tabchi_banners"] = banners
+                save_db(db)
+                text, kb = get_tabchi_banners_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🗑 بنر حذف شد!")
 
             elif action == "p_monshi":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_monshi_text(owner_id, db), reply_markup=get_monshi_menu(owner_id, db), parse_mode=ParseMode.HTML)

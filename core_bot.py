@@ -218,6 +218,10 @@ async def background_tasks(app, uid):
                 settings["welcome_status"] = db_u["welcome_status"]
             if "tabchi_status" in db_u:
                 settings["tabchi_status"] = db_u["tabchi_status"]
+            if "tabchi_banners" in db_u:
+                settings["tabchi_banners"] = db_u["tabchi_banners"]
+            if "tabchi_antirip" in db_u:
+                settings["tabchi_antirip"] = db_u["tabchi_antirip"]
             if "locks_pv" in db_u:
                 settings["locks"]["pv"] = db_u["locks_pv"]
             if "locks_pv_exceptions" in db_u:
@@ -265,15 +269,46 @@ async def background_tasks(app, uid):
                     except: pass
                     USER_SETTINGS[uid]["last_online_ping"] = time.time()
 
-            if settings.get("tabchi_status") and settings.get("tabchi_text") and has_perm(uid, "p_tabchi"):
-                last_t = settings.get("last_tabchi", 0)
-                interval = settings.get("tabchi_interval", 30)
-                if time.time() - last_t >= (interval * 60):
-                    for target in list(settings.get("tabchi_targets", set())):
-                        try: await app.send_message(target, settings["tabchi_text"]); await asyncio.sleep(2)
-                        except FloodWait as e: await asyncio.sleep(e.value)
-                        except: pass
-                    USER_SETTINGS[uid]["last_tabchi"] = time.time()
+            if settings.get("tabchi_status") and has_perm(uid, "p_tabchi"):
+                banners = settings.get("tabchi_banners", {})
+                antirip = settings.get("tabchi_antirip", True)
+                now_ts = time.time()
+                last_sent_map = settings.setdefault("tabchi_last_sent", {})
+                sent_to_chat_this_tick = set()
+                for bnum in sorted(banners.keys(), key=lambda x: int(x)):
+                    banner = banners[bnum]
+                    for chat_id_str, interval in banner.get("targets", {}).items():
+                        key = f"{bnum}:{chat_id_str}"
+                        last = last_sent_map.get(key, 0)
+                        if now_ts - last >= interval:
+                            if antirip and chat_id_str in sent_to_chat_this_tick:
+                                await asyncio.sleep(3)  # ضد ریپ: پله‌ای فرستادن به‌جای هم‌زمان
+                            try:
+                                chat_id_int = int(chat_id_str)
+                                if banner.get("mode") == "فور":
+                                    await app.forward_messages(chat_id_int, banner["source_chat_id"], banner["source_msg_id"])
+                                else:
+                                    entities = None
+                                    if banner.get("entities"):
+                                        from pyrogram.types import MessageEntity as PyroMessageEntity
+                                        entities = [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=e["offset"], length=e["length"], custom_emoji_id=e["custom_emoji_id"]) for e in banner["entities"]]
+                                    if banner.get("media_type") and banner.get("file_id"):
+                                        send_func = getattr(app, f"send_{banner['media_type']}")
+                                        if entities:
+                                            await send_func(chat_id_int, banner["file_id"], caption=banner.get("text", ""), caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
+                                        else:
+                                            await send_func(chat_id_int, banner["file_id"], caption=banner.get("text", ""))
+                                    else:
+                                        if entities:
+                                            await app.send_message(chat_id_int, banner.get("text", ""), entities=entities, parse_mode=enums.ParseMode.DISABLED)
+                                        else:
+                                            await app.send_message(chat_id_int, banner.get("text", ""))
+                                last_sent_map[key] = now_ts
+                                sent_to_chat_this_tick.add(chat_id_str)
+                            except FloodWait as e:
+                                await asyncio.sleep(e.value)
+                            except Exception as e:
+                                print(f"[DEBUG] خطا در ارسال بنر {bnum} به {chat_id_str}: {e}", flush=True)
 
             current_time = time.time()
             if has_perm(uid, "p_purge"):
@@ -290,7 +325,7 @@ def register_handlers(app, uid):
     if uid not in USER_SETTINGS:
         USER_SETTINGS[uid] = {
             "base_first_name": "", "base_last_name": "", "base_bio": "",
-            "tabchi_status": False, "tabchi_text": "", "tabchi_targets": set(), "tabchi_interval": 30, "last_tabchi": 0,
+            "tabchi_status": db_initial.get("tabchi_status", False), "tabchi_banners": db_initial.get("tabchi_banners", {}), "tabchi_antirip": db_initial.get("tabchi_antirip", True), "tabchi_last_sent": {},
             "auto_clear_chats": {}, "anti_spam_groups": set(), "spam_tracker": {},
             "guardian": db_initial.get("guardian_config") or {
                 "pv": {"delete": False, "edit": False, "ttl": False},
@@ -638,19 +673,52 @@ def register_handlers(app, uid):
     async def tabchi_cmd(client, message):
         if not has_perm(uid, "p_tabchi"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 2: return await safe_edit(message, "📢 **تبچی خودکار**\n\n🔸 `.تبچی متن [متن]`\n🔸 `.تبچی افزودن`\n🔸 `.تبچی روشن`\n🔸 `.تبچی لیست`")
-        action = parts[1]
-        if action == "روشن": s["tabchi_status"] = True; await safe_edit(message, "✅ تبچی روشن شد.")
-        elif action == "خاموش": s["tabchi_status"] = False; await safe_edit(message, "❌ تبچی خاموش شد.")
-        elif action == "افزودن": s["tabchi_targets"].add(message.chat.id); await safe_edit(message, "✅ به لیست تبچی افزوده شد.")
-        elif action == "حذف": s["tabchi_targets"].discard(message.chat.id); await safe_edit(message, "❌ از لیست تبچی حذف شد.")
-        elif action == "متن" and len(parts) >= 3: s["tabchi_text"] = " ".join(parts[2:]); await safe_edit(message, "✅ متن تبلیغ آپدیت شد.")
-        elif action == "زمان" and len(parts) >= 3 and parts[2].isdigit(): s["tabchi_interval"] = int(parts[2]); await safe_edit(message, f"✅ زمان به {parts[2]} تغییر یافت.")
-        elif action == "لیست":
-            if not s["tabchi_targets"]: return await safe_edit(message, "📭 لیست تبچی خالی است.")
-            msg_str = "📋 **لیست اهداف تبچی:**\n"
-            for t in s["tabchi_targets"]: msg_str += f"🔸 `{t}`\n"
-            await safe_edit(message, msg_str)
+        if len(parts) >= 2 and parts[1] in ("روشن", "خاموش"):
+            s["tabchi_status"] = (parts[1] == "روشن")
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["tabchi_status"] = s["tabchi_status"]
+            save_db(db)
+            return await safe_edit(message, f"{'✅ تبچی روشن شد.' if s['tabchi_status'] else '❌ تبچی خاموش شد.'}")
+        if len(parts) >= 2 and parts[1] == "ضدریپ" and len(parts) >= 3:
+            s["tabchi_antirip"] = (parts[2] == "روشن")
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["tabchi_antirip"] = s["tabchi_antirip"]
+            save_db(db)
+            return await safe_edit(message, f"{'✅ ضد ریپ روشن شد.' if s['tabchi_antirip'] else '❌ ضد ریپ خاموش شد.'}")
+
+        banners = s.get("tabchi_banners", {})
+        is_on = s.get("tabchi_status", False)
+        status_line = "وضعیت: **روشن** ✅" if is_on else "وضعیت: **خاموش**"
+        await safe_edit(
+            message,
+            "📢 **تبچی خودکار**\n\n"
+            "بنرهای تبلیغاتی رو ثبت کن، بعد توی هر چتی که بخوای هر چند وقت یه‌بار خودکار ارسال بشه.\n\n"
+            "🔸 `.ثبت بنر` (با ریپلای روی پیام موردنظر)\n"
+            "🔸 `.تایم بنر [شماره بنر] [ثانیه]` (توی همون چتی که می‌خوای ارسال بشه بزن)\n"
+            "✅ `.تبچی روشن`\n❌ `.تبچی خاموش`\n\n"
+            f"📌 تعداد بنرهای ثبت‌شده: {len(banners)}\n{status_line}"
+        )
+
+    @app.on_message(filters.me & filters.command("تایم", prefixes="."))
+    async def tabchi_timer_cmd(client, message):
+        if not has_perm(uid, "p_tabchi"): return await locked_msg(message)
+        parts = message.command
+        if len(parts) < 4 or parts[1] != "بنر" or not parts[2].isdigit() or not parts[3].isdigit():
+            return await safe_edit(message, "⏱ فرمت درست:\n`.تایم بنر [شماره بنر] [ثانیه]`\n\nمثال: `.تایم بنر 1 30`")
+        banner_num, interval = parts[2], int(parts[3])
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        banners = db[str(uid)].get("tabchi_banners", {})
+        if banner_num not in banners:
+            return await safe_edit(message, "❌ همچین بنری ثبت نشده.")
+        banners[banner_num].setdefault("targets", {})
+        banners[banner_num]["targets"][str(message.chat.id)] = interval
+        db[str(uid)]["tabchi_banners"] = banners
+        save_db(db)
+        USER_SETTINGS[uid]["tabchi_banners"] = banners
+        await safe_edit(message, f"✅ بنر {banner_num} توی این چت هر {interval} ثانیه ارسال می‌شه.")
 
     @app.on_message(filters.me & filters.command("منشی", prefixes="."))
     async def monshi_cmd(client, message):
@@ -1659,6 +1727,45 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
         text = message.text or ""
+        parts0 = text.split()
+
+        if len(parts0) >= 2 and parts0[1] == "بنر":
+            if not has_perm(uid, "p_tabchi"): return await locked_msg(message)
+            if not message.reply_to_message:
+                return await safe_edit(message, "❌ باید روی پیامی که می‌خوای به‌عنوان بنر ثبت کنی ریپلای کنی.")
+            src = message.reply_to_message
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            banners = db[str(uid)].get("tabchi_banners", {})
+            new_num = str(len(banners) + 1)
+
+            media_type, file_id = None, None
+            for mt in ["photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"]:
+                obj = getattr(src, mt, None)
+                if obj: media_type, file_id = mt, obj.file_id; break
+
+            banner = {
+                "text": src.text or src.caption or "",
+                "entities": None,
+                "media_type": media_type, "file_id": file_id,
+                "mode": "کپی",
+                "source_chat_id": src.chat.id, "source_msg_id": src.id,
+                "targets": {},
+            }
+            if src.entities:
+                custom_ents = [e for e in src.entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI]
+                if custom_ents:
+                    banner["entities"] = [{"offset": e.offset, "length": e.length, "custom_emoji_id": e.custom_emoji_id} for e in custom_ents]
+
+            banners[new_num] = banner
+            db[str(uid)]["tabchi_banners"] = banners
+            db[str(uid)]["tabchi_status"] = True
+            save_db(db)
+            USER_SETTINGS[uid]["tabchi_banners"] = banners
+            USER_SETTINGS[uid]["tabchi_status"] = True
+            return await safe_edit(message, f"✅ بنر شماره {new_num} ثبت شد.")
+
+        text = message.text or ""
 
         if "پاکسازی" in text or "حذف" in text:
             db = load_db()
@@ -1742,7 +1849,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
