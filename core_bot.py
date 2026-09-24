@@ -634,11 +634,40 @@ def register_handlers(app, uid):
         try: delay = float(speed_str)
         except ValueError: delay = 0.1 if speed_str == "سریع" else 1.0 if speed_str == "متوسط" else 3.0 if speed_str == "آهسته" else None
         if delay is None or delay < 0: return await safe_edit(message, "❌ سرعت نامعتبره.")
+
+        s = USER_SETTINGS[uid]
+        s.setdefault("active_spams", {})
+        spam_num = str(max([int(k) for k in s["active_spams"].keys()], default=0) + 1)
+        chat_title = message.chat.title or message.chat.first_name or "پیوی"
+        total = int(count_str)
+        chat_id = message.chat.id
+
+        def sync_spams_db():
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["active_spams"] = s["active_spams"]
+            save_db(db)
+
+        s["active_spams"][spam_num] = {"chat_id": chat_id, "chat_title": chat_title, "text": spam_text, "total": total, "sent": 0}
+        sync_spams_db()
+
         try: await message.delete()
         except: pass
-        for _ in range(int(count_str)):
-            try: await app.send_message(message.chat.id, spam_text); await asyncio.sleep(delay)
-            except: break
+
+        async def run_spam():
+            for i in range(total):
+                if spam_num not in s["active_spams"]: return
+                try:
+                    await app.send_message(chat_id, spam_text)
+                    s["active_spams"][spam_num]["sent"] = i + 1
+                    if (i + 1) % 5 == 0 or i == total - 1: sync_spams_db()
+                    await asyncio.sleep(delay)
+                except FloodWait as e: await asyncio.sleep(e.value)
+                except: break
+            s["active_spams"].pop(spam_num, None)
+            sync_spams_db()
+
+        asyncio.create_task(run_spam())
 
     @app.on_message(filters.me & filters.command("نگهبان", prefixes="."))
     async def guardian_cmd(client, message):
