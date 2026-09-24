@@ -39,6 +39,7 @@ FONTS[7] = "0123456789".translate(str.maketrans("0123456789", "⓪①②③④�
 FONTS[8] = "0123456789".translate(str.maketrans("0123456789", "𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡"))
 FONTS[9] = "0123456789".translate(str.maketrans("0123456789", "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"))
 FONTS[10] = "0123456789".translate(str.maketrans("0123456789", "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿"))
+FONTS[11] = "0123456789".translate(str.maketrans("0123456789", "０１２３４５６７８９"))
 
 MODE_CODE_MAP = {
     "بولد": "b", "کج": "i", "مونو": "c", "خط‌خورده": "s",
@@ -214,8 +215,6 @@ async def background_tasks(app, uid):
                 settings["text_mode"] = db_u["text_mode"]
             if "monshi_status" in db_u:
                 settings["monshi_status"] = db_u["monshi_status"]
-            if "welcome_status" in db_u:
-                settings["welcome_status"] = db_u["welcome_status"]
             if "tabchi_status" in db_u:
                 settings["tabchi_status"] = db_u["tabchi_status"]
             if "tabchi_banners" in db_u:
@@ -277,7 +276,8 @@ async def background_tasks(app, uid):
                 sent_to_chat_this_tick = set()
                 for bnum in sorted(banners.keys(), key=lambda x: int(x)):
                     banner = banners[bnum]
-                    for chat_id_str, interval in banner.get("targets", {}).items():
+                    for chat_id_str, tinfo in banner.get("targets", {}).items():
+                        interval = tinfo["interval"] if isinstance(tinfo, dict) else tinfo
                         key = f"{bnum}:{chat_id_str}"
                         last = last_sent_map.get(key, 0)
                         if now_ts - last >= interval:
@@ -286,18 +286,40 @@ async def background_tasks(app, uid):
                             try:
                                 chat_id_int = int(chat_id_str)
                                 if banner.get("mode") == "فور":
-                                    await app.forward_messages(chat_id_int, banner["source_chat_id"], banner["source_msg_id"])
+                                    if banner.get("is_group"):
+                                        await app.forward_messages(chat_id_int, banner["source_chat_id"], banner["saved_msg_ids"])
+                                    else:
+                                        await app.forward_messages(chat_id_int, banner["source_chat_id"], banner["source_msg_id"])
                                 else:
+                                    is_premium = settings.get("is_real_premium", False)
                                     entities = None
                                     if banner.get("entities"):
                                         from pyrogram.types import MessageEntity as PyroMessageEntity
                                         entities = [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=e["offset"], length=e["length"], custom_emoji_id=e["custom_emoji_id"]) for e in banner["entities"]]
-                                    if banner.get("media_type") and banner.get("file_id"):
+                                    if banner.get("is_group"):
+                                        from pyrogram.types import InputMediaPhoto, InputMediaVideo, InputMediaDocument, InputMediaAudio, InputMediaAnimation
+                                        media_cls = {"photo": InputMediaPhoto, "video": InputMediaVideo, "document": InputMediaDocument, "audio": InputMediaAudio, "animation": InputMediaAnimation}
+                                        media_list = []
+                                        for item in banner.get("group_items", []):
+                                            cls = media_cls.get(item["type"])
+                                            if cls: media_list.append(cls(item["file_id"], caption=item.get("caption") or ""))
+                                        if media_list:
+                                            await app.send_media_group(chat_id_int, media_list)
+                                    elif banner.get("media_type") and banner.get("file_id"):
                                         send_func = getattr(app, f"send_{banner['media_type']}")
                                         if entities:
                                             await send_func(chat_id_int, banner["file_id"], caption=banner.get("text", ""), caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
                                         else:
                                             await send_func(chat_id_int, banner["file_id"], caption=banner.get("text", ""))
+                                    elif entities and not is_premium:
+                                        # اکانت پرمیوم واقعی نداره؛ برای اینکه ایموجی پریمیوم درست نمایش داده بشه، از طریق ربات پنل رله می‌کنیم
+                                        try:
+                                            ent_str = "~".join(f"{e['offset']},{e['length']},{e['custom_emoji_id']}" for e in banner["entities"])
+                                            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"raw_ent|{ent_str}|{banner.get('text', '')}")
+                                            if results.results:
+                                                await app.send_inline_bot_result(chat_id_int, results.query_id, results.results[0].id)
+                                        except Exception:
+                                            await app.send_message(chat_id_int, banner.get("text", ""))
                                     else:
                                         if entities:
                                             await app.send_message(chat_id_int, banner.get("text", ""), entities=entities, parse_mode=enums.ParseMode.DISABLED)
@@ -325,7 +347,7 @@ def register_handlers(app, uid):
     if uid not in USER_SETTINGS:
         USER_SETTINGS[uid] = {
             "base_first_name": "", "base_last_name": "", "base_bio": "",
-            "tabchi_status": db_initial.get("tabchi_status", False), "tabchi_banners": db_initial.get("tabchi_banners", {}), "tabchi_antirip": db_initial.get("tabchi_antirip", True), "tabchi_last_sent": {},
+            "tabchi_status": db_initial.get("tabchi_status", False), "tabchi_banners": db_initial.get("tabchi_banners", {}), "tabchi_antirip": db_initial.get("tabchi_antirip", True), "tabchi_last_sent": {}, "is_real_premium": False,
             "auto_clear_chats": {}, "anti_spam_groups": set(), "spam_tracker": {},
             "guardian": db_initial.get("guardian_config") or {
                 "pv": {"delete": False, "edit": False, "ttl": False},
@@ -338,7 +360,7 @@ def register_handlers(app, uid):
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
-            "first_comment_channels": set(), "first_comment_text": "اول! 🚀", "welcome_status": False, "welcome_text": "🌹 کاربر عزیز {name}، به گروه خوش آمدید!", "welcome_media": None,
+            "first_comment_channels": set(), "first_comment_text": "اول! 🚀",
             "premium_emoji_status": db_initial.get("premium_emoji_status", False),
             "premium_emoji_map": db_initial.get("premium_emoji_map", {})
         }
@@ -708,13 +730,16 @@ def register_handlers(app, uid):
         if len(parts) < 4 or parts[1] != "بنر" or not parts[2].isdigit() or not parts[3].isdigit():
             return await safe_edit(message, "⏱ فرمت درست:\n`.تایم بنر [شماره بنر] [ثانیه]`\n\nمثال: `.تایم بنر 1 30`")
         banner_num, interval = parts[2], int(parts[3])
+        if interval < 30:
+            return await safe_edit(message, "❌ حداقل زمان مجاز برای تبچی ۳۰ ثانیه‌ست.")
         db = load_db()
         if str(uid) not in db: db[str(uid)] = {}
         banners = db[str(uid)].get("tabchi_banners", {})
         if banner_num not in banners:
             return await safe_edit(message, "❌ همچین بنری ثبت نشده.")
+        chat_title = message.chat.title or message.chat.first_name or "پیوی"
         banners[banner_num].setdefault("targets", {})
-        banners[banner_num]["targets"][str(message.chat.id)] = interval
+        banners[banner_num]["targets"][str(message.chat.id)] = {"interval": interval, "title": chat_title}
         db[str(uid)]["tabchi_banners"] = banners
         save_db(db)
         USER_SETTINGS[uid]["tabchi_banners"] = banners
@@ -1441,20 +1466,6 @@ def register_handlers(app, uid):
         elif act == "حذف": s["first_comment_channels"].discard(target); await safe_edit(message, "❌ حذف شد.")
         elif act == "متن": s["first_comment_text"] = " ".join(parts[2:]); await safe_edit(message, "✅ آپدیت شد.")
 
-    @app.on_message(filters.me & filters.command("خوشامد", prefixes="."))
-    async def welcome_sys_cmd(client, message):
-        if not has_perm(uid, "p_monshi"): return await locked_msg(message)
-        parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 2: return await safe_edit(message, "👋 **خوشامدگویی گروه**\n\n🔸 `.خوشامد روشن/خاموش`\n🔸 `.خوشامد متن سلام {name}`\n🔸 `.خوشامد مدیا` (ریپلای روی عکس)")
-        act = parts[1]
-        if act == "روشن": s["welcome_status"] = True; await safe_edit(message, "✅ فعال شد.")
-        elif act == "خاموش": s["welcome_status"] = False; await safe_edit(message, "❌ خاموش شد.")
-        elif act == "متن" and len(parts) >= 3: s["welcome_text"] = " ".join(parts[2:]); await safe_edit(message, "✅ متن آپدیت شد.")
-        elif act == "مدیا":
-            if not message.reply_to_message or not (message.reply_to_message.photo or message.reply_to_message.animation): return await safe_edit(message, "❌ روی یک عکس یا گیف ریپلای کنید.")
-            s["welcome_media"] = {"type": "photo", "id": message.reply_to_message.photo.file_id} if message.reply_to_message.photo else {"type": "animation", "id": message.reply_to_message.animation.file_id}
-            await safe_edit(message, "✅ مدیا ذخیره شد.")
-
     @app.on_message(~filters.me, group=0)
     async def master_incoming_processor(client, message):
         try:
@@ -1709,20 +1720,6 @@ def register_handlers(app, uid):
                         await app.send_message("me", f"{info}\n💬 **متن:**\n{c.text or '[بدون متن]'}")
                 except: pass
 
-    @app.on_message(filters.new_chat_members & filters.group)
-    async def welcome_new_member(client, message):
-        if not has_perm(uid, "p_monshi") or not USER_SETTINGS[uid]["welcome_status"]: return
-        for m in message.new_chat_members:
-            if m.is_self: continue 
-            msg_text = USER_SETTINGS[uid]["welcome_text"].replace("{name}", f"[{m.first_name or 'کاربر'}](tg://user?id={m.id})")
-            try:
-                if USER_SETTINGS[uid]["welcome_media"]:
-                    med = USER_SETTINGS[uid]["welcome_media"]
-                    if med["type"] == "photo": await app.send_photo(message.chat.id, med["id"], caption=msg_text)
-                    else: await app.send_animation(message.chat.id, med["id"], caption=msg_text)
-                else: await app.send_message(message.chat.id, msg_text)
-            except: pass
-
     # --- 🔵 ثبت ایموجی پریمیوم: آیدی خودکار از پیام ریپلای‌شده استخراج میشه ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
     async def premium_emoji_register(client, message):
@@ -1739,30 +1736,48 @@ def register_handlers(app, uid):
             banners = db[str(uid)].get("tabchi_banners", {})
             new_num = str(len(banners) + 1)
 
-            media_type, file_id = None, None
-            for mt in ["photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"]:
-                obj = getattr(src, mt, None)
-                if obj: media_type, file_id = mt, obj.file_id; break
+            banner = {"text": src.text or src.caption or "", "entities": None, "mode": "کپی", "targets": {}, "is_group": False}
 
-            banner = {
-                "text": src.text or src.caption or "",
-                "entities": None,
-                "media_type": media_type, "file_id": file_id,
-                "mode": "کپی",
-                "source_chat_id": src.chat.id, "source_msg_id": src.id,
-                "targets": {},
-            }
             if src.entities:
                 custom_ents = [e for e in src.entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI]
                 if custom_ents:
                     banner["entities"] = [{"offset": e.offset, "length": e.length, "custom_emoji_id": e.custom_emoji_id} for e in custom_ents]
 
+            try:
+                if src.media_group_id:
+                    group_msgs = await app.get_media_group(src.chat.id, src.id)
+                    group_items = []
+                    for m in group_msgs:
+                        for mt in ["photo", "video", "document", "animation", "audio"]:
+                            obj = getattr(m, mt, None)
+                            if obj:
+                                group_items.append({"type": mt, "file_id": obj.file_id, "caption": m.caption or ""})
+                                break
+                    banner["is_group"] = True
+                    banner["group_items"] = group_items
+                    saved_msgs = await app.forward_messages("me", src.chat.id, [m.id for m in group_msgs])
+                    if not isinstance(saved_msgs, list): saved_msgs = [saved_msgs]
+                    banner["source_chat_id"] = "me"
+                    banner["saved_msg_ids"] = [m.id for m in saved_msgs]
+                else:
+                    media_type, file_id = None, None
+                    for mt in ["photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"]:
+                        obj = getattr(src, mt, None)
+                        if obj: media_type, file_id = mt, obj.file_id; break
+                    banner["media_type"] = media_type
+                    banner["file_id"] = file_id
+                    saved = await src.copy("me")
+                    banner["source_chat_id"] = "me"
+                    banner["source_msg_id"] = saved.id
+            except Exception as e:
+                print(f"[DEBUG] خطا در سیو بنر توی Saved Messages: {e}", flush=True)
+                banner["media_type"], banner["file_id"] = None, None
+                banner["source_chat_id"], banner["source_msg_id"] = src.chat.id, src.id
+
             banners[new_num] = banner
             db[str(uid)]["tabchi_banners"] = banners
-            db[str(uid)]["tabchi_status"] = True
             save_db(db)
             USER_SETTINGS[uid]["tabchi_banners"] = banners
-            USER_SETTINGS[uid]["tabchi_status"] = True
             return await safe_edit(message, f"✅ بنر شماره {new_num} ثبت شد.")
 
         text = message.text or ""
@@ -1849,7 +1864,7 @@ def register_handlers(app, uid):
             )
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "خوشامد", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
@@ -1916,46 +1931,60 @@ def register_handlers(app, uid):
 
         if has_perm(uid, "p_textmode") and m and not message.text.startswith((".", "/")):
             txt2 = message.text
+            q_len = len(txt2.encode("utf-16-le")) // 2
+            from pyrogram.types import MessageEntity as PyroMessageEntity
+
+            # اگه اکانت واقعاً پرمیوم داره و متن حاوی ایموجی پریمیوم واقعی (پیست‌شده) بود، حفظش می‌کنیم
+            is_premium = USER_SETTINGS[uid].get("is_real_premium", False)
+            premium_ents = []
+            if is_premium and message.entities:
+                for e in message.entities:
+                    if e.type == enums.MessageEntityType.CUSTOM_EMOJI:
+                        premium_ents.append(PyroMessageEntity(type=e.type, offset=e.offset, length=e.length, custom_emoji_id=e.custom_emoji_id))
 
             if m == "نقل‌قول":
-                # از پارس HTML ردیف پایروگرام رد میشیم و مستقیم entity میسازیم؛ باید parse_mode رو هم صریح
-                # خاموش کنیم وگرنه پارسر پیش‌فرض با entity دستی تداخل می‌کنه (دقیقاً مثل باگ ایموجی پریمیوم)
-                from pyrogram.types import MessageEntity as PyroMessageEntity
-                q_len = len(txt2.encode("utf-16-le")) // 2
                 bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
-                success = False
                 if bq_type is not None:
                     try:
                         await message.edit_text(
                             txt2,
-                            entities=[PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
+                            entities=premium_ents + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
                             parse_mode=enums.ParseMode.DISABLED,
                             disable_web_page_preview=True
                         )
-                        success = True
+                        return
                     except Exception as e:
                         print(f"[DEBUG] روش entity برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
-                else:
-                    print("[DEBUG] enums.MessageEntityType.BLOCKQUOTE توی این نسخه پایروگرام وجود نداره", flush=True)
-                if not success:
-                    # فال‌بک: امتحان با تگ HTML
-                    try:
-                        await message.edit_text(f"<blockquote>{txt2}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
-                    except Exception as e2:
-                        print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
+                try:
+                    await message.edit_text(f"<blockquote>{txt2}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
+                except Exception as e2:
+                    print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
                 return
 
-            if m == "بولد": fmt = f"<b>{txt2}</b>"; parse_mode = enums.ParseMode.HTML
-            elif m == "کج": fmt = f"<i>{txt2}</i>"; parse_mode = enums.ParseMode.HTML
-            elif m == "مونو": fmt = f"<code>{txt2}</code>"; parse_mode = enums.ParseMode.HTML
-            elif m == "خط‌خورده": fmt = f"<s>{txt2}</s>"; parse_mode = enums.ParseMode.HTML
-            elif m == "زیرخط": fmt = f"<u>{txt2}</u>"; parse_mode = enums.ParseMode.HTML
-            elif m == "اسپویلر": fmt = f"||{txt2}||"; parse_mode = enums.ParseMode.MARKDOWN
-            elif m == "link": fmt = f"<a href='{s.get('text_link', '')}'>{txt2}</a>"; parse_mode = enums.ParseMode.HTML
-            else: fmt = txt2; parse_mode = enums.ParseMode.DEFAULT
+            mode_entity_type = {
+                "بولد": enums.MessageEntityType.BOLD,
+                "کج": enums.MessageEntityType.ITALIC,
+                "مونو": enums.MessageEntityType.CODE,
+                "خط‌خورده": enums.MessageEntityType.STRIKETHROUGH,
+                "زیرخط": enums.MessageEntityType.UNDERLINE,
+                "اسپویلر": getattr(enums.MessageEntityType, "SPOILER", None),
+            }.get(m)
 
-            try: await message.edit_text(fmt, disable_web_page_preview=True, parse_mode=parse_mode)
-            except: pass
+            entities = list(premium_ents)
+            if mode_entity_type is not None:
+                entities.append(PyroMessageEntity(type=mode_entity_type, offset=0, length=q_len))
+            elif m == "link":
+                entities.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=0, length=q_len, url=s.get("text_link", "")))
+            elif m == "اسپویلر":
+                # فال‌بک نادر: اگه نسخه‌ی پایروگرام نوع SPOILER رو نداشته باشه
+                try: await message.edit_text(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
+                except: pass
+                return
+
+            try:
+                await message.edit_text(txt2, entities=entities if entities else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
+            except Exception as e:
+                print(f"[DEBUG] خطا در حالت متن ({m}): {e}", flush=True)
 
 running_clients = {}
 bg_tasks = {}  
@@ -2035,6 +2064,11 @@ async def main():
                                 register_handlers(client, uid)
                                 await client.start()
                                 running_clients[uid] = client
+                                try:
+                                    me_info = await client.get_me()
+                                    USER_SETTINGS[uid]["is_real_premium"] = bool(me_info.is_premium)
+                                except Exception:
+                                    USER_SETTINGS[uid]["is_real_premium"] = False
                                 bg_tasks[uid] = loop.create_task(background_tasks(client, uid))
                                 print(f"✅ [START-OK] کلاینت {uid} با موفقیت روشن و رجیستر شد.", flush=True)
                                 if data.get("notify_on"):
