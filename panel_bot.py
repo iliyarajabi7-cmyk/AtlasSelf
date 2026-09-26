@@ -91,7 +91,7 @@ def get_categories_keyboard(user_id):
         
         kb = []
         for idx, row in enumerate(layout):
-            row_style = "primary"
+            row_style = "primary" if idx % 2 == 0 else "success"
             kb_row = []
             for btn_key in row:
                 base_name = names.get(btn_key, btn_key)
@@ -129,7 +129,7 @@ def get_clock_menu(owner_id, db):
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 def get_font_menu(owner_id, target_type, current_font):
-    fonts = {1: "12345", 2: "𝟏𝟐𝟑𝟒𝟓", 3: "¹²³⁴⁵", 4: "₁₂₃₄₅", 5: "۱۲۳۴۵", 6: "❶❷❸❹❺", 7: "①②③④⑤", 8: "𝟙𝟚𝟛𝟜𝟝", 9: "𝟭𝟮𝟯𝟰𝟱", 10: "𝟷𝟸𝟹𝟺𝟻", 11: "１２３４５"}
+    fonts = {1: "12345", 2: "𝟏𝟐𝟑𝟒𝟓", 3: "¹²³⁴⁵", 4: "₁₂₃₄₅", 5: "۱۲۳۴۵", 6: "❶❷❸❹❺", 7: "①②③④⑤", 8: "𝟙𝟚𝟛𝟜𝟝", 9: "𝟭𝟮𝟯𝟰𝟱", 10: "𝟷𝟸𝟹𝟺𝟻"}
     kb = []; row = []
     for f_id, f_samp in fonts.items():
         btn_text = f"『 {f_samp} 』" if current_font == f_id else f_samp
@@ -400,7 +400,7 @@ def get_filter_list_view(owner_id, db):
         body = "📋 <b>کلمات فیلترشده:</b>\n" + "\n".join(f"🔸 {html_lib.escape(w)}" for w in words)
     else:
         body = "هنوز کلمه‌ای فیلتر نشده."
-    text = f"{body}\n\nبرای اضافه کردن:\n<code>.فیلتر کلمه [کلمه]</code>\nبرای حذف یه کلمه خاص:\n<code>.حذف فیلتر [کلمه]</code>"
+    text = f"{body}\n\nبرای اضافه کردن:\n<code>.فیلتر کلمه [کلمه]</code>"
     kb = [
         [InlineKeyboardButton(text="🗑 حذف لیست", callback_data=f"filter_clear_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"p_filter|{owner_id}", style="danger")]
@@ -464,7 +464,7 @@ def get_forcejoin_text(owner_id, db):
     return (
         "🛑 <b>عضویت اجباری پیوی</b>\n\n"
         "خودِ سلف‌ربات هر پیام جدید رو زنده چک می‌کنه؛ اگه فرد عضو باشه پیامش رد می‌شه، اگه نباشه (یا بعداً لفت بده) پیامش پاک می‌شه و یه پیام با دکمه‌ی عضویت و دکمه‌ی «بررسی عضویت» براش می‌ره.\n\n"
-        "⚠️ این اکانت باید توی کانال/گروه‌های موردنظر ادمین باشه تا بتونه تشخیص بده فرد عضوه یا نه.\n\n"
+        "⚠️ برای اینکه دکمه‌ها کار کنن، باید ربات <code>@AtlasInlineBot</code> رو به‌عنوان عضو یا ادمین به کانال/گروه‌های موردنظر اضافه کنی؛ چون تلگرام به اکانت‌های عادی (نه بات) اجازه‌ی ساخت دکمه‌ی فعال روی پیام‌هاشون رو نمی‌ده — این محدودیت خودِ تلگرامه.\n\n"
         "🔸 <code>.افزودن اجباری [لینک] [اسم دکمه]</code>\n"
         "🗑 <code>.حذف اجباری [اسم یا لینک]</code>\n\n"
         f"📌 تعداد ثبت‌شده: <b>{count}</b>\n{status_line}"
@@ -536,11 +536,7 @@ def get_tabchi_text(owner_id, db):
         "📢 <b>تبچی خودکار</b>\n\n"
         "بنرهای تبلیغاتی رو ثبت کن، بعد توی هر چتی که بخوای هر چند وقت یه‌بار خودکار ارسال بشه.\n\n"
         "🔸 <code>.ثبت بنر</code> (با ریپلای روی پیام موردنظر)\n"
-        "🔸 <code>.تایم بنر [شماره بنر] [ثانیه]</code> (توی همون چتی که می‌خوای ارسال بشه بزن؛ حداقل ۳۰ ثانیه)\n\n"
-        "🛡 <b>ضد ریپ</b>\n"
-        "روشن: اگر بنر ۱ و ۲ هر دو روی ۳۰ ثبت شوند، تایم بعدی پله‌ای می‌شود و بنر ۲ بعد از بنر ۱ می‌افتد.\n"
-        "خاموش: هر تایمی خودت ثبت کنی همان می‌ماند؛ دو بنر روی ۳۰ پشت هم ارسال می‌شوند.\n"
-        "پیشنهاد: همه بنرها را همزمان ثبت نکن تا محدودیت تلگرام کمتر شود.\n\n"
+        "🔸 <code>.تایم بنر [شماره بنر] [ثانیه]</code> (توی همون چتی که می‌خوای ارسال بشه بزن)\n\n"
         f"📌 تعداد بنرهای ثبت‌شده: <b>{len(banners)}</b>\n{status_line}"
     )
 
@@ -555,6 +551,15 @@ def get_tabchi_menu(owner_id, db):
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_tabchi_antirip_text():
+    return (
+        "🛡 <b>ضد ریپ</b>\n\n"
+        "ضد ریپ روشن: اگر بنر ۱ و ۲ هر دو روی ۳۰ ثبت شوند، تایم بعدی پله‌ای می‌شود و بنر ۲ بعد از بنر ۱ می‌افتد.\n"
+        "ضد ریپ خاموش: هر تایمی خودت ثبت کنی همان می‌ماند؛ دو بنر روی ۳۰ پشت هم ارسال می‌شوند.\n\n"
+        "پیشنهاد: همه بنرها را همزمان ثبت نکن تا محدودیت تلگرام کمتر شود."
+    )
 
 
 def get_tabchi_banners_view(owner_id, db):
@@ -588,31 +593,14 @@ def get_banner_detail_menu(owner_id, db, bnum):
 def get_banner_targets_view(owner_id, db, bnum):
     banner = db.get(str(owner_id), {}).get("tabchi_banners", {}).get(bnum, {})
     targets = banner.get("targets", {})
-    all_banners = db.get(str(owner_id), {}).get("tabchi_banners", {})
-    kb = []
-    for cid, tinfo in targets.items():
-        title = tinfo.get("title", cid) if isinstance(tinfo, dict) else cid
-        kb.append([InlineKeyboardButton(text=title, callback_data=f"tabchi_chat|{owner_id}|{bnum}|{cid}", style="primary")])
-    kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_view|{owner_id}|{bnum}", style="danger")])
-    text = f"📋 <b>چت‌های ثبت‌شده برای بنر {bnum}</b>\n\nروی هر چت بزن تا جزئیاتش رو ببینی." if targets else f"هنوز هیچ چتی برای بنر {bnum} ثبت نشده.\n\nتوی چت موردنظر بزن:\n<code>.تایم بنر {bnum} [ثانیه]</code>"
+    if targets:
+        lines = "\n".join(f"🔸 <code>{cid}</code> — هر {sec} ثانیه" for cid, sec in targets.items())
+        body = f"📋 <b>چت‌های ثبت‌شده برای بنر {bnum}:</b>\n{lines}"
+    else:
+        body = f"هنوز هیچ چتی برای بنر {bnum} ثبت نشده."
+    text = f"{body}\n\nبرای اضافه کردن، توی چت موردنظر بزن:\n<code>.تایم بنر {bnum} [ثانیه]</code>"
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_view|{owner_id}|{bnum}", style="danger")]]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
-
-
-def get_banner_chat_detail(owner_id, db, bnum, cid):
-    banners = db.get(str(owner_id), {}).get("tabchi_banners", {})
-    banner = banners.get(bnum, {})
-    tinfo = banner.get("targets", {}).get(cid, {})
-    title = tinfo.get("title", cid) if isinstance(tinfo, dict) else cid
-    interval = tinfo.get("interval", tinfo) if isinstance(tinfo, dict) else tinfo
-    banner_count = sum(1 for b in banners.values() if cid in b.get("targets", {}))
-    kb = [
-        [InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary"), InlineKeyboardButton(text=title, callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="بنر", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="زمان", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="🗑 حذف این چت", callback_data=f"tabchi_chat_del|{owner_id}|{bnum}|{cid}", style="danger")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_targets|{owner_id}|{bnum}", style="danger")]
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
 PANEL_TEXTS = {
@@ -675,20 +663,6 @@ async def inline_helper_query(inline_query: InlineQuery):
         await inline_query.answer([result], cache_time=1)
 
     # --- 🟢 پیام تاییدیه‌ی ثبت (ایزوله، بدون اسکن عمومی emap تا با تریگرهای دیگه تداخل نکنه) ---
-    elif query_text.startswith("raw_ent|"):
-        # برای اکانت‌های بدون پرمیوم واقعی: بنر تبچی حاوی ایموجی پریمیوم که باید از طریق بات بره
-        try:
-            _, ent_str, raw_text = query_text.split("|", 2)
-        except ValueError:
-            return
-        result = InlineQueryResultArticle(
-            id="raw_ent_msg",
-            title="ارسال بنر",
-            input_message_content=InputTextMessageContent(message_text=html_lib.escape(raw_text)),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⠀", callback_data="noop")]])
-        )
-        await inline_query.answer([result], cache_time=0, is_personal=True)
-
     elif query_text.startswith("fj_gate|"):
         try:
             _, target_uid, labels_str = query_text.split("|", 2)
@@ -798,32 +772,6 @@ def substitute_premium_emoji(raw_text, emap):
 async def handle_chosen_inline(chosen):
     query_text = chosen.query
 
-    if query_text.startswith("raw_ent|"):
-        try:
-            _, ent_str, raw_text = query_text.split("|", 2)
-        except ValueError:
-            return
-        raw_utf16 = raw_text.encode("utf-16-le")
-        parts_html, cursor = [], 0
-        try:
-            triples = sorted((tuple(map(int, p.split(",")[:2])) + (p.split(",")[2],)) for p in ent_str.split("~") if p)
-        except Exception:
-            triples = []
-        for offset, length, cid in triples:
-            if offset < cursor: continue
-            before = raw_utf16[cursor * 2:offset * 2].decode("utf-16-le", errors="ignore")
-            parts_html.append(html_lib.escape(before))
-            fb = raw_utf16[offset * 2:(offset + length) * 2].decode("utf-16-le", errors="ignore")
-            parts_html.append(f'<tg-emoji emoji-id="{cid}">{html_lib.escape(fb)}</tg-emoji>')
-            cursor = offset + length
-        parts_html.append(html_lib.escape(raw_utf16[cursor * 2:].decode("utf-16-le", errors="ignore")))
-        final_html = "".join(parts_html)
-        try:
-            await bot.edit_message_text(inline_message_id=chosen.inline_message_id, text=final_html, parse_mode=ParseMode.HTML, reply_markup=None)
-        except Exception as e:
-            print(f"[DEBUG] خطا در ادیت raw_ent: {e}", flush=True)
-        return
-
     if query_text.startswith("confirm_reg|"):
         try:
             _, custom_id, normal_word, fallback_char, count = query_text.split("|", 4)
@@ -918,12 +866,32 @@ async def helper_callback_handler(callback_query: CallbackQuery):
         action = parts[0]
 
         if action == "fj_check":
-            # چون خودِ سلف‌ربات (نه این بات) عضویت رو زنده و روی هر پیام چک می‌کنه، این دکمه فقط یه راهنماست
+            target_uid = parts[1]
+            db = load_db()
+            channels = db.get(str(target_uid), {}).get("force_join_channels", [])
+            not_joined = []
+            for ch in channels:
+                link = ch.get("link", "")
+                identifier = link.rstrip("/").split("/")[-1]
+                identifier = identifier if identifier.startswith("@") or not identifier.replace("_", "").isalnum() else f"@{identifier}"
+                try:
+                    member = await bot.get_chat_member(identifier, clicker_id)
+                    if member.status in ("left", "kicked"):
+                        not_joined.append(ch.get("label", identifier))
+                except Exception:
+                    not_joined.append(ch.get("label", identifier))
+            if not_joined:
+                return await callback_query.answer(f"❌ تایید نشد؛ هنوز عضو نیستی: {', '.join(not_joined)}", show_alert=True)
+            verified = set(db.get(str(target_uid), {}).get("force_join_verified_users", []))
+            verified.add(clicker_id)
+            if str(target_uid) not in db: db[str(target_uid)] = {}
+            db[str(target_uid)]["force_join_verified_users"] = list(verified)
+            save_db(db)
             try:
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>باشه!</b>\n\nحالا که عضو شدی، یه پیام دیگه بفرست — خودکار تشخیص داده می‌شه.", parse_mode=ParseMode.HTML)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>با موفقیت تایید شد!</b>\n\nحالا می‌تونی پیام بدی.", parse_mode=ParseMode.HTML)
             except Exception:
                 pass
-            return await callback_query.answer("یه پیام دیگه بفرست تا چک بشه ✅")
+            return await callback_query.answer("✅ تایید شد!")
 
         owner_id = int(parts[1]) if len(parts) > 1 else clicker_id
         
@@ -1171,6 +1139,21 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "noop":
                 await callback_query.answer()
 
+            elif action == "p_welcome":
+                w = db.get(str(owner_id), {}).get("welcome_status", False)
+                kb = [[InlineKeyboardButton(text="✔ روشن" if w else "✘ خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
+                      [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]]
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="👋 <b>خوشامدگویی گروه</b>\n\nمتن و مدیای خوشامد فقط از طریق دستور قابل تنظیمه:\n🔸 <code>.خوشامد متن [متن]</code>\n🔸 <code>.خوشامد مدیا</code> (ریپلای)", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+
+            elif action == "welcome_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["welcome_status"] = not db[str(owner_id)].get("welcome_status", False)
+                save_db(db)
+                w = db[str(owner_id)]["welcome_status"]
+                kb = [[InlineKeyboardButton(text="✔ روشن" if w else "✘ خاموش", callback_data=f"welcome_tog|{owner_id}", style="success" if w else "danger")],
+                      [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]]
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="👋 <b>خوشامدگویی گروه</b>\n\nمتن و مدیای خوشامد فقط از طریق دستور قابل تنظیمه:\n🔸 <code>.خوشامد متن [متن]</code>\n🔸 <code>.خوشامد مدیا</code> (ریپلای)", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+
             elif action == "p_forcejoin":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_forcejoin_text(owner_id, db), reply_markup=get_forcejoin_menu(owner_id, db), parse_mode=ParseMode.HTML)
 
@@ -1217,7 +1200,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 if str(owner_id) not in db: db[str(owner_id)] = {}
                 db[str(owner_id)]["tabchi_antirip"] = not db[str(owner_id)].get("tabchi_antirip", True)
                 save_db(db)
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_tabchi_text(owner_id, db), reply_markup=get_tabchi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_tabchi_antirip_text(), reply_markup=get_tabchi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+                await callback_query.answer()
 
             elif action == "tabchi_banners":
                 text, kb = get_tabchi_banners_view(owner_id, db)
@@ -1253,23 +1237,6 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 bnum = parts[2]
                 text, kb = get_banner_targets_view(owner_id, db, bnum)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
-
-            elif action == "tabchi_chat":
-                bnum, cid = parts[2], parts[3]
-                text = "📍 <b>جزئیات چت</b>"
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_banner_chat_detail(owner_id, db, bnum, cid), parse_mode=ParseMode.HTML)
-
-            elif action == "tabchi_chat_del":
-                bnum, cid = parts[2], parts[3]
-                if str(owner_id) not in db: db[str(owner_id)] = {}
-                banners = db[str(owner_id)].get("tabchi_banners", {})
-                if bnum in banners and cid in banners[bnum].get("targets", {}):
-                    banners[bnum]["targets"].pop(cid, None)
-                    db[str(owner_id)]["tabchi_banners"] = banners
-                    save_db(db)
-                text, kb = get_banner_targets_view(owner_id, db, bnum)
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
-                await callback_query.answer("🗑 حذف شد!")
 
             elif action == "tabchi_del":
                 bnum = parts[2]
