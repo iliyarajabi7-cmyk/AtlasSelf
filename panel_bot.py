@@ -1022,6 +1022,18 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_clock"], reply_markup=get_clock_menu(owner_id, db), parse_mode=ParseMode.HTML)
                 
+            elif action == "p_spam":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_spam"], reply_markup=get_spam_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "spam_list":
+                text, kb = get_spam_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "spam_view":
+                num = parts[2]
+                text, kb = get_spam_detail_view(owner_id, db, num)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
             elif action == "p_dl":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_dl"], reply_markup=get_downloader_menu(owner_id), parse_mode=ParseMode.HTML)
 
