@@ -1906,44 +1906,6 @@ def register_handlers(app, uid):
                 "برای پاکسازی همه:\n`.ثبت ایموجی پاکسازی`"
             )
 
-    # --- 🔵 ایموجی پریمیوم روی کپشن مدیا (عکس/ویدیو/...): فقط برای اکانتی که پرمیوم واقعی داره، مستقیم از خودِ اکانت ---
-    # (مسیر رله‌ی ربات فقط پیام متنی می‌سازه و مدیای اصلی رو از بین می‌بره، پس برای اکانت بدون پرمیوم قابل‌انجام نیست)
-    @app.on_message(filters.me & filters.caption, group=1)
-    async def caption_premium_emoji(client, message):
-        s = USER_SETTINGS[uid]
-        emap = s.get("premium_emoji_map") or {}
-        if not (s.get("premium_emoji_status") and emap and s.get("is_real_premium", False)): return
-        raw = message.caption or ""
-        if not raw: return
-
-        out, ents, i, n, utf16_pos = [], [], 0, len(raw), 0
-        while i < n:
-            matched = False
-            for trigger, info in emap.items():
-                if not trigger or not raw.startswith(trigger, i): continue
-                if any(ch.isalpha() for ch in trigger):
-                    before_ok = (i == 0) or raw[i - 1].isspace()
-                    after_idx = i + len(trigger)
-                    after_ok = (after_idx >= n) or raw[after_idx].isspace()
-                    if not (before_ok and after_ok): continue
-                eid = info.get("id"); fb = info.get("fallback") or trigger
-                if eid:
-                    fb_len = len(fb.encode("utf-16-le")) // 2
-                    ents.append((utf16_pos, fb_len, eid))
-                    out.append(fb); utf16_pos += fb_len
-                    i += len(trigger); matched = True
-                    break
-            if not matched:
-                ch = raw[i]; out.append(ch); utf16_pos += len(ch.encode("utf-16-le")) // 2; i += 1
-        if not ents: return
-
-        from pyrogram.types import MessageEntity as PyroMessageEntity
-        entities = [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=o, length=l, custom_emoji_id=int(e)) for o, l, e in ents]
-        try:
-            await message.edit_caption("".join(out), caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
-        except Exception as e:
-            print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
-
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
     @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
