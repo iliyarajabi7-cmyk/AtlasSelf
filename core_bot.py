@@ -40,6 +40,10 @@ FONTS[8] = "0123456789".translate(str.maketrans("0123456789", "𝟘𝟙𝟚𝟛�
 FONTS[9] = "0123456789".translate(str.maketrans("0123456789", "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"))
 FONTS[10] = "0123456789".translate(str.maketrans("0123456789", "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿"))
 FONTS[11] = "0123456789".translate(str.maketrans("0123456789", "０１２３４５６７８９"))
+FONTS[12] = "0123456789".translate(str.maketrans("0123456789", "༠༡༢༣༤༥༦༧༨༩"))
+FONTS[13] = "0123456789".translate(str.maketrans("0123456789", "૦૧૨૩૪૫૬૭૮૯"))
+FONTS[14] = "0123456789".translate(str.maketrans("0123456789", "੦੧੨੩੪੫੬੭੮੯"))
+FONTS[15] = "0123456789".translate(str.maketrans("0123456789", "०१२३४५६७८९"))
 
 MODE_CODE_MAP = {
     "بولد": "b", "کج": "i", "مونو": "c", "خط‌خورده": "s",
