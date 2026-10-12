@@ -676,8 +676,8 @@ PANEL_TEXTS = {
     "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
     "p_anim": "💖 <b>انیمیشن‌های چت</b>",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
-    "p_tts": "🎤 <b>تبدیل متن به ویس</b>",
-    "p_music": "🎵 <b>جستجوی موسیقی</b>",
+    "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
+    "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
     "p_tabchi": "📢 <b>تبچی</b>",
     "p_comment": "📝 <b>کامنت‌گذار خودکار</b>",
     "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)",
@@ -685,8 +685,8 @@ PANEL_TEXTS = {
     "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
     "p_qr": "⬛️ <b>کیوآر کد</b>\n\nمتن، لینک یا عکسی که بدی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی عکس یه کیوآرکد، محتواش رو بخونه.\n\n🔸 <code>.کیوار ساخت [متن یا لینک]</code>\n🔸 <code>.کیوار خواندن</code> (با ریپلای روی عکس کیوآرکد)",
     "p_profile": "👤 <b>مدیریت پروفایل</b>\n\nبدون نیاز به رفتن به پروفایل، اطلاعات حسابت رو مستقیم از همین چت تغییر بده.\n\n🔸 <code>.پروفایل عکس</code> (ریپلای روی یک عکس)\n🔸 <code>.پروفایل اسم رضا | محمدی</code>\n🔸 <code>.پروفایل بیو [متن]</code>\n🔸 <code>.پروفایل یوزرنیم [ID]</code>",
-    "p_schedule": "⏱ <b>ارسال زمان‌دار</b>",
-    "p_screen": "📸 <b>اسکرین‌شات</b>"
+    "p_schedule": "⏱ <b>زمان‌دار</b>\n\nپیامت رو بعد از چند ثانیه خودکار توی همین چت می‌فرسته.\n\n🔸 <code>.زماندار [ثانیه] [متن پیام]</code>\n\nمثال: <code>.زماندار 60 سلام</code>",
+    "p_screen": "📸 <b>اسکرین</b>\n\nیه پیام رو به‌شکل اسکرین‌شات برات می‌سازه و می‌فرسته.\n\n🔸 <code>.اسکرین</code> (ریپلای روی پیام موردنظر)"
 }
 
 @dp.message(Command("start"))
@@ -1022,6 +1022,18 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_clock"], reply_markup=get_clock_menu(owner_id, db), parse_mode=ParseMode.HTML)
                 
+            elif action == "p_spam":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_spam"], reply_markup=get_spam_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "spam_list":
+                text, kb = get_spam_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "spam_view":
+                num = parts[2]
+                text, kb = get_spam_detail_view(owner_id, db, num)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
             elif action == "p_dl":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_dl"], reply_markup=get_downloader_menu(owner_id), parse_mode=ParseMode.HTML)
 

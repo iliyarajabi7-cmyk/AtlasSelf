@@ -156,7 +156,7 @@ _db["config"]["panel_config"] = {
         "p_dl": "دانلودر", "p_react": "ریکت", "p_spam": "اسپم",
         "p_mute": "سکوت", "p_info": "آیدی", "p_tag": "تگ",
         "p_purge": "پاکسازی", "p_ai": "هوش مصنوعی", "p_translate": "ترجمه",
-        "p_anim": "انیمیشن", "p_cheat": "تقلب", "p_tts": "تبدیل به ویس",
+        "p_anim": "انیمیشن", "p_cheat": "تقلب", "p_tts": "متن به ویس",
         "p_music": "سرچ آهنگ", "p_tabchi": "تبچی", "p_comment": "کامنت اول",
         "p_crypto": "قیمت ارز", "p_readall": "سین‌زن خودکار",
         "p_v2ray": "پروکسی و V2ray", "p_qr": "کیوآر کد", "p_profile": "مدیریت پروفایل",

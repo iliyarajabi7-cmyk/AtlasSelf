@@ -40,10 +40,6 @@ FONTS[8] = "0123456789".translate(str.maketrans("0123456789", "𝟘𝟙𝟚𝟛�
 FONTS[9] = "0123456789".translate(str.maketrans("0123456789", "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"))
 FONTS[10] = "0123456789".translate(str.maketrans("0123456789", "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿"))
 FONTS[11] = "0123456789".translate(str.maketrans("0123456789", "０１２３４５６７８９"))
-FONTS[12] = "0123456789".translate(str.maketrans("0123456789", "༠༡༢༣༤༥༦༧༨༩"))
-FONTS[13] = "0123456789".translate(str.maketrans("0123456789", "૦૧૨૩૪૫૬૭૮૯"))
-FONTS[14] = "0123456789".translate(str.maketrans("0123456789", "੦੧੨੩੪੫੬੭੮੯"))
-FONTS[15] = "0123456789".translate(str.maketrans("0123456789", "०१२३४५६७८९"))
 
 MODE_CODE_MAP = {
     "بولد": "b", "کج": "i", "مونو": "c", "خط‌خورده": "s",
@@ -128,6 +124,27 @@ def has_perm(uid, mod_key):
 
 def format_time(time_str, font_id):
     return time_str.translate(str.maketrans("0123456789", FONTS.get(font_id, FONTS[1])))
+
+def compose_with_entities(segments):
+    """segments: لیستی از (متن, استایل, entityهای_منبع). استایل می‌تونه None / "bold" / "code" / ("link", url) باشه.
+    ایموجی پریمیوم واقعیِ توی entityهای منبع، با آفست درستِ پیام نهایی حفظ می‌شه."""
+    from pyrogram.types import MessageEntity as PyroMessageEntity
+    out, ents, pos = [], [], 0
+    for seg in segments:
+        text = seg[0]
+        style = seg[1] if len(seg) > 1 else None
+        src_ents = seg[2] if len(seg) > 2 else None
+        ulen = len(text.encode("utf-16-le")) // 2
+        if ulen == 0: continue
+        if style == "bold": ents.append(PyroMessageEntity(type=enums.MessageEntityType.BOLD, offset=pos, length=ulen))
+        elif style == "code": ents.append(PyroMessageEntity(type=enums.MessageEntityType.CODE, offset=pos, length=ulen))
+        elif isinstance(style, tuple) and style[0] == "link": ents.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=pos, length=ulen, url=style[1]))
+        for e in (src_ents or []):
+            if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.offset + e.length <= ulen:
+                ents.append(PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=pos + e.offset, length=e.length, custom_emoji_id=e.custom_emoji_id))
+        out.append(text); pos += ulen
+    ents.sort(key=lambda e: e.offset)
+    return "".join(out), ents
 
 async def sweep_read_category(app, cat):
     count = 0
@@ -365,7 +382,7 @@ def register_handlers(app, uid):
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
             "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
-            "first_comment_channels": set(), "first_comment_text": "اول! 🚀",
+            "first_comment_channels": set(db_initial.get("first_comment_channels", [])), "first_comment_text": db_initial.get("first_comment_text", "اول! 🚀"), "first_comment_entities": db_initial.get("first_comment_entities", []),
             "premium_emoji_status": db_initial.get("premium_emoji_status", False),
             "premium_emoji_map": db_initial.get("premium_emoji_map", {})
         }
@@ -455,16 +472,30 @@ def register_handlers(app, uid):
         if not has_perm(uid, "p_schedule"): return await locked_msg(message)
         parts = message.text.split(maxsplit=2)
         if len(parts) < 3 or not parts[1].isdigit(): 
-            return await safe_edit(message, "⏱ **ارسال زمان‌دار**\n\n🔸 `.زماندار [دقیقه] [متن پیام]`")
-        mins = int(parts[1])
+            return await safe_edit(message, "⏱ **زمان‌دار**\n\nپیامت رو بعد از چند ثانیه خودکار توی همین چت می‌فرسته.\n\n🔸 `.زماندار [ثانیه] [متن پیام]`\n\nمثال: `.زماندار 60 سلام`")
+        secs = int(parts[1])
         text = parts[2]
-        msg = await message.edit_text(f"✅ پیام شما ذخیره شد و `{mins}` دقیقه دیگر ارسال می‌شود.")
+
+        # اگه توی متن ایموجی پریمیوم واقعی پیست شده بود، entity هاش رو با آفست تنظیم‌شده نگه می‌داریم
+        entities = None
+        if message.entities:
+            idx = message.text.find(text)
+            if idx != -1:
+                from pyrogram.types import MessageEntity as PyroMessageEntity
+                prefix_utf16 = len(message.text[:idx].encode("utf-16-le")) // 2
+                adjusted = [PyroMessageEntity(type=e.type, offset=e.offset - prefix_utf16, length=e.length, custom_emoji_id=e.custom_emoji_id)
+                            for e in message.entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.offset >= prefix_utf16]
+                if adjusted: entities = adjusted
+
+        msg = await message.edit_text(f"✅ پیام شما ذخیره شد و `{secs}` ثانیه دیگر ارسال می‌شود.")
         await asyncio.sleep(0.5) 
         try: await msg.delete()
         except: pass
         
-        await asyncio.sleep((mins * 60) - 0.5)
-        try: await app.send_message(message.chat.id, text)
+        await asyncio.sleep(max(secs - 0.5, 0))
+        try:
+            if entities: await app.send_message(message.chat.id, text, entities=entities, parse_mode=enums.ParseMode.DISABLED)
+            else: await app.send_message(message.chat.id, text)
         except: pass
 
     @app.on_message(filters.me & filters.command("اسکرین", prefixes="."))
@@ -482,7 +513,8 @@ def register_handlers(app, uid):
                     await app.send_document(message.chat.id, dl, file_name="Screenshot.webp")
                     os.remove(dl)
                     await message.delete()
-                    try: await app.delete_history(bot_id)
+                    # فقط همون دو پیام آخر (فورواردِ ما + جواب ربات) پاک می‌شن، نه کل چت با ربات
+                    try: await app.delete_messages(bot_id, [fwd.id, bot_msg.id])
                     except: pass
                     return
             await safe_edit(message, "❌ سرور ساخت اسکرین‌شات در حال حاضر پاسخگو نیست.")
@@ -1036,16 +1068,22 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("ویس", prefixes="."))
     async def tts_voice(client, message):
         if not has_perm(uid, "p_tts"): return await locked_msg(message)
-        if len(message.command) < 2: return await safe_edit(message, "🎤 **تبدیل متن به ویس**\n\n🔸 `.ویس [متن]`")
+        if len(message.command) < 2: return await safe_edit(message, "🎤 **متن به ویس**\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 `.ویس [متن]`")
         await safe_edit(message, "⏳ در حال تبدیل...")
+        vf = f"voice_{uid}.mp3"
         try:
-            text, vf = " ".join(message.command[1:]), f"voice_{uid}.mp3"
+            text = " ".join(message.command[1:])
             await edge_tts.Communicate(text, "fa-IR-FaridNeural").save(vf)
             await app.send_voice(message.chat.id, voice=vf, reply_to_message_id=message.reply_to_message_id)
             try: await message.delete()
             except: pass
-            if os.path.exists(vf): os.remove(vf)
-        except: pass
+        except Exception as e:
+            print(f"[DEBUG] خطا در متن به ویس: {repr(e)}", flush=True)
+            await safe_edit(message, "❌ خطا در تبدیل متن به ویس.")
+        finally:
+            if os.path.exists(vf):
+                try: os.remove(vf)
+                except: pass
 
     @app.on_message(filters.me & filters.command("لینک", prefixes="."))
     async def file_to_link_cmd(client, message):
@@ -1084,27 +1122,52 @@ def register_handlers(app, uid):
     async def search_music(client, message):
         if not has_perm(uid, "p_music"): return await locked_msg(message)
         parts = message.command
-        if len(parts) < 2: return await safe_edit(message, "🎵 **جستجوی موسیقی**\n\n🔸 `.اهنگ [اسم]`")
+        if len(parts) < 2:
+            return await safe_edit(message, "🎵 **جستجوی موسیقی**\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 `.اهنگ [اسم]`\n\nمثال: `.اهنگ شادمهر عقیلی`")
         query = " ".join(parts[1:])
-        await safe_edit(message, "🔍 جستجو و دانلود آهنگ از سرور ابری...")
+        await safe_edit(message, "🔍 در حال سرچ...")
+
+        def _download_audio():
+            import yt_dlp
+            out_prefix = f"music_{uid}_{int(time.time())}"
+            opts = {
+                "format": "bestaudio[ext=m4a]/bestaudio/best",
+                "outtmpl": f"{out_prefix}.%(ext)s",
+                "noplaylist": True, "quiet": True, "no_warnings": True,
+                "socket_timeout": 20, "max_filesize": 50 * 1024 * 1024,
+            }
+            for search_prefix in ("ytsearch1:", "scsearch1:"):
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(search_prefix + query, download=True)
+                        if info and "entries" in info:
+                            info = info["entries"][0] if info["entries"] else None
+                        if not info: continue
+                        path = ydl.prepare_filename(info)
+                        if os.path.exists(path):
+                            return path, info.get("title"), (info.get("artist") or info.get("uploader")), info.get("duration")
+                except Exception as e:
+                    print(f"[DEBUG] سرچ آهنگ با {search_prefix} شکست خورد: {repr(e)}", flush=True)
+            return None, None, None, None
+
+        path = None
         try:
-            bot_id = "vkmusic_bot"
-            sent_msg = await app.send_message(bot_id, query)
-            downloaded = False
-            for _ in range(15):
-                await asyncio.sleep(2)
-                async for bot_msg in app.get_chat_history(bot_id, limit=3):
-                    if bot_msg.id > sent_msg.id and bot_msg.audio:
-                        dl_path = await bot_msg.download()
-                        await app.send_audio(message.chat.id, dl_path, caption="🎵 دانلود شده توسط سلف‌ربات")
-                        os.remove(dl_path)
-                        await message.delete()
-                        try: await app.delete_history(bot_id)
-                        except: pass
-                        downloaded = True; break
-                if downloaded: break
-            if not downloaded: await safe_edit(message, "❌ پیدا نشد یا سرور پاسخ نداد.")
-        except Exception as e: await safe_edit(message, f"❌ خطا: {e}")
+            path, title, performer, duration = await asyncio.to_thread(_download_audio)
+            if not path:
+                return await safe_edit(message, "❌ پیدا نشد.")
+            await app.send_audio(
+                message.chat.id, path, title=title, performer=performer, duration=int(duration) if duration else 0,
+                caption=f"🎵 {title}" if title else None,
+                reply_to_message_id=message.reply_to_message_id if message.reply_to_message else None
+            )
+            await message.delete()
+        except Exception as e:
+            print(f"[DEBUG] خطا در ارسال آهنگ: {repr(e)}", flush=True)
+            await safe_edit(message, "❌ پیدا نشد.")
+        finally:
+            if path and os.path.exists(path):
+                try: os.remove(path)
+                except: pass
 
     @app.on_message(filters.me & filters.command("قلب", prefixes="."))
     async def anim_cmd(client, message):
@@ -1507,11 +1570,33 @@ def register_handlers(app, uid):
     async def first_comment_cmd(client, message):
         if not has_perm(uid, "p_comment"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت‌گذار خودکار**\n\n🔸 `.کامنت افزودن @channel`\n🔸 `.کامنت متن [متن]`\n🔸 `.کامنت حذف @channel`")
+        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\n\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\n\n🔸 `.کامنت افزودن @channel`\n🔸 `.کامنت متن [متن]`\n🔸 `.کامنت حذف @channel`")
         act, target = parts[1], parts[2].replace("@", "")
-        if act == "افزودن": s["first_comment_channels"].add(target); await safe_edit(message, f"✅ افزوده شد.")
-        elif act == "حذف": s["first_comment_channels"].discard(target); await safe_edit(message, "❌ حذف شد.")
-        elif act == "متن": s["first_comment_text"] = " ".join(parts[2:]); await safe_edit(message, "✅ آپدیت شد.")
+
+        def persist_comment_settings():
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["first_comment_channels"] = list(s["first_comment_channels"])
+            db[str(uid)]["first_comment_text"] = s["first_comment_text"]
+            db[str(uid)]["first_comment_entities"] = s.get("first_comment_entities", [])
+            save_db(db)
+
+        if act == "افزودن": s["first_comment_channels"].add(target); persist_comment_settings(); await safe_edit(message, f"✅ افزوده شد.")
+        elif act == "حذف": s["first_comment_channels"].discard(target); persist_comment_settings(); await safe_edit(message, "❌ حذف شد.")
+        elif act == "متن":
+            new_text = " ".join(parts[2:])
+            # ایموجی پریمیوم واقعیِ پیست‌شده توی متن، با آفست تنظیم‌شده ذخیره می‌شه
+            ents = []
+            if message.entities:
+                idx = message.text.find(new_text)
+                if idx != -1:
+                    prefix = len(message.text[:idx].encode("utf-16-le")) // 2
+                    ents = [{"offset": e.offset - prefix, "length": e.length, "custom_emoji_id": e.custom_emoji_id}
+                            for e in message.entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.offset >= prefix]
+            s["first_comment_text"] = new_text
+            s["first_comment_entities"] = ents
+            persist_comment_settings()
+            await safe_edit(message, "✅ آپدیت شد.")
 
     @app.on_message(~filters.me, group=0)
     async def master_incoming_processor(client, message):
@@ -1634,8 +1719,18 @@ def register_handlers(app, uid):
         if not has_perm(uid, "p_comment"): return
         s = USER_SETTINGS[uid]
         if message.chat.username in s["first_comment_channels"] or str(message.chat.id) in s["first_comment_channels"]:
-            try: await asyncio.sleep(2); m = await app.get_discussion_message(message.chat.id, message.id); await m.reply_text(s["first_comment_text"])
-            except: pass
+            try:
+                await asyncio.sleep(2)
+                m = await app.get_discussion_message(message.chat.id, message.id)
+                ents = s.get("first_comment_entities")
+                if ents:
+                    from pyrogram.types import MessageEntity as PyroMessageEntity
+                    entities = [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=e["offset"], length=e["length"], custom_emoji_id=int(e["custom_emoji_id"])) for e in ents]
+                    await m.reply_text(s["first_comment_text"], entities=entities, parse_mode=enums.ParseMode.DISABLED)
+                else:
+                    await m.reply_text(s["first_comment_text"])
+            except Exception as e:
+                print(f"[DEBUG] خطا در کامنت اول: {repr(e)}", flush=True)
 
     @app.on_message(~filters.me, group=2)
     async def action_trigger(client, message):
@@ -1723,13 +1818,22 @@ def register_handlers(app, uid):
                 s["message_cache"][message.id] = message
                 return
 
-        link_part = ""
-        if is_group:
-            link = build_msg_link(message.chat, message.id)
-            if link: link_part = f"\n\n🔗 [مشاهده پیام در گروه]({link})"
-        
-        try: await app.send_message("me", f"✏️ **ویرایش شد!**\n👤 `{message.from_user.first_name}`\n❌ **اصلی:**\n{old.text if old and old.text else '[مدیا]'}\n✅ **جدید:**\n{message.text or '[حذف]'}{link_part}")
-        except: pass
+        link = build_msg_link(message.chat, message.id) if is_group else None
+        sender_name = (message.from_user.first_name if message.from_user else None) or "ناشناس"
+        segs = [
+            ("✏️ ",), ("ویرایش شد!", "bold"), ("\n👤 ",), (sender_name, "code"),
+            ("\n❌ ",), ("اصلی:", "bold"), ("\n",), (old.text if old and old.text else "[مدیا]", None, old.entities if old and old.text else None),
+            ("\n✅ ",), ("جدید:", "bold"), ("\n",), (message.text or "[حذف]", None, message.entities if message.text else None),
+        ]
+        if link: segs += [("\n\n🔗 ",), ("مشاهده پیام در گروه", ("link", link))]
+        try:
+            text_out, ents_out = compose_with_entities(segs)
+            try: await app.send_message("me", text_out, entities=ents_out, parse_mode=enums.ParseMode.DISABLED)
+            except Exception as e:
+                print(f"[DEBUG] نوتیف ویرایش با entity ارسال نشد، ارسال ساده: {repr(e)}", flush=True)
+                await app.send_message("me", text_out, parse_mode=enums.ParseMode.DISABLED)
+        except Exception as e:
+            print(f"[DEBUG] خطا در نوتیف ویرایش: {repr(e)}", flush=True)
         s["message_cache"][message.id] = message
 
     @app.on_deleted_messages()
@@ -1764,8 +1868,17 @@ def register_handlers(app, uid):
                     if get_media_fingerprint(c):
                         await c.copy("me", caption=info)
                     else:
-                        await app.send_message("me", f"{info}\n💬 **متن:**\n{c.text or '[بدون متن]'}")
-                except: pass
+                        del_name = (c.from_user.first_name if c.from_user else None) or "ناشناس"
+                        segs = [("🗑 ",), ("حذف شد!", "bold"), ("\n👤 ",), (del_name, "code")]
+                        if is_group and link: segs += [("\n\n🔗 ",), ("مشاهده در گروه", ("link", link))]
+                        segs += [("\n💬 ",), ("متن:", "bold"), ("\n",), (c.text or "[بدون متن]", None, c.entities if c.text else None)]
+                        text_out, ents_out = compose_with_entities(segs)
+                        try: await app.send_message("me", text_out, entities=ents_out, parse_mode=enums.ParseMode.DISABLED)
+                        except Exception as e:
+                            print(f"[DEBUG] نوتیف حذف با entity ارسال نشد، ارسال ساده: {repr(e)}", flush=True)
+                            await app.send_message("me", text_out, parse_mode=enums.ParseMode.DISABLED)
+                except Exception as e:
+                    print(f"[DEBUG] خطا در نوتیف حذف: {repr(e)}", flush=True)
 
     # --- 🔵 ثبت ایموجی پریمیوم: آیدی خودکار از پیام ریپلای‌شده استخراج میشه ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
@@ -1909,6 +2022,44 @@ def register_handlers(app, uid):
                 "(ایموجی پریمیوم باید پیست‌شده باشه، نه تایپ‌شده — یا می‌تونی به‌جاش روی یه پیام حاوی ایموجی پریمیوم ریپلای کنی)\n\n"
                 "برای پاکسازی همه:\n`.ثبت ایموجی پاکسازی`"
             )
+
+    # --- 🔵 ایموجی پریمیوم روی کپشن مدیا (عکس/ویدیو/...): فقط برای اکانتی که پرمیوم واقعی داره، مستقیم از خودِ اکانت ---
+    # (مسیر رله‌ی ربات فقط پیام متنی می‌سازه و مدیای اصلی رو از بین می‌بره، پس برای اکانت بدون پرمیوم قابل‌انجام نیست)
+    @app.on_message(filters.me & filters.caption, group=1)
+    async def caption_premium_emoji(client, message):
+        s = USER_SETTINGS[uid]
+        emap = s.get("premium_emoji_map") or {}
+        if not (s.get("premium_emoji_status") and emap and s.get("is_real_premium", False)): return
+        raw = message.caption or ""
+        if not raw: return
+
+        out, ents, i, n, utf16_pos = [], [], 0, len(raw), 0
+        while i < n:
+            matched = False
+            for trigger, info in emap.items():
+                if not trigger or not raw.startswith(trigger, i): continue
+                if any(ch.isalpha() for ch in trigger):
+                    before_ok = (i == 0) or raw[i - 1].isspace()
+                    after_idx = i + len(trigger)
+                    after_ok = (after_idx >= n) or raw[after_idx].isspace()
+                    if not (before_ok and after_ok): continue
+                eid = info.get("id"); fb = info.get("fallback") or trigger
+                if eid:
+                    fb_len = len(fb.encode("utf-16-le")) // 2
+                    ents.append((utf16_pos, fb_len, eid))
+                    out.append(fb); utf16_pos += fb_len
+                    i += len(trigger); matched = True
+                    break
+            if not matched:
+                ch = raw[i]; out.append(ch); utf16_pos += len(ch.encode("utf-16-le")) // 2; i += 1
+        if not ents: return
+
+        from pyrogram.types import MessageEntity as PyroMessageEntity
+        entities = [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=o, length=l, custom_emoji_id=int(e)) for o, l, e in ents]
+        try:
+            await message.edit_caption("".join(out), caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
+        except Exception as e:
+            print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
     @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
