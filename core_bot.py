@@ -946,67 +946,73 @@ def register_handlers(app, uid):
         if not has_perm(uid, "p_ai"):
             return await locked_msg(message)
 
-        if not query_text.strip():
+        query_text = (query_text or "").strip()
+        if not query_text:
             usage = (
-                "🧠 **هوش مصنوعی AtlasSelf**\n\n"
-                "سوال: `.هوش سوالت`\n"
+                "🧠 **هوش مصنوعی AtlasAi**\\n\\n"
+                "سوال: `.هوش سوالت`\\n"
                 "ساخت عکس: `.عکس توضیحات تصویر`"
             )
             return await safe_edit(message, usage)
 
-        await safe_edit(
-            message,
-            "🎨 **در حال آماده‌سازی تصویر...**" if expected_type == "photo"
-            else "🧠 **در حال دریافت پاسخ هوش مصنوعی...**"
-        )
-
+        bot_username = "AtlassAiiBot"
         try:
-            # درخواست از طریق Inline Mode ربات اصلی ارسال می‌شود؛ نتیجهٔ واقعی
-            # تلگرام با انتساب via @AtlassAiiBot داخل همین گفتگو فرستاده می‌شود.
-            inline_query = (
-                f"عکس: {query_text.strip()}" if expected_type == "photo"
-                else f"هوش: {query_text.strip()}"
+            await safe_edit(
+                message,
+                "🎨 **در حال آماده‌سازی تصویر...**" if expected_type == "photo"
+                else "🧠 **در حال دریافت پاسخ هوش مصنوعی...**"
             )
-            inline_results = await client.get_inline_bot_results("AtlassAiiBot", inline_query)
-            results = list(getattr(inline_results, "results", None) or [])
 
-            if not results:
+            # Worker فعلی شما پیام‌های معمولی تلگرام را می‌گیرد، نه Inline Query.
+            # بنابراین سلف درخواست را به ربات می‌فرستد و پاسخ ربات را به چت اصلی برمی‌گرداند.
+            bot_prompt = f"/anime {query_text}" if expected_type == "photo" else query_text
+            sent_to_bot = await client.send_message(bot_username, bot_prompt)
+            sent_id = sent_to_bot.id
+
+            response_message = None
+            # حداکثر حدود 60 ثانیه برای پاسخ Worker فرصت می‌دهیم.
+            for _ in range(30):
+                await asyncio.sleep(2)
+                try:
+                    async for bot_message in client.get_chat_history(bot_username, limit=10):
+                        if (
+                            bot_message.id > sent_id
+                            and not bot_message.outgoing
+                            and (bot_message.text or bot_message.caption or bot_message.media)
+                        ):
+                            response_message = bot_message
+                            break
+                except Exception as history_error:
+                    print(f"[AtlasAi relay] history error: {history_error}", flush=True)
+
+                if response_message:
+                    break
+
+            if not response_message:
                 return await safe_edit(
                     message,
-                    "❌ ربات @AtlassAiiBot نتیجه‌ای برنگرداند. Inline Mode و تنظیمات Worker را بررسی کن."
+                    "❌ از ربات هوش مصنوعی پاسخی نرسید. مطمئن شو قبلاً ربات را باز کرده‌ای و Start زده‌ای، "
+                    "Worker فعال است و یوزرنیم ربات در کد درست است."
                 )
 
-            if expected_type == "photo":
-                selected = next(
-                    (item for item in results if getattr(item, "type", "") == "photo"),
-                    None
-                )
-                if selected is None:
-                    return await safe_edit(
-                        message,
-                        "❌ نتیجهٔ تصویری دریافت نشد. مطمئن شو Worker برای دستور «عکس:» نتیجهٔ photo برمی‌گرداند."
-                    )
-            else:
-                selected = next(
-                    (item for item in results if getattr(item, "type", "") == "article"),
-                    results[0]
-                )
-
-            await client.send_inline_bot_result(
+            # کپی پاسخ متنی یا تصویر از چت ربات به همان چتی که دستور در آن اجرا شد.
+            await client.copy_message(
                 chat_id=message.chat.id,
-                query_id=inline_results.query_id,
-                result_id=selected.id
+                from_chat_id=bot_username,
+                message_id=response_message.id
             )
+
             try:
                 await message.delete()
             except Exception:
                 pass
+
         except Exception as exc:
-            print(f"[AtlassAiiBot inline] {type(exc).__name__}: {exc}", flush=True)
+            print(f"[AtlasAi relay] {type(exc).__name__}: {exc}", flush=True)
             await safe_edit(
                 message,
-                "❌ ارتباط با @AtlassAiiBot برقرار نشد. بررسی کن ربات Inline Mode داشته باشد، "
-                "Worker فعال باشد و آیدی حساب در ALLOWED_USER_ID درست تنظیم شده باشد."
+                "❌ اتصال به ربات @AtlassAiiBot ناموفق بود. یوزرنیم ربات، شروع‌کردن ربات با Start "
+                "و فعال بودن Worker را بررسی کن."
             )
 
     @app.on_message(filters.me & filters.command("هوش", prefixes="."))
