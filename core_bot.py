@@ -146,6 +146,61 @@ def compose_with_entities(segments):
     ents.sort(key=lambda e: e.offset)
     return "".join(out), ents
 
+# ---------- AtlasAi (از طریق Inline Mode ربات @AtlasAi) ----------
+ATLAS_AI_BOT = "AtlasAi"
+# پیشوندی که Worker ربات AtlasAi برای تشخیص «حالت تصویرسازی» انتظار داره. مقدار فعلی فرضیه‌ست (فایل Worker در دسترس نبود)
+# و باید با کد Worker یکی باشه؛ اگه Worker پیشوند دیگه‌ای می‌خواد (یا اصلاً نمی‌خواد)، فقط همین یه خط رو عوض کن.
+ATLAS_AI_IMAGE_PREFIX = "img "
+ATLAS_AI_MAX_QUERY = 256  # سقف طول کوئری Inline توی تلگرام
+
+_ATLAS_AI_ERRORS = {
+    "BotResponseTimeout": "⏱ ربات @AtlasAi به‌موقع جواب نداد. چند لحظه بعد دوباره امتحان کن.",
+    "BotInlineDisabled": "❌ حالت Inline برای @AtlasAi فعال نیست (BotFather ← /setinline).",
+    "UsernameNotOccupied": "❌ ربات @AtlasAi پیدا نشد.",
+    "UsernameInvalid": "❌ ربات @AtlasAi پیدا نشد.",
+    "PeerIdInvalid": "❌ ربات @AtlasAi پیدا نشد.",
+}
+
+async def atlas_ai_relay(app, message, query, prefer_photo=False):
+    """کوئری رو Inline به @AtlasAi می‌فرسته و نتیجه‌ی واقعی رو (با برچسب via) توی همون چتِ دستور ارسال می‌کنه.
+    خروجی: (موفق؟, متن خطا یا None)"""
+    if len(query) > ATLAS_AI_MAX_QUERY:
+        return False, f"❌ متن خیلی طولانیه؛ حداکثر {ATLAS_AI_MAX_QUERY} کاراکتر مجازه."
+    try:
+        results = await asyncio.wait_for(app.get_inline_bot_results(ATLAS_AI_BOT, query), timeout=30)
+    except asyncio.TimeoutError:
+        return False, _ATLAS_AI_ERRORS["BotResponseTimeout"]
+    except FloodWait as e:
+        return False, f"⏳ محدودیت تلگرام؛ {e.value} ثانیه بعد دوباره امتحان کن."
+    except Exception as e:
+        print(f"[DEBUG] خطا در گرفتن نتیجه‌ی Inline از @{ATLAS_AI_BOT}: {repr(e)}", flush=True)
+        return False, _ATLAS_AI_ERRORS.get(type(e).__name__, f"❌ خطا در ارتباط با @{ATLAS_AI_BOT}: {type(e).__name__}")
+
+    items = list(getattr(results, "results", None) or [])
+    if not items:
+        return False, "❌ ربات نتیجه‌ای برنگردوند. (اگه Worker لیست مجاز داره، آیدی عددی این اکانت باید توش باشه.)"
+    if prefer_photo:
+        # نتیجه‌ی تصویریِ واقعی اولویت داره؛ sort پایداره پس ترتیب بقیه حفظ می‌شه
+        items.sort(key=lambda r: 0 if getattr(r, "type", "") == "photo" else 1)
+
+    last_err = None
+    for r in items[:3]:
+        for attempt in range(2):
+            try:
+                try:
+                    await app.send_inline_bot_result(message.chat.id, results.query_id, r.id, reply_to_message_id=message.id)
+                except TypeError:
+                    # نسخه‌ی کتابخونه پارامتر reply_to_message_id رو نمی‌شناسه؛ بدون ریپلای می‌فرستیم
+                    await app.send_inline_bot_result(message.chat.id, results.query_id, r.id)
+                return True, None
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+            except Exception as e:
+                last_err = e
+                print(f"[DEBUG] ارسال نتیجه‌ی Inline شکست خورد ({getattr(r, 'type', '?')}): {repr(e)}", flush=True)
+                break
+    return False, f"❌ ارسال نتیجه به چت شکست خورد ({type(last_err).__name__ if last_err else 'نامشخص'})."
+
 async def sweep_read_category(app, cat):
     count = 0
     try:
@@ -942,88 +997,34 @@ def register_handlers(app, uid):
         except Exception as e:
             await safe_edit(message, f"❌ خطا: {e}")
 
-    async def _send_atlasai_inline(client, message, query_text, expected_type):
-        if not has_perm(uid, "p_ai"):
-            return await locked_msg(message)
-
-        query_text = (query_text or "").strip()
-        if not query_text:
-            usage = (
-                "🧠 **هوش مصنوعی AtlasAi**\\n\\n"
-                "سوال: `.هوش سوالت`\\n"
-                "ساخت عکس: `.عکس توضیحات تصویر`"
-            )
-            return await safe_edit(message, usage)
-
-        bot_username = "AtlassAiiBot"
-        try:
-            await safe_edit(
-                message,
-                "🎨 **در حال آماده‌سازی تصویر...**" if expected_type == "photo"
-                else "🧠 **در حال دریافت پاسخ هوش مصنوعی...**"
-            )
-
-            # Worker فعلی شما پیام‌های معمولی تلگرام را می‌گیرد، نه Inline Query.
-            # بنابراین سلف درخواست را به ربات می‌فرستد و پاسخ ربات را به چت اصلی برمی‌گرداند.
-            bot_prompt = f"/anime {query_text}" if expected_type == "photo" else query_text
-            sent_to_bot = await client.send_message(bot_username, bot_prompt)
-            sent_id = sent_to_bot.id
-
-            response_message = None
-            # حداکثر حدود 60 ثانیه برای پاسخ Worker فرصت می‌دهیم.
-            for _ in range(30):
-                await asyncio.sleep(2)
-                try:
-                    async for bot_message in client.get_chat_history(bot_username, limit=10):
-                        if (
-                            bot_message.id > sent_id
-                            and not bot_message.outgoing
-                            and (bot_message.text or bot_message.caption or bot_message.media)
-                        ):
-                            response_message = bot_message
-                            break
-                except Exception as history_error:
-                    print(f"[AtlasAi relay] history error: {history_error}", flush=True)
-
-                if response_message:
-                    break
-
-            if not response_message:
-                return await safe_edit(
-                    message,
-                    "❌ از ربات هوش مصنوعی پاسخی نرسید. مطمئن شو قبلاً ربات را باز کرده‌ای و Start زده‌ای، "
-                    "Worker فعال است و یوزرنیم ربات در کد درست است."
-                )
-
-            # کپی پاسخ متنی یا تصویر از چت ربات به همان چتی که دستور در آن اجرا شد.
-            await client.copy_message(
-                chat_id=message.chat.id,
-                from_chat_id=bot_username,
-                message_id=response_message.id
-            )
-
-            try:
-                await message.delete()
-            except Exception:
-                pass
-
-        except Exception as exc:
-            print(f"[AtlasAi relay] {type(exc).__name__}: {exc}", flush=True)
-            await safe_edit(
-                message,
-                "❌ اتصال به ربات @AtlassAiiBot ناموفق بود. یوزرنیم ربات، شروع‌کردن ربات با Start "
-                "و فعال بودن Worker را بررسی کن."
-            )
-
     @app.on_message(filters.me & filters.command("هوش", prefixes="."))
     async def ai_cmd(client, message):
-        query = " ".join(message.command[1:]).strip()
-        await _send_atlasai_inline(client, message, query, "article")
+        if not has_perm(uid, "p_ai"): return await locked_msg(message)
+        parts = (message.text or "").split(maxsplit=1)
+        query = parts[1].strip() if len(parts) > 1 else ""
+        if not query:
+            return await safe_edit(message, "🧠 **هوش مصنوعی**\n\nهر سوالی داری بپرس؛ جواب از طریق ربات @AtlasAi توی همین چت فرستاده می‌شه.\n\n🔸 `.هوش [سوال]`\n\nمثال: `.هوش پایتون چیست؟`")
+        try: await app.send_chat_action(message.chat.id, enums.ChatAction.TYPING)
+        except: pass
+        ok, err = await atlas_ai_relay(app, message, query)
+        if not ok: await safe_edit(message, err)
 
-    @app.on_message(filters.me & filters.command("عکس", prefixes="."))
+    @app.on_message(filters.me & filters.command(["عکس", "ساخت"], prefixes="."))
     async def ai_image_cmd(client, message):
-        prompt = " ".join(message.command[1:]).strip()
-        await _send_atlasai_inline(client, message, prompt, "photo")
+        args = message.command[1:]
+        if message.command[0] == "ساخت":
+            if not args or args[0] != "عکس": return  # «.ساخت ...» بدون «عکس» به این قابلیت ربطی نداره
+            args = args[1:]
+        if not has_perm(uid, "p_ai"): return await locked_msg(message)
+        # متن توضیحات با حفظ خط‌های جدید از خود پیام گرفته می‌شه
+        raw = (message.text or "").split(maxsplit=2 if message.command[0] == "ساخت" else 1)
+        desc = raw[-1].strip() if len(raw) > (2 if message.command[0] == "ساخت" else 1) else ""
+        if not desc:
+            return await safe_edit(message, "🎨 **ساخت عکس**\n\nتوضیح تصویر رو بنویس؛ از بخش تصویرسازی @AtlasAi ساخته می‌شه و توی همین چت فرستاده می‌شه.\n\n🔸 `.عکس [توضیح تصویر]`\n🔸 `.ساخت عکس [توضیح تصویر]`\n\nمثال: `.عکس یک شهر آینده‌نگر در شب`")
+        try: await app.send_chat_action(message.chat.id, enums.ChatAction.UPLOAD_PHOTO)
+        except: pass
+        ok, err = await atlas_ai_relay(app, message, ATLAS_AI_IMAGE_PREFIX + desc, prefer_photo=True)
+        if not ok: await safe_edit(message, err)
 
     @app.on_message(filters.me & filters.command("ایدی", prefixes="."))
     async def get_target_id_cmd(client, message):
@@ -2131,7 +2132,7 @@ def register_handlers(app, uid):
             print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "عکس", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "عکس", "ساخت", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
