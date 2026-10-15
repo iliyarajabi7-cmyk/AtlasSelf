@@ -9,7 +9,7 @@ import re
 import requests
 import html
 from datetime import datetime, timezone, timedelta
-from pyrogram import Client, filters, raw, enums
+from pyrogram import Client, filters, raw, enums, StopPropagation
 from pyrogram.errors import FloodWait, UserNotParticipant, AuthKeyUnregistered, SessionExpired
 import edge_tts
 from gpytranslate import Translator
@@ -145,61 +145,6 @@ def compose_with_entities(segments):
         out.append(text); pos += ulen
     ents.sort(key=lambda e: e.offset)
     return "".join(out), ents
-
-# ---------- AtlasAi (از طریق Inline Mode ربات @AtlasAi) ----------
-ATLAS_AI_BOT = "AtlassAiiBot"
-# پیشوندی که Worker ربات AtlasAi برای تشخیص «حالت تصویرسازی» انتظار داره. مقدار فعلی فرضیه‌ست (فایل Worker در دسترس نبود)
-# و باید با کد Worker یکی باشه؛ اگه Worker پیشوند دیگه‌ای می‌خواد (یا اصلاً نمی‌خواد)، فقط همین یه خط رو عوض کن.
-ATLAS_AI_IMAGE_PREFIX = "img "
-ATLAS_AI_MAX_QUERY = 256  # سقف طول کوئری Inline توی تلگرام
-
-_ATLAS_AI_ERRORS = {
-    "BotResponseTimeout": "⏱ ربات @AtlassAiiBot به‌موقع جواب نداد. چند لحظه بعد دوباره امتحان کن.",
-    "BotInlineDisabled": "❌ حالت Inline برای @AtlassAiiBot فعال نیست (BotFather ← /setinline).",
-    "UsernameNotOccupied": "❌ ربات @AtlassAiiBot پیدا نشد.",
-    "UsernameInvalid": "❌ ربات @AtlassAiiBot پیدا نشد.",
-    "PeerIdInvalid": "❌ ربات @AtlassAiiBot پیدا نشد.",
-}
-
-async def atlas_ai_relay(app, message, query, prefer_photo=False):
-    """کوئری رو Inline به @AtlasAi می‌فرسته و نتیجه‌ی واقعی رو (با برچسب via) توی همون چتِ دستور ارسال می‌کنه.
-    خروجی: (موفق؟, متن خطا یا None)"""
-    if len(query) > ATLAS_AI_MAX_QUERY:
-        return False, f"❌ متن خیلی طولانیه؛ حداکثر {ATLAS_AI_MAX_QUERY} کاراکتر مجازه."
-    try:
-        results = await asyncio.wait_for(app.get_inline_bot_results(ATLAS_AI_BOT, query), timeout=30)
-    except asyncio.TimeoutError:
-        return False, _ATLAS_AI_ERRORS["BotResponseTimeout"]
-    except FloodWait as e:
-        return False, f"⏳ محدودیت تلگرام؛ {e.value} ثانیه بعد دوباره امتحان کن."
-    except Exception as e:
-        print(f"[DEBUG] خطا در گرفتن نتیجه‌ی Inline از @{ATLAS_AI_BOT}: {repr(e)}", flush=True)
-        return False, _ATLAS_AI_ERRORS.get(type(e).__name__, f"❌ خطا در ارتباط با @{ATLAS_AI_BOT}: {type(e).__name__}")
-
-    items = list(getattr(results, "results", None) or [])
-    if not items:
-        return False, "❌ ربات نتیجه‌ای برنگردوند. (اگه Worker لیست مجاز داره، آیدی عددی این اکانت باید توش باشه.)"
-    if prefer_photo:
-        # نتیجه‌ی تصویریِ واقعی اولویت داره؛ sort پایداره پس ترتیب بقیه حفظ می‌شه
-        items.sort(key=lambda r: 0 if getattr(r, "type", "") == "photo" else 1)
-
-    last_err = None
-    for r in items[:3]:
-        for attempt in range(2):
-            try:
-                try:
-                    await app.send_inline_bot_result(message.chat.id, results.query_id, r.id, reply_to_message_id=message.id)
-                except TypeError:
-                    # نسخه‌ی کتابخونه پارامتر reply_to_message_id رو نمی‌شناسه؛ بدون ریپلای می‌فرستیم
-                    await app.send_inline_bot_result(message.chat.id, results.query_id, r.id)
-                return True, None
-            except FloodWait as e:
-                await asyncio.sleep(e.value)
-            except Exception as e:
-                last_err = e
-                print(f"[DEBUG] ارسال نتیجه‌ی Inline شکست خورد ({getattr(r, 'type', '?')}): {repr(e)}", flush=True)
-                break
-    return False, f"❌ ارسال نتیجه به چت شکست خورد ({type(last_err).__name__ if last_err else 'نامشخص'})."
 
 async def sweep_read_category(app, cat):
     count = 0
@@ -452,6 +397,56 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command(["ping", "پینگ"], prefixes="."))
     async def ping_cmd(client, message):
         start = time.time(); await safe_edit(message, "⏳..."); await safe_edit(message, f"🏓 **پونگ! سلف‌ربات فعال است.**\n⚡ سرعت: `{round((time.time() - start) * 1000)}ms`")
+
+
+
+    # میانبرهای سریع به بخش‌های پنل: دستور بدون آرگومان، بخش همان قابلیت را باز می‌کند.
+    PANEL_FEATURE_SHORTCUTS = {
+        ".ساعت": "p_clock", ".حالت متن": "p_textmode", ".حالت_متن": "p_textmode",
+        ".نگهبان": "p_guard", ".پینگ": "p_ping", ".ping": "p_ping",
+        ".لوگو": "p_logo", ".قفل": "p_locks", ".قفل‌ها": "p_locks",
+        ".اکشن": "p_action", ".منشی": "p_monshi", ".فیلترکلمات": "p_filter",
+        ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall", ".سین‌زن": "p_readall",
+        ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
+        ".سکوت": "p_mute", ".ایدی": "p_info", ".آیدی": "p_info",
+        ".تگ": "p_tag", ".حذف": "p_purge", ".هوش": "p_ai",
+        ".کیوار": "p_qr", ".پروفایل": "p_profile", ".ترجمه": "p_translate",
+        ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
+        ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi",
+        ".کامنت": "p_comment", ".ارز": "p_crypto", ".زماندار": "p_schedule",
+        ".اسکرین": "p_screen", ".پروکسی": "p_v2ray", ".کانفیگ": "p_v2ray",
+        ".ایموجی پریمیوم": "p_premium_emoji",
+        ".ماشین حساب": "calc_main"
+    }
+
+    @app.on_message(filters.me & filters.text, group=-2)
+    async def panel_feature_shortcuts(client, message):
+        raw_text = (message.text or "").strip()
+        if not raw_text.startswith("."):
+            return
+        # ابتدا نام‌های چندکلمه‌ای را بررسی کن، سپس نام‌های تک‌کلمه‌ای.
+        matched = None
+        for shortcut in sorted(PANEL_FEATURE_SHORTCUTS, key=len, reverse=True):
+            if raw_text == shortcut:
+                matched = shortcut
+                break
+        if not matched:
+            return
+        feature_key = PANEL_FEATURE_SHORTCUTS[matched]
+        try:
+            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"feature|{feature_key}")
+            if not results or not results.results:
+                await safe_edit(message, "❌ بخش پنل از ربات پنل دریافت نشد. یوزرنیم ربات پنل و Inline Mode را بررسی کن.")
+                return
+            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+            await message.delete()
+            raise StopPropagation
+        except StopPropagation:
+            raise
+        except Exception as e:
+            print(f"[PANEL-SHORTCUT] {matched}: {e!r}", flush=True)
+            await safe_edit(message, f"⚠️ بازکردن بخش پنل ناموفق بود: `{e}`")
+            raise StopPropagation
 
     @app.on_message(filters.me & filters.command(["پنل", "panel"], prefixes="."), group=-1)
     async def trigger_glass_panel(client, message):
@@ -1000,31 +995,16 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("هوش", prefixes="."))
     async def ai_cmd(client, message):
         if not has_perm(uid, "p_ai"): return await locked_msg(message)
-        parts = (message.text or "").split(maxsplit=1)
-        query = parts[1].strip() if len(parts) > 1 else ""
-        if not query:
-            return await safe_edit(message, "🧠 **هوش مصنوعی**\n\nهر سوالی داری بپرس؛ جواب از طریق ربات @AtlasAi توی همین چت فرستاده می‌شه.\n\n🔸 `.هوش [سوال]`\n\nمثال: `.هوش پایتون چیست؟`")
-        try: await app.send_chat_action(message.chat.id, enums.ChatAction.TYPING)
-        except: pass
-        ok, err = await atlas_ai_relay(app, message, query)
-        if not ok: await safe_edit(message, err)
-
-    @app.on_message(filters.me & filters.command(["عکس", "ساخت"], prefixes="."))
-    async def ai_image_cmd(client, message):
-        args = message.command[1:]
-        if message.command[0] == "ساخت":
-            if not args or args[0] != "عکس": return  # «.ساخت ...» بدون «عکس» به این قابلیت ربطی نداره
-            args = args[1:]
-        if not has_perm(uid, "p_ai"): return await locked_msg(message)
-        # متن توضیحات با حفظ خط‌های جدید از خود پیام گرفته می‌شه
-        raw = (message.text or "").split(maxsplit=2 if message.command[0] == "ساخت" else 1)
-        desc = raw[-1].strip() if len(raw) > (2 if message.command[0] == "ساخت" else 1) else ""
-        if not desc:
-            return await safe_edit(message, "🎨 **ساخت عکس**\n\nتوضیح تصویر رو بنویس؛ از بخش تصویرسازی @AtlasAi ساخته می‌شه و توی همین چت فرستاده می‌شه.\n\n🔸 `.عکس [توضیح تصویر]`\n🔸 `.ساخت عکس [توضیح تصویر]`\n\nمثال: `.عکس یک شهر آینده‌نگر در شب`")
-        try: await app.send_chat_action(message.chat.id, enums.ChatAction.UPLOAD_PHOTO)
-        except: pass
-        ok, err = await atlas_ai_relay(app, message, ATLAS_AI_IMAGE_PREFIX + desc, prefer_photo=True)
-        if not ok: await safe_edit(message, err)
+        query = " ".join(message.command[1:])
+        if not query: return await safe_edit(message, "🧠 **هوش مصنوعی**\n\nهر سوالی داری بپرس، جواب می‌ده.\n\n🔸 `.هوش [سوال]`")
+        await safe_edit(message, "🧠 **در حال تفکر...**")
+        try:
+            identity_note = "اگه در مورد نام، هویت یا اینکه چه هوش مصنوعی‌ای هستی پرسیدن، بگو اسمت «Atlas Self» هست. حالا به این پیام پاسخ بده: "
+            url = f"https://text.pollinations.ai/prompt/{urllib.parse.quote(identity_note + query)}"
+            res = await asyncio.to_thread(requests.get, url, headers={'User-Agent': 'Mozilla'}, timeout=20)
+            if res.status_code == 200: await safe_edit(message, f"🤖 **پاسخ:**\n\n{res.text}")
+            else: await safe_edit(message, "❌ سرور در دسترس نیست.")
+        except: await safe_edit(message, "❌ خطا در ارتباط.")
 
     @app.on_message(filters.me & filters.command("ایدی", prefixes="."))
     async def get_target_id_cmd(client, message):
@@ -1636,11 +1616,15 @@ def register_handlers(app, uid):
             save_db(db)
             await safe_edit(message, "❌ استایل متن خاموش شد.")
 
-    @app.on_message(filters.me & filters.command("کامنت", prefixes="."))
+    @app.on_message(filters.me & filters.command(["کامنت", "متن"], prefixes="."))
     async def first_comment_cmd(client, message):
         if not has_perm(uid, "p_comment"): return await locked_msg(message)
-        parts, s = message.command, USER_SETTINGS[uid]
-        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\n\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\n\n🔸 `.کامنت افزودن @channel`\n🔸 `.کامنت متن [متن]`\n🔸 `.کامنت حذف @channel`")
+        parts, s = list(message.command), USER_SETTINGS[uid]
+        if parts[0] == "متن":
+            if len(parts) < 3 or parts[1] != "کامنت":
+                return await safe_edit(message, "📝 **کامنت اول**\\n\\n🔸 `.متن کامنت (متن)`\\n🔸 `.کامنت افزودن @channel`\\n🔸 `.کامنت حذف @channel`")
+            parts = ["کامنت", "متن"] + parts[2:]
+        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\\n\\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\\n\\n🔸 `.متن کامنت (متن)`\\n🔸 `.کامنت افزودن @channel`\\n🔸 `.کامنت حذف @channel`")
         act, target = parts[1], parts[2].replace("@", "")
 
         def persist_comment_settings():
@@ -1788,7 +1772,12 @@ def register_handlers(app, uid):
     async def auto_commenter(client, message):
         if not has_perm(uid, "p_comment"): return
         s = USER_SETTINGS[uid]
-        if message.chat.username in s["first_comment_channels"] or str(message.chat.id) in s["first_comment_channels"]:
+        try:
+            _comment_db = load_db()
+            _comment_enabled = bool(_comment_db.get(str(uid), {}).get("first_comment_status", True))
+        except Exception:
+            _comment_enabled = True
+        if _comment_enabled and (message.chat.username in s["first_comment_channels"] or str(message.chat.id) in s["first_comment_channels"]):
             try:
                 await asyncio.sleep(2)
                 m = await app.get_discussion_message(message.chat.id, message.id)
@@ -2132,7 +2121,7 @@ def register_handlers(app, uid):
             print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "عکس", "ساخت", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
