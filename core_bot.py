@@ -147,18 +147,18 @@ def compose_with_entities(segments):
     return "".join(out), ents
 
 # ---------- AtlasAi (از طریق Inline Mode ربات @AtlasAi) ----------
-ATLAS_AI_BOT = "AtlasAi"
+ATLAS_AI_BOT = "AtlassAiiBot"
 # پیشوندی که Worker ربات AtlasAi برای تشخیص «حالت تصویرسازی» انتظار داره. مقدار فعلی فرضیه‌ست (فایل Worker در دسترس نبود)
 # و باید با کد Worker یکی باشه؛ اگه Worker پیشوند دیگه‌ای می‌خواد (یا اصلاً نمی‌خواد)، فقط همین یه خط رو عوض کن.
 ATLAS_AI_IMAGE_PREFIX = "img "
 ATLAS_AI_MAX_QUERY = 256  # سقف طول کوئری Inline توی تلگرام
 
 _ATLAS_AI_ERRORS = {
-    "BotResponseTimeout": "⏱ ربات @AtlasAi به‌موقع جواب نداد. چند لحظه بعد دوباره امتحان کن.",
-    "BotInlineDisabled": "❌ حالت Inline برای @AtlasAi فعال نیست (BotFather ← /setinline).",
-    "UsernameNotOccupied": "❌ ربات @AtlasAi پیدا نشد.",
-    "UsernameInvalid": "❌ ربات @AtlasAi پیدا نشد.",
-    "PeerIdInvalid": "❌ ربات @AtlasAi پیدا نشد.",
+    "BotResponseTimeout": "⏱ ربات @AtlassAiiBot به‌موقع جواب نداد. چند لحظه بعد دوباره امتحان کن.",
+    "BotInlineDisabled": "❌ حالت Inline برای @AtlassAiiBot فعال نیست (BotFather ← /setinline).",
+    "UsernameNotOccupied": "❌ ربات @AtlassAiiBot پیدا نشد.",
+    "UsernameInvalid": "❌ ربات @AtlassAiiBot پیدا نشد.",
+    "PeerIdInvalid": "❌ ربات @AtlassAiiBot پیدا نشد.",
 }
 
 async def atlas_ai_relay(app, message, query, prefer_photo=False):
