@@ -10,10 +10,32 @@ import requests
 import html
 from datetime import datetime, timezone, timedelta
 from pyrogram import Client, filters, raw, enums, StopPropagation
+from pyrogram.types import MessageEntity
 from pyrogram.errors import FloodWait, UserNotParticipant, AuthKeyUnregistered, SessionExpired
 import edge_tts
 from gpytranslate import Translator
 from huggingface_hub import HfApi
+
+
+class _RawEntityAdapter:
+    """پل سازگاری برای نسخه‌های Pyrogram که MessageEntity نوع BLOCKQUOTE ندارند."""
+    def __init__(self, entity):
+        self.entity = entity
+    def write(self):
+        return self.entity
+
+
+def blockquote_entity(text):
+    """ساخت entity نقل‌قول با پشتیبانی از schemaهای مختلف Pyrogram."""
+    length = len(str(text).encode("utf-16-le")) // 2
+    raw_types = getattr(raw, "types", None)
+    raw_blockquote = getattr(raw_types, "MessageEntityBlockquote", None)
+    if raw_blockquote is not None:
+        return _RawEntityAdapter(raw_blockquote(offset=0, length=length))
+    entity_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
+    if entity_type is not None:
+        return MessageEntity(type=entity_type, offset=0, length=length)
+    raise RuntimeError("نسخه‌ی Pyrogram نصب‌شده از entity نقل‌قول پشتیبانی نمی‌کند")
 
 API_ID = 34706012
 API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
@@ -354,12 +376,6 @@ async def background_tasks(app, uid):
                                 print(f"[DEBUG] خطا در ارسال بنر {bnum} به {chat_id_str}: {e}", flush=True)
 
             current_time = time.time()
-            if has_perm(uid, "p_purge"):
-                for chat_id, hours in list(settings.get("auto_clear_chats", {}).items()):
-                    last_clear = settings.get("last_clear_time", {}).get(chat_id, 0)
-                    if current_time - last_clear >= (hours * 3600):
-                        try: await app.delete_history(chat_id, revoke=True); USER_SETTINGS[uid].setdefault("last_clear_time", {})[chat_id] = current_time
-                        except: pass
         except: pass
         await asyncio.sleep(1)
 
@@ -370,7 +386,7 @@ def register_handlers(app, uid):
             "base_first_name": "", "base_last_name": "", "base_bio": "",
             "tabchi_status": db_initial.get("tabchi_status", False), "tabchi_banners": db_initial.get("tabchi_banners", {}), "tabchi_antirip": db_initial.get("tabchi_antirip", True), "tabchi_last_sent": {}, "is_real_premium": False,
             "active_spams": db_initial.get("active_spams", {}),
-            "auto_clear_chats": {}, "anti_spam_groups": set(), "spam_tracker": {},
+            "anti_spam_groups": set(), "spam_tracker": {},
             "guardian": db_initial.get("guardian_config") or {
                 "pv": {"delete": False, "edit": False, "ttl": False},
                 "group": {"delete": False, "edit": False, "ttl": False}
@@ -388,35 +404,26 @@ def register_handlers(app, uid):
         }
 
     async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT, brand=True, quote=True):
+        text = str(text)
+        if text.startswith(("⏳", "🔍", "🧠 در حال")):
+            try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
+            except: pass
+            return
+        command_lines = re.findall(r'(?m)^\s*(?:🔸|🎨|⌨️|🔗|❌|🗑|🧹|✅)\s*`?\.[\wآ-ی‌]+', text)
+        if command_lines:
+            brand = False
+        if brand and not text.rstrip().endswith("| AtlasSelf"):
+            text = text.rstrip() + " | AtlasSelf"
         try:
-            text = str(text)
-            # Progress messages stay short and unbranded.
-            if text.startswith(("⏳", "🔍", "🧠 در حال")):
-                await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
-                return
-            if brand and not text.endswith("| AtlasSelf"):
-                text = text.rstrip() + " | AtlasSelf"
             if quote:
-                # Telegram quote entities use UTF-16 code-unit offsets.
                 plain = text.replace("**", "").replace("__", "").replace("`", "")
-                entity_type = getattr(getattr(raw, "types", object()), "MessageEntityType", None)
-                if entity_type is not None and hasattr(entity_type, "BLOCKQUOTE"):
-                    entity = raw.types.MessageEntity(
-                        type=entity_type.BLOCKQUOTE,
-                        offset=0,
-                        length=len(plain.encode("utf-16-le")) // 2
-                    )
-                    await message.edit_text(
-                        plain, entities=[entity], parse_mode=None,
-                        disable_web_page_preview=True
-                    )
-                    return
-            await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
+                entity = blockquote_entity(plain)
+                await message.edit_text(plain, entities=[entity], parse_mode=None, disable_web_page_preview=True)
+            else:
+                await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
         except Exception:
-            try:
-                await message.edit_text(str(text), disable_web_page_preview=True, parse_mode=parse_mode)
-            except Exception:
-                pass
+            try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
+            except: pass
 
     async def locked_msg(message):
         await safe_edit(message, "🔒 **این قابلیت قفل است!**\nلطفاً برای استفاده، آن را از بخش 'مدیریت سلف من' در ربات فروشگاه فعال کنید.")
@@ -430,20 +437,14 @@ def register_handlers(app, uid):
     # میانبرهای سریع به بخش‌های پنل: دستور بدون آرگومان، بخش همان قابلیت را باز می‌کند.
     PANEL_FEATURE_SHORTCUTS = {
         ".ساعت": "p_clock", ".حالت متن": "p_textmode", ".حالت_متن": "p_textmode",
-        ".نگهبان": "p_guard", ".پینگ": "p_ping", ".ping": "p_ping",
-        ".لوگو": "p_logo", ".قفل": "p_locks", ".قفل‌ها": "p_locks",
+        ".نگهبان": "p_guard", ".لوگو": "p_logo", ".قفل": "p_locks", ".قفل‌ها": "p_locks",
         ".اکشن": "p_action", ".منشی": "p_monshi", ".فیلترکلمات": "p_filter",
-        ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall", ".سین‌زن": "p_readall",
-        ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
-        ".سکوت": "p_mute", ".ایدی": "p_info", ".آیدی": "p_info",
-        ".تگ": "p_tag", ".حذف": "p_purge", ".هوش": "p_ai",
-        ".کیوار": "p_qr", ".پروفایل": "p_profile", ".ترجمه": "p_translate",
-        ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
-        ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi",
-        ".کامنت": "p_comment", ".ارز": "p_crypto", ".زماندار": "p_schedule",
-        ".اسکرین": "p_screen", ".پروکسی": "p_v2ray", ".کانفیگ": "p_v2ray",
-        ".ایموجی پریمیوم": "p_premium_emoji",
-        ".ماشین حساب": "calc_main"
+        ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall",
+        ".سین‌زن": "p_readall", ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
+        ".سکوت": "p_mute", ".هوش": "p_ai", ".کیوار": "p_qr", ".پروفایل": "p_profile",
+        ".ترجمه": "p_translate", ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
+        ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi", ".زماندار": "p_schedule",
+        ".ایموجی پریمیوم": "p_premium_emoji", ".ماشین حساب": "calc_main"
     }
 
     @app.on_message(filters.me & filters.text, group=-2)
@@ -678,7 +679,7 @@ def register_handlers(app, uid):
         if is_proxy:
             db[str(uid)]["last_proxies"] = results[:10]
             save_db(db)
-            if results: await safe_edit(message, "🛡 **پروکسی‌های پرسرعت:**\n\n" + "\n\n".join(results[:10]))
+            if results: await safe_edit(message, "🛡 پروکسی‌های پرسرعت:\n\n" + "\n\n".join(results[:10]), brand=False, quote=False)
             else: await safe_edit(message, "❌ پروکسی جدیدی یافت نشد.", brand=False, quote=False)
         else:
             db[str(uid)]["last_configs"] = results[:7]
@@ -729,13 +730,13 @@ def register_handlers(app, uid):
                         s["base_last_name"] = ""
                 db[str(uid)]["clock_status"] = True; db[str(uid)]["font"] = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 1
                 save_db(db)
-                await safe_edit(message, "✅ نمایش ساعت روی نام خانوادگی فعال شد.")
+                await safe_edit(message, "✅ نمایش ساعت در اسم فعال شد.")
             elif action == "خاموش": 
                 db[str(uid)]["clock_status"] = False
                 save_db(db)
                 try: await app.update_profile(first_name=s.get("base_first_name", "User"), last_name=s.get("base_last_name", ""))
                 except: pass
-                await safe_edit(message, "❌ نمایش ساعت روی نام غیرفعال شد.")
+                await safe_edit(message, "❌ نمایش ساعت در اسم غیرفعال شد.")
 
     @app.on_message(filters.me & filters.command("اسپم", prefixes="."))
     async def spam_tool(client, message):
@@ -1041,7 +1042,16 @@ def register_handlers(app, uid):
         try:
             if target.photo:
                 dl = await app.download_media(target.photo.big_file_id)
-                await app.send_photo(message.chat.id, dl, caption=info_text); await message.delete(); os.remove(dl)
+                info_caption = (
+                    f"👤 نام: {target.first_name}\n"
+                    f"🌐 یوزرنیم: @{target.username or 'ندارد'}\n"
+                    f"🆔 آیدی: {target.id}\n"
+                    f"🔗 لینک: tg://user?id={target.id} | AtlasSelf"
+                )
+                info_entity = blockquote_entity(info_caption)
+                await app.send_photo(message.chat.id, dl, caption=info_caption,
+                                     caption_entities=[info_entity], parse_mode=None)
+                await message.delete(); os.remove(dl)
             else: await safe_edit(message, info_text)
         except: await safe_edit(message, info_text)
 
@@ -1277,33 +1287,6 @@ def register_handlers(app, uid):
             if batch: await app.send_message(cid, header + " ".join(batch), **kwargs)
         except: pass
 
-    @app.on_message(filters.me & filters.command("پاکسازی", prefixes="."))
-    async def auto_clear_cmd(client, message):
-        parts = message.command
-        if len(parts) >= 3 and parts[1] == "لیست" and "ریکت" in parts[2]:
-            if not has_perm(uid, "p_react"): return await locked_msg(message)
-            db = load_db()
-            if str(uid) not in db: db[str(uid)] = {}
-            db[str(uid)]["auto_react"] = {}
-            save_db(db)
-            USER_SETTINGS[uid]["auto_react"] = {}
-            return await safe_edit(message, "🧹 تمام تنظیمات ریکت خودکار پاکسازی شد.")
-
-        if len(parts) >= 3 and parts[1] == "لیست" and "فیلتر" in parts[2]:
-            if not has_perm(uid, "p_filter"): return await locked_msg(message)
-            db = load_db()
-            if str(uid) not in db: db[str(uid)] = {}
-            db[str(uid)]["global_filter_words"] = []
-            save_db(db)
-            USER_SETTINGS[uid]["global_filter_words"] = set()
-            return await safe_edit(message, "🧹 تمام کلمات فیلترشده پاکسازی شدند.")
-
-        if not has_perm(uid, "p_purge"): return await locked_msg(message)
-        cid, s = message.chat.id, USER_SETTINGS[uid]
-        if len(parts) < 2: return await safe_edit(message, "🧹 **پاکسازی هوشمند**\n\n🔸 `.پاکسازی 12`\n🔸 `.پاکسازی خاموش`")
-        if parts[1] == "خاموش": s["auto_clear_chats"].pop(cid, None); await safe_edit(message, "❌ پاکسازی خودکار متوقف گردید.")
-        elif parts[1].isdigit(): s["auto_clear_chats"][cid] = int(parts[1]); await safe_edit(message, f"✅ هر `{parts[1]}` ساعت پاکسازی خواهد شد.")
-
     @app.on_message(filters.me & filters.command("حذف", prefixes="."))
     async def purge_msgs(client, message):
         if len(message.command) >= 2 and message.command[1] == "ریکت":
@@ -1372,7 +1355,10 @@ def register_handlers(app, uid):
             if msg.from_user and msg.from_user.id == message.from_user.id:
                 try: await msg.delete(); deleted += 1
                 except: pass
-        r = await app.send_message(message.chat.id, f"✅ `{deleted}` پیام شما پاک شد."); await asyncio.sleep(3)
+        result_text = f"✅ {deleted} پیام شما پاک شد. | AtlasSelf"
+        result_entity = blockquote_entity(result_text)
+        r = await app.send_message(message.chat.id, result_text, entities=[result_entity], parse_mode=enums.ParseMode.DISABLED)
+        await asyncio.sleep(3)
         try: await r.delete()
         except: pass
 
@@ -1464,7 +1450,7 @@ def register_handlers(app, uid):
             return await safe_edit(
                 message,
                 f"🚫 **فیلتر کلمات**\n\nهر کلمه‌ای که فیلتر کنی، توی هر گروه و پیویی که دسترسی داری، وقتی کسی بفرستدش خودکار پاک می‌شه.\n\n"
-                f"🔸 `.فیلتر کلمه [کلمه]`\n🗑 `.حذف فیلتر [کلمه]`\n🧹 `.پاکسازی لیست فیلتر`\n✅ `.فیلتر روشن`\n❌ `.فیلتر خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
+                f"🔸 `.فیلتر کلمه [کلمه]`\n🗑 `.حذف فیلتر [کلمه]`\n🗑 پاک‌کردن همه‌ی کلمات از دکمه «حذف لیست» در پنل\n✅ `.فیلتر روشن`\n❌ `.فیلتر خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
             )
         word = parts[2].strip().lower()
         if not word: return
@@ -1569,7 +1555,7 @@ def register_handlers(app, uid):
             count = len(s["auto_react"])
             return await safe_edit(
                 message,
-                f"😍 **ریکت خودکار**\n\nروی پیام یه نفر ریپلای کن و ریکتش رو تنظیم کن. از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون آدم ببینی، خودکار همون ریکت رو می‌زنی.\n\n🔸 `.ریکت 🤣` (یا با ایموجی پریمیوم پیست‌شده)\n🗑 `.حذف ریکت`\n🧹 `.پاکسازی لیست ریکت‌ها`\n✅ `.ریکت روشن`\n❌ `.ریکت خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
+                f"😍 **ریکت خودکار**\n\nروی پیام یه نفر ریپلای کن و ریکتش رو تنظیم کن. از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون آدم ببینی، خودکار همون ریکت رو می‌زنی.\n\n🔸 `.ریکت 🤣` (یا با ایموجی پریمیوم پیست‌شده)\n🗑 `.حذف ریکت`\n🗑 پاک‌کردن همه‌ی ریکت‌ها از دکمه «حذف لیست» در پنل\n✅ `.ریکت روشن`\n❌ `.ریکت خاموش`\n\n📌 تعداد ثبت‌شده: {count}"
             )
 
         if not message.reply_to_message or not message.reply_to_message.from_user:

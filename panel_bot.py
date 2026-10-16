@@ -25,6 +25,7 @@ BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfTW4"
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 DB_FILE = "database.json"
+calc_sessions = {}  # محاسبه‌های هر کاربر در ماشین‌حساب پنل
 
 def load_db():
     if os.path.exists(DB_FILE):
@@ -94,14 +95,17 @@ def get_categories_keyboard(user_id):
             row_style = "primary"
             kb_row = []
             for btn_key in row:
-                base_name = names.get(btn_key, btn_key)
+                if btn_key == "p_comment":
+                    continue
+                base_name = "حذف" if btn_key == "p_purge" else names.get(btn_key, btn_key)
                 is_locked = False
                 if btn_key not in free_modules and not has_full_package and btn_key not in active_modules: 
                     is_locked = True
                 
                 btn_name = f"🔒 {base_name}" if is_locked else f"『 {base_name} 』"
                 kb_row.append(InlineKeyboardButton(text=btn_name, callback_data=f"{btn_key}|{user_id}", style=row_style))
-            kb.append(kb_row)
+            if kb_row:
+                kb.append(kb_row)
             
         kb.append([
             InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary"),
@@ -143,8 +147,8 @@ def get_font_menu(owner_id, target_type, current_font):
 
 def get_calculator_keyboard(owner_id):
     keys = [
-        [("7", "primary"), ("8", "primary"), ("9", "primary"), ("/", "success")],
-        [("4", "primary"), ("5", "primary"), ("6", "primary"), ("*", "success")],
+        [("7", "primary"), ("8", "primary"), ("9", "primary"), ("÷", "success")],
+        [("4", "primary"), ("5", "primary"), ("6", "primary"), ("×", "success")],
         [("1", "primary"), ("2", "primary"), ("3", "primary"), ("-", "success")],
         [("C", "danger"), ("0", "primary"), ("=", "success"), ("+", "success")]
     ]
@@ -313,7 +317,6 @@ def get_react_text(owner_id, db):
         "روی پیام یه نفر ریپلای کن و ریکتش رو تنظیم کن. از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون فرد ببینی، خودکار همون ریکت رو می‌زنی.\n\n"
         "🔸 <code>.ریکت 🤣</code> (یا با ایموجی پریمیوم)\n"
         "🗑 <code>.حذف ریکت</code>\n"
-        "🧹 <code>.پاکسازی لیست ریکت‌ها</code>\n\n"
         f"📌 تعداد ثبت‌شده: <b>{len(react_map)}</b>\n{status_line}"
     )
 
@@ -381,7 +384,6 @@ def get_filter_text(owner_id, db):
         "هر کلمه‌ای که فیلتر کنی، توی هر گروه و پیویی که دسترسی داری، وقتی کسی بفرستدش خودکار پاک می‌شه.\n\n"
         "🔸 <code>.فیلتر کلمه [کلمه]</code>\n"
         "🗑 <code>.حذف فیلتر [کلمه]</code>\n"
-        "🧹 <code>.پاکسازی لیست فیلتر</code>\n\n"
         f"📌 تعداد ثبت‌شده: <b>{len(words)}</b>\n{status_line}"
     )
 
@@ -568,7 +570,7 @@ def get_tabchi_banners_view(owner_id, db):
         if len(row) == 2:
             kb.append(row); row = []
     if row: kb.append(row)
-    kb.append([InlineKeyboardButton(text="🗑 پاکسازی همه بنرها", callback_data=f"tabchi_clear_all|{owner_id}", style="danger")])
+    kb.append([InlineKeyboardButton(text="🗑 حذف همه بنرها", callback_data=f"tabchi_clear_all|{owner_id}", style="danger")])
     kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"p_tabchi|{owner_id}", style="danger")])
     text = "📋 <b>لیست بنرها</b>\n\nروی هر بنر بزن تا محتوا، حالت ارسال و چت‌های ثبت‌شده‌ش رو ببینی." if banners else "📭 هنوز هیچ بنری ثبت نشده.\n\nبا <code>.ثبت بنر</code> (ریپلای روی یه پیام) شروع کن."
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
@@ -657,8 +659,8 @@ def get_spam_detail_view(owner_id, db, num):
 
 PANEL_TEXTS = {
     "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nهر وقت کسی توی پیوی یا گروه‌هایی که توشونی، پیامشو ویرایش یا پاک کنه، همون لحظه یه کپی از نسخه‌ی اصلیش رو توی «پیام‌های ذخیره‌شده» برات می‌فرسته.\n\nبا دکمه‌های پایین، هر کدوم رو جدا برای پیوی و گروه روشن/خاموش کن.",
-    "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>",
-    "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>",
+    "p_clock": "⏰ <b>ساعت زنده (اسم و بیو)</b>\n\nاز این بخش ساعت را روی اسم یا بیو فعال کن، فونت را انتخاب کن یا هر دو را خاموش کن.",
+    "p_textmode": "✨ <b>حالت‌دهنده متن چت</b>\n\nاستایل پیام‌ها را با دکمه‌های زیر انتخاب کن؛ برای برگشت به حالت عادی، خاموش کردن استایل را بزن.",
     "p_action": "🎭 <b>اکشن‌ساز فیک</b>",
     "p_locks": "🔐 <b>قفل‌های امنیتی</b>",
     "p_logo": "🎨 <b>لوگوی اختصاصی</b>\n\nمتنی که بخوای رو روی یکی از ۱۰ مدل پس‌زمینه‌ی آماده می‌ذاره و برات عکس می‌فرسته.\n\n🔸 <code>.لوگو [متن] [شماره مدل]</code>\n\nمثال: <code>.لوگو AtlasSelf 4</code>",
@@ -666,7 +668,7 @@ PANEL_TEXTS = {
     "p_filter": "🚫 <b>فیلتر کلمات</b>",
     "p_monshi": "🤖 <b>منشی هوشمند</b>\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n✅ <code>.منشی روشن</code>\n❌ <code>.منشی خاموش</code>",
     "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
-    "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>",
+    "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>\n\nبرای تنظیم پاسخ خودکار به پیام‌های دریافتی، متن و وضعیت پاسخ‌دهنده را از دستورهای مربوط به این قابلیت مدیریت کن.",
     "p_dl": "📥 <b>دانلودر مدیا</b>\n\nدو تا ابزار مجزا: یکی برای اینستا/یوتیوب/تیک‌تاک، یکی برای دانلود مدیای تلگرامی (حتی اگه فوروارد بسته باشه).",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
     "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
@@ -676,12 +678,11 @@ PANEL_TEXTS = {
     "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
     "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده. اگه در مورد هویتش بپرسی، خودش رو Atlas Self معرفی می‌کنه.\n\n🔸 <code>.هوش [سوال]</code>",
     "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
-    "p_anim": "💖 <b>انیمیشن‌های چت</b>",
+    "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\nبرای اجرای انیمیشن‌های آماده از دستورهای این بخش استفاده کن؛ انیمیشن قلب با دستور .قلب اجرا می‌شود.",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
     "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
     "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
     "p_tabchi": "📢 <b>تبچی</b>",
-    "p_comment": "📝 <b>کامنت‌گذار خودکار</b>",
     "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)",
     "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
     "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
@@ -726,21 +727,22 @@ async def inline_helper_query(inline_query: InlineQuery):
             special_texts = {
                 "p_premium_emoji": "✨ <b>ایموجی پریمیوم</b>\n\nهر ایموجی ساده‌ای که ثبت کنی، می‌تواند خودکار به ایموجی پریمیوم واقعی تبدیل شود.",
                 "calc_main": "🧮 <b>ماشین حساب هوشمند</b>\n\nبا دکمه‌های شیشه‌ای محاسبه کن.",
-                "p_comment": (
-                    "📝 <b>کامنت اول</b>\n\n"
-                    "متن دلخواهت را برای ارسال به‌عنوان اولین کامنت تنظیم کن و کانال‌ها را ثبت کن.\n\n"
-                    "🔸 دستور متن کامنت: <code>.متن کامنت (متن)</code>\n"
-                    "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\n"
-                    "🔸 حذف کانال: <code>.کامنت حذف @channel</code>\n\n"
-                    f"📝 <b>متن فعلی:</b> {_comment_current}\n"
-                    f"📚 <b>کانال‌های ثبت‌شده:</b> {len(_comment_channels)}\n"
-                    f"⚙️ <b>وضعیت:</b> {'روشن' if _comment_enabled else 'خاموش'}"
-                )
             }
             if feature_key not in PANEL_TEXTS and feature_key not in special_texts:
                 await inline_query.answer([], cache_time=0)
                 return
-            feature_text = special_texts.get(feature_key, PANEL_TEXTS.get(feature_key, ""))
+            _feature_db = load_db()
+            _live_texts = {
+                "p_tabchi": get_tabchi_text(owner_id, _feature_db),
+                "p_react": get_react_text(owner_id, _feature_db),
+                "p_locks": get_locks_text(owner_id, _feature_db),
+                "p_action": get_action_text(owner_id, _feature_db),
+                "p_monshi": get_monshi_text(owner_id, _feature_db),
+                "p_readall": get_readall_text(owner_id, _feature_db),
+                "p_forcejoin": get_forcejoin_text(owner_id, _feature_db),
+                "p_filter": get_filter_text(owner_id, _feature_db),
+            }
+            feature_text = _live_texts.get(feature_key, special_texts.get(feature_key, PANEL_TEXTS.get(feature_key, "")))
             feature_name = re.sub(r"<[^>]+>", "", feature_text).strip().split("\n", 1)[0]
             result = InlineQueryResultArticle(
                 id=f"feature_{feature_key}",
@@ -767,10 +769,6 @@ async def inline_helper_query(inline_query: InlineQuery):
                     get_monshi_menu(owner_id, load_db()) if feature_key == "p_monshi" else
                     get_calculator_keyboard(owner_id) if feature_key == "calc_main" else
                     build_premium_emoji_view(owner_id, load_db())[1] if feature_key == "p_premium_emoji" else
-                    InlineKeyboardMarkup(inline_keyboard=[
-                        [InlineKeyboardButton(text=("🟢 خاموش‌کردن کامنت اول" if load_db().get(str(owner_id), {}).get("first_comment_status", True) else "🔴 روشن‌کردن کامنت اول"), callback_data=f"comment_status_tog|{owner_id}", style=("danger" if load_db().get(str(owner_id), {}).get("first_comment_status", True) else "success"))],
-                        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
-                    ]) if feature_key == "p_comment" else
                     get_back_button(owner_id)
                 )
             )
@@ -1057,7 +1055,11 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 current_expr = calc_sessions.get(owner_id, "")
                 if key == "C": current_expr = ""
                 elif key == "=":
-                    try: current_expr = str(eval(current_expr))
+                    try:
+                        expr = current_expr.replace("×", "*").replace("÷", "/")
+                        if not re.fullmatch(r"[0-9+\-*/().\s]+", expr):
+                            raise ValueError("invalid expression")
+                        current_expr = str(eval(expr, {"__builtins__": {}}, {}))
                     except: current_expr = "Error"
                 else: current_expr += key
                 calc_sessions[owner_id] = current_expr
@@ -1284,28 +1286,6 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 await callback_query.answer("🧹 همه ایموجی‌ها پاکسازی شدند!", show_alert=True)
             # ---------------------------
 
-            elif action == "p_comment":
-                u = db.get(str(owner_id), {})
-                enabled = bool(u.get("first_comment_status", True))
-                current_text = html_lib.escape(str(u.get("first_comment_text", "اول! 🚀")))
-                channels = u.get("first_comment_channels", [])
-                status_label = "🟢 خاموش‌کردن کامنت اول" if enabled else "🔴 روشن‌کردن کامنت اول"
-                status_style = "danger" if enabled else "success"
-                text = (
-                    "📝 <b>کامنت اول</b>\\n\\n"
-                    "برای کانال‌هایی که ثبت می‌کنی، متن دلخواهت به‌عنوان اولین کامنت ارسال می‌شود. "
-                    "ابتدا کانال را با دستور افزودن ثبت کن.\\n\\n"
-                    "🔸 دستور متن کامنت: <code>.کامنت متن (متن)</code>\\n"
-                    "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\\n"
-                    "🔸 حذف کانال: <code>.کامنت حذف @channel</code>\\n\\n"
-                    f"📝 <b>متن فعلی:</b> {current_text}\\n"
-                    f"📚 <b>کانال‌های ثبت‌شده:</b> {len(channels)}"
-                )
-                kb = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text=status_label, callback_data=f"comment_status_tog|{owner_id}", style=status_style)],
-                    [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
-                ])
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
             elif action == "comment_status_tog":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
                 current = bool(db[str(owner_id)].get("first_comment_status", True))
