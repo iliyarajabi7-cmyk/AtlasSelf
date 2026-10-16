@@ -9,7 +9,7 @@ import re
 import requests
 import html
 from datetime import datetime, timezone, timedelta
-from pyrogram import Client, filters, raw, enums, StopPropagation
+from pyrogram import Client, filters, raw, enums
 from pyrogram.errors import FloodWait, UserNotParticipant, AuthKeyUnregistered, SessionExpired
 import edge_tts
 from gpytranslate import Translator
@@ -387,9 +387,40 @@ def register_handlers(app, uid):
             "premium_emoji_map": db_initial.get("premium_emoji_map", {})
         }
 
+    def _atlas_quote_html(value, source_parse_mode=enums.ParseMode.DEFAULT):
+        """Render a consistent Telegram blockquote while preserving common Markdown styling."""
+        if not isinstance(value, str):
+            value = str(value)
+        # If the caller already supplied HTML, preserve its tags and only add the quote wrapper.
+        if source_parse_mode == enums.ParseMode.HTML:
+            body = value
+        else:
+            # Escape HTML first, then translate the Markdown patterns used by this source.
+            body = html.escape(value, quote=False)
+            body = re.sub(r'\[([^\]]+)\]\((https?://[^)]+)\)', r'<a href="\2">\1</a>', body)
+            body = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', body, flags=re.S)
+            body = re.sub(r'(?<!`)`([^`]+)`(?!`)', r'<code>\1</code>', body)
+            body = re.sub(r'(?<!\*)\*([^*]+)\*(?!\*)', r'<i>\1</i>', body)
+        if body.lstrip().startswith('<blockquote'):
+            return body
+        return f'<blockquote>{body}</blockquote>'
+
     async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT):
-        try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
+        try:
+            quoted = _atlas_quote_html(text, parse_mode)
+            await message.edit_text(quoted, disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML)
         except: pass
+
+    _atlas_original_send_message = app.send_message
+    async def _atlas_send_message_quoted(chat_id, text, *args, **kwargs):
+        # Leave entity-based and explicitly disabled-parse-mode sends untouched, because their
+        # formatting is already represented by Telegram entities rather than Markdown/HTML.
+        if isinstance(text, str) and not kwargs.get("entities") and kwargs.get("parse_mode") != enums.ParseMode.DISABLED:
+            source_mode = kwargs.get("parse_mode", enums.ParseMode.DEFAULT)
+            text = _atlas_quote_html(text, source_mode)
+            kwargs["parse_mode"] = enums.ParseMode.HTML
+        return await _atlas_original_send_message(chat_id, text, *args, **kwargs)
+    app.send_message = _atlas_send_message_quoted
 
     async def locked_msg(message):
         await safe_edit(message, "🔒 **این قابلیت قفل است!**\nلطفاً برای استفاده، آن را از بخش 'مدیریت سلف من' در ربات فروشگاه فعال کنید.")
@@ -397,56 +428,6 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command(["ping", "پینگ"], prefixes="."))
     async def ping_cmd(client, message):
         start = time.time(); await safe_edit(message, "⏳..."); await safe_edit(message, f"🏓 **پونگ! سلف‌ربات فعال است.**\n⚡ سرعت: `{round((time.time() - start) * 1000)}ms`")
-
-
-
-    # میانبرهای سریع به بخش‌های پنل: دستور بدون آرگومان، بخش همان قابلیت را باز می‌کند.
-    PANEL_FEATURE_SHORTCUTS = {
-        ".ساعت": "p_clock", ".حالت متن": "p_textmode", ".حالت_متن": "p_textmode",
-        ".نگهبان": "p_guard", ".پینگ": "p_ping", ".ping": "p_ping",
-        ".لوگو": "p_logo", ".قفل": "p_locks", ".قفل‌ها": "p_locks",
-        ".اکشن": "p_action", ".منشی": "p_monshi", ".فیلترکلمات": "p_filter",
-        ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall", ".سین‌زن": "p_readall",
-        ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
-        ".سکوت": "p_mute", ".ایدی": "p_info", ".آیدی": "p_info",
-        ".تگ": "p_tag", ".حذف": "p_purge", ".هوش": "p_ai",
-        ".کیوار": "p_qr", ".پروفایل": "p_profile", ".ترجمه": "p_translate",
-        ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
-        ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi",
-        ".کامنت": "p_comment", ".ارز": "p_crypto", ".زماندار": "p_schedule",
-        ".اسکرین": "p_screen", ".پروکسی": "p_v2ray", ".کانفیگ": "p_v2ray",
-        ".ایموجی پریمیوم": "p_premium_emoji",
-        ".ماشین حساب": "calc_main"
-    }
-
-    @app.on_message(filters.me & filters.text, group=-2)
-    async def panel_feature_shortcuts(client, message):
-        raw_text = (message.text or "").strip()
-        if not raw_text.startswith("."):
-            return
-        # ابتدا نام‌های چندکلمه‌ای را بررسی کن، سپس نام‌های تک‌کلمه‌ای.
-        matched = None
-        for shortcut in sorted(PANEL_FEATURE_SHORTCUTS, key=len, reverse=True):
-            if raw_text == shortcut:
-                matched = shortcut
-                break
-        if not matched:
-            return
-        feature_key = PANEL_FEATURE_SHORTCUTS[matched]
-        try:
-            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"feature|{feature_key}")
-            if not results or not results.results:
-                await safe_edit(message, "❌ بخش پنل از ربات پنل دریافت نشد. یوزرنیم ربات پنل و Inline Mode را بررسی کن.")
-                return
-            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
-            await message.delete()
-            raise StopPropagation
-        except StopPropagation:
-            raise
-        except Exception as e:
-            print(f"[PANEL-SHORTCUT] {matched}: {e!r}", flush=True)
-            await safe_edit(message, f"⚠️ بازکردن بخش پنل ناموفق بود: `{e}`")
-            raise StopPropagation
 
     @app.on_message(filters.me & filters.command(["پنل", "panel"], prefixes="."), group=-1)
     async def trigger_glass_panel(client, message):
@@ -992,19 +973,82 @@ def register_handlers(app, uid):
         except Exception as e:
             await safe_edit(message, f"❌ خطا: {e}")
 
+    async def _send_atlasai_inline(client, message, query_text, expected_type):
+        if not has_perm(uid, "p_ai"):
+            return await locked_msg(message)
+
+        if not query_text.strip():
+            usage = (
+                "🧠 **هوش مصنوعی AtlasSelf**\n\n"
+                "سوال: `.هوش سوالت`\n"
+                "ساخت عکس: `.عکس توضیحات تصویر`"
+            )
+            return await safe_edit(message, usage)
+
+        await safe_edit(
+            message,
+            "🎨 **در حال آماده‌سازی تصویر...**" if expected_type == "photo"
+            else "🧠 **در حال دریافت پاسخ هوش مصنوعی...**"
+        )
+
+        try:
+            # درخواست از طریق Inline Mode ربات اصلی ارسال می‌شود؛ نتیجهٔ واقعی
+            # تلگرام با انتساب via @AtlassAiiBot داخل همین گفتگو فرستاده می‌شود.
+            inline_query = (
+                f"عکس: {query_text.strip()}" if expected_type == "photo"
+                else f"هوش: {query_text.strip()}"
+            )
+            inline_results = await client.get_inline_bot_results("AtlassAiiBot", inline_query)
+            results = list(getattr(inline_results, "results", None) or [])
+
+            if not results:
+                return await safe_edit(
+                    message,
+                    "❌ ربات @AtlassAiiBot نتیجه‌ای برنگرداند. Inline Mode و تنظیمات Worker را بررسی کن."
+                )
+
+            if expected_type == "photo":
+                selected = next(
+                    (item for item in results if getattr(item, "type", "") == "photo"),
+                    None
+                )
+                if selected is None:
+                    return await safe_edit(
+                        message,
+                        "❌ نتیجهٔ تصویری دریافت نشد. مطمئن شو Worker برای دستور «عکس:» نتیجهٔ photo برمی‌گرداند."
+                    )
+            else:
+                selected = next(
+                    (item for item in results if getattr(item, "type", "") == "article"),
+                    results[0]
+                )
+
+            await client.send_inline_bot_result(
+                chat_id=message.chat.id,
+                query_id=inline_results.query_id,
+                result_id=selected.id
+            )
+            try:
+                await message.delete()
+            except Exception:
+                pass
+        except Exception as exc:
+            print(f"[AtlassAiiBot inline] {type(exc).__name__}: {exc}", flush=True)
+            await safe_edit(
+                message,
+                "❌ ارتباط با @AtlassAiiBot برقرار نشد. بررسی کن ربات Inline Mode داشته باشد، "
+                "Worker فعال باشد و آیدی حساب در ALLOWED_USER_ID درست تنظیم شده باشد."
+            )
+
     @app.on_message(filters.me & filters.command("هوش", prefixes="."))
     async def ai_cmd(client, message):
-        if not has_perm(uid, "p_ai"): return await locked_msg(message)
-        query = " ".join(message.command[1:])
-        if not query: return await safe_edit(message, "🧠 **هوش مصنوعی**\n\nهر سوالی داری بپرس، جواب می‌ده.\n\n🔸 `.هوش [سوال]`")
-        await safe_edit(message, "🧠 **در حال تفکر...**")
-        try:
-            identity_note = "اگه در مورد نام، هویت یا اینکه چه هوش مصنوعی‌ای هستی پرسیدن، بگو اسمت «Atlas Self» هست. حالا به این پیام پاسخ بده: "
-            url = f"https://text.pollinations.ai/prompt/{urllib.parse.quote(identity_note + query)}"
-            res = await asyncio.to_thread(requests.get, url, headers={'User-Agent': 'Mozilla'}, timeout=20)
-            if res.status_code == 200: await safe_edit(message, f"🤖 **پاسخ:**\n\n{res.text}")
-            else: await safe_edit(message, "❌ سرور در دسترس نیست.")
-        except: await safe_edit(message, "❌ خطا در ارتباط.")
+        query = " ".join(message.command[1:]).strip()
+        await _send_atlasai_inline(client, message, query, "article")
+
+    @app.on_message(filters.me & filters.command("عکس", prefixes="."))
+    async def ai_image_cmd(client, message):
+        prompt = " ".join(message.command[1:]).strip()
+        await _send_atlasai_inline(client, message, prompt, "photo")
 
     @app.on_message(filters.me & filters.command("ایدی", prefixes="."))
     async def get_target_id_cmd(client, message):
@@ -1616,15 +1660,11 @@ def register_handlers(app, uid):
             save_db(db)
             await safe_edit(message, "❌ استایل متن خاموش شد.")
 
-    @app.on_message(filters.me & filters.command(["کامنت", "متن"], prefixes="."))
+    @app.on_message(filters.me & filters.command("کامنت", prefixes="."))
     async def first_comment_cmd(client, message):
         if not has_perm(uid, "p_comment"): return await locked_msg(message)
-        parts, s = list(message.command), USER_SETTINGS[uid]
-        if parts[0] == "متن":
-            if len(parts) < 3 or parts[1] != "کامنت":
-                return await safe_edit(message, "📝 **کامنت اول**\\n\\n🔸 `.متن کامنت (متن)`\\n🔸 `.کامنت افزودن @channel`\\n🔸 `.کامنت حذف @channel`")
-            parts = ["کامنت", "متن"] + parts[2:]
-        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\\n\\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\\n\\n🔸 `.متن کامنت (متن)`\\n🔸 `.کامنت افزودن @channel`\\n🔸 `.کامنت حذف @channel`")
+        parts, s = message.command, USER_SETTINGS[uid]
+        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\n\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\n\n🔸 `.کامنت افزودن @channel`\n🔸 `.کامنت متن [متن]`\n🔸 `.کامنت حذف @channel`")
         act, target = parts[1], parts[2].replace("@", "")
 
         def persist_comment_settings():
@@ -1772,12 +1812,7 @@ def register_handlers(app, uid):
     async def auto_commenter(client, message):
         if not has_perm(uid, "p_comment"): return
         s = USER_SETTINGS[uid]
-        try:
-            _comment_db = load_db()
-            _comment_enabled = bool(_comment_db.get(str(uid), {}).get("first_comment_status", True))
-        except Exception:
-            _comment_enabled = True
-        if _comment_enabled and (message.chat.username in s["first_comment_channels"] or str(message.chat.id) in s["first_comment_channels"]):
+        if message.chat.username in s["first_comment_channels"] or str(message.chat.id) in s["first_comment_channels"]:
             try:
                 await asyncio.sleep(2)
                 m = await app.get_discussion_message(message.chat.id, message.id)
@@ -2121,7 +2156,7 @@ def register_handlers(app, uid):
             print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "عکس", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
