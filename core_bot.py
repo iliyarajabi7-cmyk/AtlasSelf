@@ -15,6 +15,7 @@ from pyrogram.errors import FloodWait, UserNotParticipant, AuthKeyUnregistered, 
 import edge_tts
 from gpytranslate import Translator
 from huggingface_hub import HfApi
+from db_users import iter_user_records
 
 
 class _RawEntityAdapter:
@@ -282,6 +283,179 @@ def apply_premium_map_and_keep(raw, emap, original_entities=None):
     return "".join(out), ents
 
 
+def utf16_len(s):
+    return len(str(s).encode("utf-16-le")) // 2
+
+
+def entities_fully_in_prefix(entities, prefix_utf16_len):
+    out = []
+    for e in entities or []:
+        off = getattr(e, "offset", 0)
+        ln = getattr(e, "length", 0)
+        if off >= 0 and off + ln <= prefix_utf16_len:
+            out.append(e)
+    return out
+
+
+def force_join_ident(ch):
+    ident = str((ch or {}).get("link") or (ch or {}).get("username") or "").rstrip("/")
+    if not ident:
+        return None
+    ident = ident.split("/")[-1]
+    if ident.startswith("+") or ident.lower().startswith("joinchat"):
+        return (ch or {}).get("chat_id") or ident
+    if ident.startswith("@"):
+        return ident
+    return f"@{ident}"
+
+
+async def user_missing_force_join(app, sender, channels):
+    for ch in channels or []:
+        ident = force_join_ident(ch)
+        if not ident:
+            return True
+        try:
+            member = await app.get_chat_member(ident, sender)
+            if member.status in (enums.ChatMemberStatus.LEFT, enums.ChatMemberStatus.BANNED):
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def combine_style_and_premium(text, premium_ents, style_type, overlap=True):
+    from pyrogram.types import MessageEntity as PyroMessageEntity
+    ents = list(premium_ents or [])
+    q_len = utf16_len(text)
+    if not style_type or q_len <= 0:
+        return ents
+    if overlap:
+        ents.append(PyroMessageEntity(type=style_type, offset=0, length=q_len))
+        return ents
+    occupied = sorted((e.offset, e.offset + e.length) for e in ents if is_custom_emoji_entity(e))
+    cursor = 0
+    for start, end in occupied:
+        if start > cursor:
+            ents.append(PyroMessageEntity(type=style_type, offset=cursor, length=start - cursor))
+        cursor = max(cursor, end)
+    if cursor < q_len:
+        ents.append(PyroMessageEntity(type=style_type, offset=cursor, length=q_len - cursor))
+    return ents
+
+
+def to_raw_entity(e):
+    t = getattr(e, "type", None)
+    off = getattr(e, "offset", 0)
+    ln = getattr(e, "length", 0)
+    if is_custom_emoji_entity(e) and getattr(e, "custom_emoji_id", None):
+        return raw.types.MessageEntityCustomEmoji(offset=off, length=ln, document_id=int(e.custom_emoji_id))
+    mapping = {
+        enums.MessageEntityType.BOLD: raw.types.MessageEntityBold,
+        enums.MessageEntityType.ITALIC: raw.types.MessageEntityItalic,
+        enums.MessageEntityType.CODE: raw.types.MessageEntityCode,
+        enums.MessageEntityType.STRIKETHROUGH: raw.types.MessageEntityStrike,
+        enums.MessageEntityType.UNDERLINE: raw.types.MessageEntityUnderline,
+        enums.MessageEntityType.TEXT_LINK: raw.types.MessageEntityTextUrl,
+    }
+    spoiler_t = getattr(enums.MessageEntityType, "SPOILER", None)
+    if spoiler_t is not None:
+        mapping[spoiler_t] = getattr(raw.types, "MessageEntitySpoiler", None)
+    bq_t = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
+    if t == bq_t or str(t).endswith("BLOCKQUOTE"):
+        bq_cls = getattr(raw.types, "MessageEntityBlockquote", None)
+        if bq_cls is None:
+            return None
+        try:
+            return bq_cls(offset=off, length=ln, collapsed=False)
+        except TypeError:
+            return bq_cls(offset=off, length=ln)
+    cls = mapping.get(t)
+    if cls is None:
+        return None
+    if t == enums.MessageEntityType.TEXT_LINK:
+        return cls(offset=off, length=ln, url=getattr(e, "url", "") or "")
+    return cls(offset=off, length=ln)
+
+
+async def edit_as_blockquote(message, text, premium_ents):
+    raw_ents = []
+    for e in premium_ents or []:
+        re = to_raw_entity(e)
+        if re is not None:
+            raw_ents.append(re)
+    q_len = utf16_len(text)
+    bq_cls = getattr(raw.types, "MessageEntityBlockquote", None)
+    if bq_cls is not None and q_len > 0:
+        try:
+            raw_ents.append(bq_cls(offset=0, length=q_len, collapsed=False))
+        except TypeError:
+            raw_ents.append(bq_cls(offset=0, length=q_len))
+    try:
+        await message._client.invoke(
+            raw.functions.messages.EditMessage(
+                peer=await message._client.resolve_peer(message.chat.id),
+                id=message.id,
+                message=text,
+                entities=raw_ents,
+                no_webpage=True,
+            )
+        )
+        return True
+    except Exception as e:
+        print(f"[DEBUG] ادیت نقل‌قول شکست خورد: {repr(e)}", flush=True)
+        return False
+
+
+async def edit_text_keep_entities(message, text, entities):
+    try:
+        await message.edit_text(
+            text,
+            entities=entities or None,
+            parse_mode=enums.ParseMode.DISABLED,
+            disable_web_page_preview=True,
+        )
+        return True
+    except Exception:
+        pass
+    raw_ents = []
+    for e in entities or []:
+        re = to_raw_entity(e)
+        if re is not None:
+            raw_ents.append(re)
+    try:
+        await message._client.invoke(
+            raw.functions.messages.EditMessage(
+                peer=await message._client.resolve_peer(message.chat.id),
+                id=message.id,
+                message=text,
+                entities=raw_ents,
+                no_webpage=True,
+            )
+        )
+        return True
+    except Exception as e:
+        print(f"[DEBUG] ادیت با entity شکست خورد: {repr(e)}", flush=True)
+        return False
+
+
+async def remember_last_inline_panel(app, uid, chat_id):
+    try:
+        await asyncio.sleep(0.35)
+        async for m in app.get_chat_history(chat_id, limit=8):
+            vb = getattr(m, "via_bot", None)
+            uname = (getattr(vb, "username", None) or "").lstrip("@").lower() if vb else ""
+            if uname == HELPER_BOT_USERNAME.lower():
+                data = {"chat_id": chat_id, "message_id": m.id}
+                if uid in USER_SETTINGS:
+                    USER_SETTINGS[uid]["last_panel_msg"] = data
+                db = load_db()
+                db.setdefault(str(uid), {})["last_panel_msg"] = data
+                save_db(db)
+                return
+    except Exception:
+        pass
+
+
 def fetch_gold_dollar_toman():
     gold = dollar = None
     try:
@@ -441,8 +615,46 @@ async def background_tasks(app, uid):
                 settings["always_online_status"] = db_u["always_online_status"]
             if "muted_users" in db_u:
                 settings["muted_users"] = {int(cid): {int(uid2): info for uid2, info in users.items()} for cid, users in db_u["muted_users"].items()}
+            if "last_panel_msg" in db_u:
+                settings["last_panel_msg"] = db_u["last_panel_msg"]
 
             USER_SETTINGS[uid] = settings
+
+            checks = db.get("fj_live_checks") or {}
+            fj_changed = False
+            for key, item in list(checks.items()):
+                if not isinstance(item, dict):
+                    continue
+                if time.time() - float(item.get("ts") or 0) > 60:
+                    checks.pop(key, None)
+                    fj_changed = True
+                    continue
+                if item.get("status") != "pending":
+                    continue
+                try:
+                    owner_s, visitor_s = str(key).split(":", 1)
+                    if int(owner_s) != uid:
+                        continue
+                    visitor = int(visitor_s)
+                except Exception:
+                    continue
+                missing = await user_missing_force_join(app, visitor, settings.get("force_join_channels") or [])
+                item["status"] = "not_joined" if missing else "joined"
+                fj_changed = True
+            if fj_changed:
+                db["fj_live_checks"] = checks
+                save_db(db)
+
+            close_at = db_u.get("panel_close_at")
+            if close_at and time.time() >= float(close_at):
+                loc = db_u.get("last_panel_msg") or settings.get("last_panel_msg")
+                if loc:
+                    try:
+                        await app.delete_messages(int(loc["chat_id"]), int(loc["message_id"]))
+                    except Exception:
+                        pass
+                db_u.pop("panel_close_at", None)
+                save_db(db)
 
             if settings.get("always_online_status"):
                 last_online = settings.get("last_online_ping", 0)
@@ -539,12 +751,12 @@ def register_handlers(app, uid):
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
             "monshi_status": db_initial.get("monshi_status", False), "monshi_text": db_initial.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹"), "monshi_delay": db_initial.get("monshi_delay", 60), "monshi_cache": {}, "monshi_entities": deserialize_message_entities(db_initial.get("monshi_entities", [])),
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
-            "first_comment_channels": set(db_initial.get("first_comment_channels", [])), "first_comment_text": db_initial.get("first_comment_text", "اول! 🚀"), "first_comment_entities": db_initial.get("first_comment_entities", []),
+            "first_comment_channels": set(db_initial.get("first_comment_channels", [])), "first_comment_text": db_initial.get("first_comment_text", "اول! 🚀"), "first_comment_entities": db_initial.get("first_comment_entities", []), "first_comment_status": db_initial.get("first_comment_status", True), "last_panel_msg": db_initial.get("last_panel_msg"),
             "premium_emoji_status": db_initial.get("premium_emoji_status", False),
             "premium_emoji_map": db_initial.get("premium_emoji_map", {})
         }
 
-    async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT, brand=True, quote=True):
+    async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT, brand=True, quote=True, brand_newline=False):
         text = str(text)
         if text.startswith(("⏳", "🔍", "🧠 در حال")):
             try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
@@ -553,8 +765,13 @@ def register_handlers(app, uid):
         command_lines = re.findall(r'(?m)^\s*(?:🔸|🎨|⌨️|🔗|❌|🗑|🧹|✅)\s*`?\.[\wآ-ی‌]+', text)
         if command_lines:
             brand = False
-        if brand and not text.rstrip().endswith("| AtlasSelf"):
-            text = text.rstrip() + " | AtlasSelf"
+        if brand:
+            stripped = text.rstrip()
+            if brand_newline:
+                if not stripped.endswith("AtlasSelf"):
+                    text = stripped + "\nAtlasSelf"
+            elif not stripped.endswith("| AtlasSelf"):
+                text = stripped + " | AtlasSelf"
         try:
             if quote:
                 plain = text.replace("**", "").replace("__", "").replace("`", "")
@@ -582,7 +799,7 @@ def register_handlers(app, uid):
         ".اکشن": "p_action", ".منشی": "p_monshi", ".فیلترکلمات": "p_filter",
         ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall",
         ".سین‌زن": "p_readall", ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
-        ".سکوت": "p_mute", ".هوش": "p_ai", ".کیوار": "p_qr", ".پروفایل": "p_profile",
+        ".هوش": "p_ai", ".کیوار": "p_qr", ".پروفایل": "p_profile",
         ".ترجمه": "p_translate", ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
         ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi", ".زماندار": "p_schedule",
         ".ایموجی پریمیوم": "p_premium_emoji", ".ماشین حساب": "calc_main"
@@ -609,6 +826,7 @@ def register_handlers(app, uid):
                 return
             await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
             await message.delete()
+            asyncio.create_task(remember_last_inline_panel(app, uid, message.chat.id))
             raise StopPropagation
         except StopPropagation:
             raise
@@ -627,6 +845,7 @@ def register_handlers(app, uid):
             if not results.results: return await safe_edit(message, "❌ ارتباط با ربات پنل برقرار نشد. لطفاً مجدداً امتحان کنید.")
             await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
             await message.delete()
+            asyncio.create_task(remember_last_inline_panel(app, uid, message.chat.id))
         except Exception as e:
             print(f"🔴 [PANEL-CMD] خطا برای {uid}: {repr(e)}", flush=True)
             await safe_edit(message, "⚠️ خطای ارتباطی! لطفاً لحظاتی بعد دوباره امتحان کنید.")
@@ -1277,29 +1496,29 @@ def register_handlers(app, uid):
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
                         out += f"{emoji} **{c_name}:** `{p:,.0f}` تومان\n"
                     except: pass
-                await safe_edit(message, out)
+                await safe_edit(message, out, brand_newline=True)
             elif cmd == "دلار":
                 if dollar_price:
-                    await safe_edit(message, f"💵 **قیمت لحظه‌ای دلار:**\n`{dollar_price:,.0f}` تومان")
+                    await safe_edit(message, f"💵 **قیمت لحظه‌ای دلار:**\n`{dollar_price:,.0f}` تومان", brand_newline=True)
                 else:
-                    await safe_edit(message, "❌ اطلاعات قیمت دلار در حال حاضر در دسترس نیست.")
+                    await safe_edit(message, "❌ اطلاعات قیمت دلار در حال حاضر در دسترس نیست.", brand_newline=True)
             elif cmd == "طلا":
                 if gold_price:
-                    await safe_edit(message, f"🪙 **قیمت لحظه‌ای طلا (گرم ۱۸ عیار):**\n`{gold_price:,.0f}` تومان")
+                    await safe_edit(message, f"🪙 **قیمت لحظه‌ای طلا (گرم ۱۸ عیار):**\n`{gold_price:,.0f}` تومان", brand_newline=True)
                 else:
                     try:
                         p = float(data['XAUTMN']['stats']['lastPrice'])
-                        await safe_edit(message, f"🪙 **قیمت لحظه‌ای طلا:**\n`{p:,.0f}` تومان")
+                        await safe_edit(message, f"🪙 **قیمت لحظه‌ای طلا:**\n`{p:,.0f}` تومان", brand_newline=True)
                     except:
-                        await safe_edit(message, "❌ اطلاعات قیمت طلا در حال حاضر در دسترس نیست.")
+                        await safe_edit(message, "❌ اطلاعات قیمت طلا در حال حاضر در دسترس نیست.", brand_newline=True)
             else:
                 if cmd in coins:
                     sym, emoji = coins[cmd]
                     try:
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
-                        await safe_edit(message, f"{emoji} **قیمت لحظه‌ای {cmd}:**\n`{p:,.0f}` تومان")
-                    except: await safe_edit(message, "❌ اطلاعات قیمت در حال حاضر در دسترس نیست.")
-        except: await safe_edit(message, "❌ خطا در دریافت قیمت‌ها. لطفاً دوباره تلاش کنید.")
+                        await safe_edit(message, f"{emoji} **قیمت لحظه‌ای {cmd}:**\n`{p:,.0f}` تومان", brand_newline=True)
+                    except: await safe_edit(message, "❌ اطلاعات قیمت در حال حاضر در دسترس نیست.", brand_newline=True)
+        except: await safe_edit(message, "❌ خطا در دریافت قیمت‌ها. لطفاً دوباره تلاش کنید.", brand_newline=True)
 
     @app.on_message(filters.me & filters.command("ترجمه", prefixes="."))
     async def translate_text(client, message):
@@ -1940,22 +2159,13 @@ def register_handlers(app, uid):
 
             if (has_perm(uid, "p_forcejoin") and mtype == enums.ChatType.PRIVATE and sender
                     and s.get("force_join_status") and s.get("force_join_channels")):
-                not_joined = False
-                for ch in s["force_join_channels"]:
-                    ident = ch.get("link", "").rstrip("/").split("/")[-1]
-                    ident = ident if ident.startswith("@") else f"@{ident}"
-                    try:
-                        member = await app.get_chat_member(ident, sender)
-                        if member.status in (enums.ChatMemberStatus.LEFT, enums.ChatMemberStatus.BANNED):
-                            not_joined = True; break
-                    except Exception:
-                        not_joined = True; break
+                not_joined = await user_missing_force_join(app, sender, s.get("force_join_channels"))
                 if not_joined:
                     try: await message.delete()
                     except: pass
                     try:
                         labels = "|".join(f"{c['label']}::{c['link']}" for c in s["force_join_channels"])
-                        results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fj_gate|{uid}|{labels}")
+                        results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fj_gate|{sender}|{uid}|{labels}")
                         if results.results:
                             await app.send_inline_bot_result(cid, results.query_id, results.results[0].id)
                     except: pass
@@ -2412,28 +2622,35 @@ def register_handlers(app, uid):
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
-        txt = message.text
+        txt = message.text or ""
         emap = s.get("premium_emoji_map") or {}
-
-        # --- 🆕 حالت «تدریجی»: حرف به حرف ادیت میشه، جدا از مسیر ایموجی پریمیوم/سایر حالت‌ها ---
-        if has_perm(uid, "p_textmode") and m == "تدریجی" and not txt.startswith((".", "/")):
-            for i in range(1, len(txt) + 1):
-                try:
-                    await message.edit_text(txt[:i], disable_web_page_preview=True)
-                except FloodWait as fw:
-                    await asyncio.sleep(fw.value)
-                    try: await message.edit_text(txt[:i], disable_web_page_preview=True)
-                    except: pass
-                except:
-                    pass  # مثلاً وقتی متن جدید (بعد از trim فضای خالی) با نسخه‌ی قبلی یکیه؛ رد می‌شیم به کاراکتر بعدی
-                await asyncio.sleep(0.4)
-            return
-
         map_for_send = emap if s.get("premium_emoji_status") else {}
         txt2, premium_ents = apply_premium_map_and_keep(txt, map_for_send, message.entities)
         apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
         mapping_changed = bool(map_for_send) and txt2 != txt
         is_premium_acc = s.get("is_real_premium", False)
+
+        from pyrogram.types import MessageEntity as PyroMessageEntity
+
+        # --- حالت تدریجی: حرف به حرف، با حفظ ایموجی پریمیوم ---
+        if apply_mode and m == "تدریجی":
+            for i in range(1, len(txt2) + 1):
+                prefix = txt2[:i]
+                prefix_ents = entities_fully_in_prefix(premium_ents, utf16_len(prefix))
+                try:
+                    ok = await edit_text_keep_entities(message, prefix, prefix_ents)
+                    if not ok:
+                        await message.edit_text(prefix, disable_web_page_preview=True)
+                except FloodWait as fw:
+                    await asyncio.sleep(fw.value)
+                    try:
+                        await edit_text_keep_entities(message, prefix, prefix_ents)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+                await asyncio.sleep(0.4)
+            return
 
         # بدون حالت متن: اکانت غیرپرمیوم همچنان از ربات برای نمایش واقعی ایموجی پریمیوم استفاده می‌کنه
         if mapping_changed and not apply_mode and not is_premium_acc:
@@ -2449,27 +2666,32 @@ def register_handlers(app, uid):
                 except Exception:
                     pass
 
-        from pyrogram.types import MessageEntity as PyroMessageEntity
-        q_len = len(txt2.encode("utf-16-le")) // 2
+        q_len = utf16_len(txt2)
 
         if apply_mode:
             if m == "نقل‌قول":
-                bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
-                if bq_type is not None:
-                    try:
-                        await message.edit_text(
-                            txt2,
-                            entities=list(premium_ents) + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
-                            parse_mode=enums.ParseMode.DISABLED,
-                            disable_web_page_preview=True
-                        )
-                        return
-                    except Exception as e:
-                        print(f"[DEBUG] روش entity برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
+                if await edit_as_blockquote(message, txt2, premium_ents):
+                    return
+                raw_u = txt2.encode("utf-16-le")
+                parts_html, cursor = [], 0
+                for e in sorted((premium_ents or []), key=lambda x: x.offset):
+                    start, length = e.offset, e.length
+                    if start < cursor:
+                        continue
+                    before = raw_u[cursor * 2:start * 2].decode("utf-16-le", errors="ignore")
+                    parts_html.append(html.escape(before))
+                    fb = raw_u[start * 2:(start + length) * 2].decode("utf-16-le", errors="ignore")
+                    cid = getattr(e, "custom_emoji_id", None)
+                    if cid:
+                        parts_html.append(f'<tg-emoji emoji-id="{cid}">{html.escape(fb)}</tg-emoji>')
+                    else:
+                        parts_html.append(html.escape(fb))
+                    cursor = start + length
+                parts_html.append(html.escape(raw_u[cursor * 2:].decode("utf-16-le", errors="ignore")))
                 try:
-                    await message.edit_text(f"<blockquote>{txt2}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
+                    await message.edit_text(f"<blockquote>{''.join(parts_html)}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
                 except Exception as e2:
-                    print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
+                    print(f"[DEBUG] فال‌بک HTML نقل‌قول شکست خورد: {repr(e2)}", flush=True)
                 return
 
             mode_entity_type = {
@@ -2481,27 +2703,29 @@ def register_handlers(app, uid):
                 "اسپویلر": getattr(enums.MessageEntityType, "SPOILER", None),
             }.get(m)
 
-            entities = list(premium_ents)
-            if mode_entity_type is not None:
-                entities.append(PyroMessageEntity(type=mode_entity_type, offset=0, length=q_len))
-            elif m == "link":
+            if m == "link":
+                entities = list(premium_ents)
                 entities.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=0, length=q_len, url=s.get("text_link", "")))
-            elif m == "اسپویلر":
-                try: await message.edit_text(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
-                except: pass
+                await edit_text_keep_entities(message, txt2, entities)
                 return
 
-            try:
-                await message.edit_text(txt2, entities=entities if entities else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
-            except Exception as e:
-                print(f"[DEBUG] خطا در حالت متن ({m}): {e}", flush=True)
+            if mode_entity_type is not None:
+                overlap = m != "مونو"
+                entities = combine_style_and_premium(txt2, premium_ents, mode_entity_type, overlap=overlap)
+                if not await edit_text_keep_entities(message, txt2, entities):
+                    print(f"[DEBUG] خطا در حالت متن ({m})", flush=True)
+                return
+
+            if m == "اسپویلر":
+                try:
+                    await message.edit_text(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
+                except Exception:
+                    pass
             return
 
         if mapping_changed and premium_ents:
-            try:
-                await message.edit_text(txt2, entities=premium_ents, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
-            except Exception as e:
-                print(f"[DEBUG] خطا در تبدیل ایموجی پریمیوم از خود اکانت: {e}", flush=True)
+            if not await edit_text_keep_entities(message, txt2, premium_ents):
+                print(f"[DEBUG] خطا در تبدیل ایموجی پریمیوم از خود اکانت", flush=True)
 
 running_clients = {}
 bg_tasks = {}  
@@ -2521,9 +2745,7 @@ async def main():
             needs_save = False
             now_ts = int(time.time())
 
-            for uid_str, data in list(db.items()):
-                if uid_str in ["config", "reseller_market"]: continue
-                uid = int(uid_str)
+            for uid_str, uid, data in iter_user_records(db):
                 status = data.get("status", "inactive")
 
                 if "mah_balance" not in data:
@@ -2559,9 +2781,7 @@ async def main():
 
             if needs_save: save_db(db)
 
-            for uid_str, data in list(db.items()):
-                if uid_str in ["config", "reseller_market"]: continue
-                uid = int(uid_str)
+            for uid_str, uid, data in iter_user_records(db):
                 if data.get("status") == "active":
                     if uid not in running_clients:
                         session_string = data.get("session")
