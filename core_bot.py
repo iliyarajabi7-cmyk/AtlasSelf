@@ -15,7 +15,6 @@ from pyrogram.errors import FloodWait, UserNotParticipant, AuthKeyUnregistered, 
 import edge_tts
 from gpytranslate import Translator
 from huggingface_hub import HfApi
-from db_users import iter_user_records
 
 
 class _RawEntityAdapter:
@@ -2745,7 +2744,9 @@ async def main():
             needs_save = False
             now_ts = int(time.time())
 
-            for uid_str, uid, data in iter_user_records(db):
+            for uid_str, data in list(db.items()):
+                if uid_str in ["config", "reseller_market"]: continue
+                uid = int(uid_str)
                 status = data.get("status", "inactive")
 
                 if "mah_balance" not in data:
@@ -2781,7 +2782,9 @@ async def main():
 
             if needs_save: save_db(db)
 
-            for uid_str, uid, data in iter_user_records(db):
+            for uid_str, data in list(db.items()):
+                if uid_str in ["config", "reseller_market"]: continue
+                uid = int(uid_str)
                 if data.get("status") == "active":
                     if uid not in running_clients:
                         session_string = data.get("session")
