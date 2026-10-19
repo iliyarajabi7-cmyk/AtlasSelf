@@ -168,6 +168,139 @@ def compose_with_entities(segments):
     ents.sort(key=lambda e: e.offset)
     return "".join(out), ents
 
+
+def is_custom_emoji_entity(e):
+    t = getattr(e, "type", None)
+    return t == enums.MessageEntityType.CUSTOM_EMOJI or str(t).endswith("CUSTOM_EMOJI")
+
+
+def serialize_message_entities(entities):
+    out = []
+    for e in entities or []:
+        item = {
+            "offset": getattr(e, "offset", 0),
+            "length": getattr(e, "length", 0),
+            "type": str(getattr(e, "type", "")).split(".")[-1],
+        }
+        if getattr(e, "custom_emoji_id", None):
+            item["custom_emoji_id"] = e.custom_emoji_id
+        if getattr(e, "url", None):
+            item["url"] = e.url
+        out.append(item)
+    return out
+
+
+def deserialize_message_entities(raw_list):
+    from pyrogram.types import MessageEntity as PyroMessageEntity
+    ents = []
+    for item in raw_list or []:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type") or "CUSTOM_EMOJI")
+        ent_type = getattr(enums.MessageEntityType, type_name, enums.MessageEntityType.CUSTOM_EMOJI)
+        kwargs = {"type": ent_type, "offset": int(item.get("offset", 0)), "length": int(item.get("length", 0))}
+        if item.get("custom_emoji_id"):
+            kwargs["custom_emoji_id"] = int(item["custom_emoji_id"])
+        if item.get("url"):
+            kwargs["url"] = item["url"]
+        try:
+            ents.append(PyroMessageEntity(**kwargs))
+        except Exception:
+            continue
+    return ents
+
+
+def person_display_name(chat_or_user):
+    if not chat_or_user:
+        return ""
+    first = getattr(chat_or_user, "first_name", None) or ""
+    last = getattr(chat_or_user, "last_name", None) or ""
+    title = getattr(chat_or_user, "title", None) or ""
+    return " ".join(x for x in (first, last) if x).strip() or title or ""
+
+
+def apply_premium_map_and_keep(raw, emap, original_entities=None):
+    """ایموجی‌های پریمیوم موجود رو نگه می‌داره و تریگرهای ثبت‌شده رو با ایموجی پریمیوم جایگزین می‌کنه."""
+    from pyrogram.types import MessageEntity as PyroMessageEntity
+    raw = raw or ""
+    u16_to_i = {}
+    pos = 0
+    for i, ch in enumerate(raw):
+        u16_to_i[pos] = i
+        pos += len(ch.encode("utf-16-le")) // 2
+    u16_to_i[pos] = len(raw)
+
+    ce_at = {}
+    for e in original_entities or []:
+        if not is_custom_emoji_entity(e):
+            continue
+        start_u, end_u = e.offset, e.offset + e.length
+        if start_u in u16_to_i and end_u in u16_to_i:
+            ce_at[u16_to_i[start_u]] = (u16_to_i[end_u], e.custom_emoji_id)
+
+    out, ents = [], []
+    i, n, utf16_pos = 0, len(raw), 0
+    while i < n:
+        if i in ce_at:
+            end, eid = ce_at[i]
+            chunk = raw[i:end]
+            clen = len(chunk.encode("utf-16-le")) // 2
+            ents.append(PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=utf16_pos, length=clen, custom_emoji_id=int(eid)))
+            out.append(chunk)
+            utf16_pos += clen
+            i = end
+            continue
+        matched = False
+        for trigger, info in (emap or {}).items():
+            if not trigger or not raw.startswith(trigger, i):
+                continue
+            if any(ch.isalpha() for ch in trigger):
+                before_ok = (i == 0) or raw[i - 1].isspace()
+                after_idx = i + len(trigger)
+                after_ok = (after_idx >= n) or raw[after_idx].isspace()
+                if not (before_ok and after_ok):
+                    continue
+            eid = info.get("id")
+            fb = info.get("fallback") or trigger
+            if eid:
+                fb_len = len(str(fb).encode("utf-16-le")) // 2
+                ents.append(PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=utf16_pos, length=fb_len, custom_emoji_id=int(eid)))
+                out.append(fb)
+                utf16_pos += fb_len
+            else:
+                out.append(trigger)
+                utf16_pos += len(trigger.encode("utf-16-le")) // 2
+            i += len(trigger)
+            matched = True
+            break
+        if matched:
+            continue
+        ch = raw[i]
+        out.append(ch)
+        utf16_pos += len(ch.encode("utf-16-le")) // 2
+        i += 1
+    return "".join(out), ents
+
+
+def fetch_gold_dollar_toman():
+    gold = dollar = None
+    try:
+        r = requests.get("https://call.tgju.org/ajax.json", headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        cur = (r.json() or {}).get("current") or {}
+
+        def parse_rial_to_toman(key):
+            p = (cur.get(key) or {}).get("p")
+            if not p:
+                return None
+            n = int(str(p).replace(",", "").replace("٬", "").replace(" ", ""))
+            return n // 10
+
+        dollar = parse_rial_to_toman("price_dollar_rl")
+        gold = parse_rial_to_toman("geram18")
+    except Exception:
+        pass
+    return gold, dollar
+
 async def sweep_read_category(app, cat):
     count = 0
     try:
@@ -258,6 +391,12 @@ async def background_tasks(app, uid):
                 settings["text_mode"] = db_u["text_mode"]
             if "monshi_status" in db_u:
                 settings["monshi_status"] = db_u["monshi_status"]
+            if "monshi_text" in db_u:
+                settings["monshi_text"] = db_u["monshi_text"]
+            if "monshi_delay" in db_u:
+                settings["monshi_delay"] = db_u["monshi_delay"]
+            if "monshi_entities" in db_u:
+                settings["monshi_entities"] = deserialize_message_entities(db_u["monshi_entities"])
             if "tabchi_status" in db_u:
                 settings["tabchi_status"] = db_u["tabchi_status"]
             if "tabchi_banners" in db_u:
@@ -268,6 +407,8 @@ async def background_tasks(app, uid):
                 settings["locks"]["pv"] = db_u["locks_pv"]
             if "locks_pv_exceptions" in db_u:
                 settings["locks"]["pv_exceptions"] = set(db_u["locks_pv_exceptions"])
+            if "locks_pv_exception_names" in db_u:
+                settings["locks"]["exception_names"] = db_u["locks_pv_exception_names"]
             if "locks_pv_types" in db_u:
                 settings["locks"]["pv_types"] = db_u["locks_pv_types"]
             if "auto_react" in db_u:
@@ -392,11 +533,11 @@ def register_handlers(app, uid):
                 "group": {"delete": False, "edit": False, "ttl": False}
             },
             "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
-            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
+            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "exception_names": db_initial.get("locks_pv_exception_names", {}), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
             "global_filter_words": set(db_initial.get("global_filter_words", [])), "filter_status": db_initial.get("filter_status", False),
             "auto_seen": db_initial.get("auto_seen", {}),
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
-            "monshi_status": False, "monshi_text": "سلام! در اسرع وقت پاسخ می‌دهم. 🌹", "monshi_delay": 60, "monshi_cache": {},
+            "monshi_status": db_initial.get("monshi_status", False), "monshi_text": db_initial.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹"), "monshi_delay": db_initial.get("monshi_delay", 60), "monshi_cache": {}, "monshi_entities": deserialize_message_entities(db_initial.get("monshi_entities", [])),
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
             "first_comment_channels": set(db_initial.get("first_comment_channels", [])), "first_comment_text": db_initial.get("first_comment_text", "اول! 🚀"), "first_comment_entities": db_initial.get("first_comment_entities", []),
             "premium_emoji_status": db_initial.get("premium_emoji_status", False),
@@ -930,6 +1071,7 @@ def register_handlers(app, uid):
                             adjusted.append(ent)
                     if adjusted: s["monshi_entities"] = adjusted
             db[str(uid)]["monshi_text"] = s["monshi_text"]
+            db[str(uid)]["monshi_entities"] = serialize_message_entities(s.get("monshi_entities"))
             save_db(db)
             await safe_edit(message, "✅ متن منشی آپدیت شد.")
         elif act == "تایم" and len(parts) >= 3 and parts[2].isdigit():
@@ -1088,14 +1230,17 @@ def register_handlers(app, uid):
             except FloodWait as e: await asyncio.sleep(e.value)
             except: break
 
-    @app.on_message(filters.me & filters.command(["ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا"], prefixes="."))
+    @app.on_message(filters.me & filters.command(["ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "دلار", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا"], prefixes="."))
     async def crypto_price(client, message):
         if not has_perm(uid, "p_crypto"): return await locked_msg(message)
         cmd = message.command[0]
         await safe_edit(message, "⏳ در حال دریافت قیمت‌ها...")
         try:
-            res = await asyncio.to_thread(requests.get, "https://api.wallex.ir/v1/markets", headers={'User-Agent': 'Mozilla'}, timeout=10)
-            data = res.json()['result']['symbols']
+            def _fetch_prices():
+                res = requests.get("https://api.wallex.ir/v1/markets", headers={'User-Agent': 'Mozilla'}, timeout=10)
+                gold_p, dollar_p = fetch_gold_dollar_toman()
+                return res.json()['result']['symbols'], gold_p, dollar_p
+            data, gold_price, dollar_price = await asyncio.to_thread(_fetch_prices)
             
             coins = {
                 "تتر": ("USDT", "💵"), "بیتکوین": ("BTC", "🪙"), "اتریوم": ("ETH", "💎"),
@@ -1118,13 +1263,35 @@ def register_handlers(app, uid):
             }
             
             if cmd == "ارز":
-                out = "💰 **قیمت لحظه‌ای بیش از ۵۰ ارز و کریپتو:**\n(برای قیمت تکی، نام ارز رو به‌عنوان دستور بفرست، مثال: `.تون`)\n\n"
+                out = "💰 **قیمت لحظه‌ای طلا، دلار و بیش از ۵۰ ارز:**\n(برای قیمت تکی، نام ارز رو به‌عنوان دستور بفرست، مثال: `.دلار` `.طلا` `.تون`)\n\n"
+                if gold_price:
+                    out += f"🪙 **طلا (گرم ۱۸ عیار):** `{gold_price:,.0f}` تومان\n"
+                if dollar_price:
+                    out += f"💵 **دلار:** `{dollar_price:,.0f}` تومان\n"
+                if gold_price or dollar_price:
+                    out += "\n"
                 for c_name, (sym, emoji) in coins.items():
+                    if c_name == "طلا":
+                        continue
                     try:
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
                         out += f"{emoji} **{c_name}:** `{p:,.0f}` تومان\n"
                     except: pass
                 await safe_edit(message, out)
+            elif cmd == "دلار":
+                if dollar_price:
+                    await safe_edit(message, f"💵 **قیمت لحظه‌ای دلار:**\n`{dollar_price:,.0f}` تومان")
+                else:
+                    await safe_edit(message, "❌ اطلاعات قیمت دلار در حال حاضر در دسترس نیست.")
+            elif cmd == "طلا":
+                if gold_price:
+                    await safe_edit(message, f"🪙 **قیمت لحظه‌ای طلا (گرم ۱۸ عیار):**\n`{gold_price:,.0f}` تومان")
+                else:
+                    try:
+                        p = float(data['XAUTMN']['stats']['lastPrice'])
+                        await safe_edit(message, f"🪙 **قیمت لحظه‌ای طلا:**\n`{p:,.0f}` تومان")
+                    except:
+                        await safe_edit(message, "❌ اطلاعات قیمت طلا در حال حاضر در دسترس نیست.")
             else:
                 if cmd in coins:
                     sym, emoji = coins[cmd]
@@ -1333,6 +1500,89 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["force_join_channels"] = new_channels
             return await safe_edit(message, f"🗑 «{target}» از لیست عضویت اجباری حذف شد.")
 
+        if len(message.command) >= 2 and message.command[1] == "استثنا":
+            if not has_perm(uid, "p_locks"): return await locked_msg(message)
+            s = USER_SETTINGS[uid]["locks"]
+            names = s.setdefault("exception_names", {})
+            target = " ".join(message.command[2:]).strip().replace("@", "") if len(message.command) >= 3 else ""
+            reply_user = message.reply_to_message.from_user if message.reply_to_message and message.reply_to_message.from_user else None
+            if not target and not reply_user:
+                return await safe_edit(message, "🗑 **حذف استثنا**\n\n🔸 `.حذف استثنا [نام یا یوزرنیم یا آیدی]`\nیا روی پیام همون فرد ریپلای کن و `.حذف استثنا` بزن.")
+
+            resolved = None
+            if reply_user:
+                resolved = reply_user.id
+            else:
+                for e in list(s["pv_exceptions"]):
+                    if str(e) == target or (target.isdigit() and str(e) == str(int(target))):
+                        resolved = e
+                        break
+                if resolved is None:
+                    for eid, name in list(names.items()):
+                        if str(name).strip() == target or str(name).replace(" ", "") == target.replace(" ", ""):
+                            for e in list(s["pv_exceptions"]):
+                                if str(e) == str(eid):
+                                    resolved = e
+                                    break
+                            if resolved is not None:
+                                break
+                if resolved is None:
+                    try:
+                        chat = await app.get_chat(int(target) if target.isdigit() else target)
+                        resolved = chat.id
+                    except Exception:
+                        resolved = int(target) if target.isdigit() else None
+
+            in_list = resolved in s["pv_exceptions"] or str(resolved) in {str(x) for x in s["pv_exceptions"]}
+            if resolved is None or not in_list:
+                return await safe_edit(message, "❌ این فرد در لیست استثنا نیست.")
+            shown = names.get(str(resolved)) or person_display_name(reply_user) or target or str(resolved)
+            s["pv_exceptions"] = {e for e in s["pv_exceptions"] if str(e) != str(resolved)}
+            names.pop(str(resolved), None)
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            db[str(uid)]["locks_pv_exceptions"] = list(s["pv_exceptions"])
+            db[str(uid)]["locks_pv_exception_names"] = names
+            save_db(db)
+            return await safe_edit(message, f"🗑 `{shown}` از لیست استثنا حذف شد.")
+
+        if len(message.command) >= 2 and message.command[1] == "ایموجی":
+            if not has_perm(uid, "p_premium_emoji"): return await locked_msg(message)
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            emap = db[str(uid)].get("premium_emoji_map", {}) or {}
+            ids = set()
+            for src in (message, message.reply_to_message):
+                if src and src.entities:
+                    for ent in src.entities:
+                        if is_custom_emoji_entity(ent) and ent.custom_emoji_id:
+                            ids.add(str(ent.custom_emoji_id))
+            target = " ".join(message.command[2:]).strip() if len(message.command) >= 3 else ""
+            if not target and not ids:
+                return await safe_edit(message, "🗑 **حذف ایموجی**\n\n🔸 `.حذف ایموجی [ایموجی عادی یا پریمیوم]`")
+
+            new_map, removed = {}, []
+            for trg, info in emap.items():
+                drop = False
+                if target and (trg == target or str(info.get("fallback") or "") == target):
+                    drop = True
+                if str(info.get("id") or "") in ids:
+                    drop = True
+                if drop:
+                    removed.append(trg)
+                else:
+                    new_map[trg] = info
+            if not removed:
+                return await safe_edit(message, "❌ این ایموجی در لیست ثبت‌شده نبود.")
+            db[str(uid)]["premium_emoji_map"] = new_map
+            if not new_map:
+                db[str(uid)]["premium_emoji_status"] = False
+            save_db(db)
+            USER_SETTINGS[uid]["premium_emoji_map"] = new_map
+            if not new_map:
+                USER_SETTINGS[uid]["premium_emoji_status"] = False
+            return await safe_edit(message, f"🗑 {len(removed)} ایموجی از لیست حذف شد.")
+
         if len(message.command) >= 3 and message.command[1] == "اسپم":
             if not has_perm(uid, "p_spam"): return await locked_msg(message)
             spam_num = message.command[2]
@@ -1366,7 +1616,7 @@ def register_handlers(app, uid):
     async def locks_cmd(client, message):
         if not has_perm(uid, "p_locks"): return await locked_msg(message)
         parts, s = message.command, USER_SETTINGS[uid]["locks"]
-        if len(parts) < 2: return await safe_edit(message, "🔐 **قفل‌های امنیتی**\n\n🔸 `.قفل پیوی روشن/خاموش` (پیوی رو کاملاً می‌بنده؛ پیام هرکسی جز افراد استثنا فوراً پاک میشه)\n🔸 `.قفل پیوی یوزرنیم روشن` (فقط پیام‌های حاوی یوزرنیم پاک میشه)\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n🔸 `.قفل [لینک/عکس/فوروارد/یوزرنیم/ویدیو] روشن/خاموش` (مخصوص گروه)")
+        if len(parts) < 2: return await safe_edit(message, "🔐 **قفل‌های امنیتی**\n\n🔸 `.قفل پیوی روشن/خاموش` (پیوی رو کاملاً می‌بنده؛ پیام هرکسی جز افراد استثنا فوراً پاک میشه)\n🔸 `.قفل پیوی یوزرنیم روشن` (فقط پیام‌های حاوی یوزرنیم پاک میشه)\n🔸 `.افزودن استثنا [یوزرنیم یا آیدی عددی]`\n🔸 `.حذف استثنا [نام یا یوزرنیم یا آیدی]`\n🔸 `.قفل [لینک/عکس/فوروارد/یوزرنیم/ویدیو] روشن/خاموش` (مخصوص گروه)")
         if parts[1] == "پیوی":
             if len(parts) == 3:
                 s["pv"] = (parts[2] == "روشن")
@@ -1419,17 +1669,22 @@ def register_handlers(app, uid):
             )
         target = parts[2].replace("@", "")
         s = USER_SETTINGS[uid]["locks"]
+        shown_name = target
         try:
             chat = await app.get_chat(target if not target.isdigit() else int(target))
             resolved = chat.id
+            shown_name = person_display_name(chat) or (f"@{chat.username}" if getattr(chat, "username", None) else target)
         except Exception:
             resolved = int(target) if target.isdigit() else target
         s["pv_exceptions"].add(resolved)
+        names = s.setdefault("exception_names", {})
+        names[str(resolved)] = shown_name
         db = load_db()
         if str(uid) not in db: db[str(uid)] = {}
         db[str(uid)]["locks_pv_exceptions"] = list(s["pv_exceptions"])
+        db[str(uid)]["locks_pv_exception_names"] = names
         save_db(db)
-        await safe_edit(message, f"✅ `{target}` به لیست استثناهای قفل پیوی اضافه شد.")
+        await safe_edit(message, f"✅ `{shown_name}` به لیست استثناهای قفل پیوی اضافه شد.")
 
     @app.on_message(filters.me & filters.command("فیلتر", prefixes="."))
     async def filter_cmd(client, message):
@@ -1822,10 +2077,28 @@ def register_handlers(app, uid):
         cid = message.chat.id
         if time.time() - s["monshi_cache"].get(cid, 0) >= s["monshi_delay"]:
             try:
-                if s.get("monshi_entities"):
-                    await message.reply_text(s["monshi_text"], entities=s["monshi_entities"], parse_mode=enums.ParseMode.DISABLED)
-                else:
-                    await message.reply_text(s["monshi_text"])
+                text = s.get("monshi_text") or ""
+                ents = s.get("monshi_entities") or []
+                emap = s.get("premium_emoji_map") or {} if s.get("premium_emoji_status") else {}
+                text, mapped_ents = apply_premium_map_and_keep(text, emap, ents)
+                if mapped_ents:
+                    ents = mapped_ents
+                has_ce = any(is_custom_emoji_entity(e) or getattr(e, "custom_emoji_id", None) for e in ents)
+                sent = False
+                if has_ce and not s.get("is_real_premium", False):
+                    try:
+                        ent_str = "~".join(f"{e.offset},{e.length},{e.custom_emoji_id}" for e in ents if getattr(e, "custom_emoji_id", None))
+                        results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"raw_ent|{ent_str}|{text}")
+                        if results.results:
+                            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=message.id)
+                            sent = True
+                    except Exception as e:
+                        print(f"[DEBUG] منشی از طریق ربات ارسال نشد: {repr(e)}", flush=True)
+                if not sent:
+                    if ents:
+                        await message.reply_text(text, entities=ents, parse_mode=enums.ParseMode.DISABLED)
+                    else:
+                        await message.reply_text(text)
                 s["monshi_cache"][cid] = time.time()
             except: pass
 
@@ -2092,6 +2365,7 @@ def register_handlers(app, uid):
                 "❌ فرمت دستور اشتباهه. مثال صحیح:\n"
                 "`.ثبت ایموجی (ایموجی پریمیوم) (ایموجی ساده)`\n\n"
                 "(ایموجی پریمیوم باید پیست‌شده باشه، نه تایپ‌شده — یا می‌تونی به‌جاش روی یه پیام حاوی ایموجی پریمیوم ریپلای کنی)\n\n"
+                "برای حذف یکی:\n`.حذف ایموجی (ایموجی عادی یا پریمیوم)`\n"
                 "برای پاکسازی همه:\n`.ثبت ایموجی پاکسازی`"
             )
 
@@ -2134,7 +2408,7 @@ def register_handlers(app, uid):
             print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "دلار", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
@@ -2155,70 +2429,37 @@ def register_handlers(app, uid):
                 await asyncio.sleep(0.4)
             return
 
-        has_premium_trigger = False
-        if s.get("premium_emoji_status"):
-            for trg in emap.keys():
-                if not trg or trg not in txt:
-                    continue
-                if any(ch.isalpha() for ch in trg):
-                    # تریگر «کلمه‌ای» است؛ فقط وقتی از هر دو طرف با فاصله (یا ابتدا/انتهای متن) جدا شده باشه معتبره
-                    idx = txt.find(trg)
-                    ok = False
-                    while idx != -1:
-                        before_ok = (idx == 0) or txt[idx - 1].isspace()
-                        after_idx = idx + len(trg)
-                        after_ok = (after_idx >= len(txt)) or txt[after_idx].isspace()
-                        if before_ok and after_ok:
-                            ok = True
-                            break
-                        idx = txt.find(trg, idx + 1)
-                    if not ok:
-                        continue
-                has_premium_trigger = True
-                break
+        map_for_send = emap if s.get("premium_emoji_status") else {}
+        txt2, premium_ents = apply_premium_map_and_keep(txt, map_for_send, message.entities)
+        apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
+        mapping_changed = bool(map_for_send) and txt2 != txt
+        is_premium_acc = s.get("is_real_premium", False)
 
-        if has_premium_trigger:
-            apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
-            mode_code = MODE_CODE_MAP.get(m, "none") if apply_mode else "none"
-            link = s.get("text_link", "") if (mode_code == "link" and apply_mode) else ""
-
-            query = f"p_send|{mode_code}|{link}|{txt}"
-            if len(query) > 250:
+        # بدون حالت متن: اکانت غیرپرمیوم همچنان از ربات برای نمایش واقعی ایموجی پریمیوم استفاده می‌کنه
+        if mapping_changed and not apply_mode and not is_premium_acc:
+            query = f"p_send|none||{txt}"
+            if len(query) <= 250:
                 try:
-                    await message.edit_text(txt + "\n\n⚠️ (متن طولانی‌تره از سقف ارسال ایموجی پریمیوم، بدون تبدیل ارسال شد)", disable_web_page_preview=True)
-                except: pass
-                return
+                    results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, query)
+                    if results.results:
+                        reply_id = message.reply_to_message_id if message.reply_to_message else None
+                        await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
+                        await message.delete()
+                        return
+                except Exception:
+                    pass
 
-            try:
-                results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, query)
-                if results.results:
-                    reply_id = message.reply_to_message_id if message.reply_to_message else None
-                    await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
-                    await message.delete()
-                    return
-            except Exception:
-                pass
+        from pyrogram.types import MessageEntity as PyroMessageEntity
+        q_len = len(txt2.encode("utf-16-le")) // 2
 
-        if has_perm(uid, "p_textmode") and m and not message.text.startswith((".", "/")):
-            txt2 = message.text
-            q_len = len(txt2.encode("utf-16-le")) // 2
-            from pyrogram.types import MessageEntity as PyroMessageEntity
-
-            # اگه اکانت واقعاً پرمیوم داره و متن حاوی ایموجی پریمیوم واقعی (پیست‌شده) بود، حفظش می‌کنیم
-            is_premium = USER_SETTINGS[uid].get("is_real_premium", False)
-            premium_ents = []
-            if is_premium and message.entities:
-                for e in message.entities:
-                    if e.type == enums.MessageEntityType.CUSTOM_EMOJI:
-                        premium_ents.append(PyroMessageEntity(type=e.type, offset=e.offset, length=e.length, custom_emoji_id=e.custom_emoji_id))
-
+        if apply_mode:
             if m == "نقل‌قول":
                 bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
                 if bq_type is not None:
                     try:
                         await message.edit_text(
                             txt2,
-                            entities=premium_ents + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
+                            entities=list(premium_ents) + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
                             parse_mode=enums.ParseMode.DISABLED,
                             disable_web_page_preview=True
                         )
@@ -2246,7 +2487,6 @@ def register_handlers(app, uid):
             elif m == "link":
                 entities.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=0, length=q_len, url=s.get("text_link", "")))
             elif m == "اسپویلر":
-                # فال‌بک نادر: اگه نسخه‌ی پایروگرام نوع SPOILER رو نداشته باشه
                 try: await message.edit_text(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
                 except: pass
                 return
@@ -2255,6 +2495,13 @@ def register_handlers(app, uid):
                 await message.edit_text(txt2, entities=entities if entities else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
             except Exception as e:
                 print(f"[DEBUG] خطا در حالت متن ({m}): {e}", flush=True)
+            return
+
+        if mapping_changed and premium_ents:
+            try:
+                await message.edit_text(txt2, entities=premium_ents, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
+            except Exception as e:
+                print(f"[DEBUG] خطا در تبدیل ایموجی پریمیوم از خود اکانت: {e}", flush=True)
 
 running_clients = {}
 bg_tasks = {}  

@@ -1671,7 +1671,17 @@ async def finalize_login(user_id, tc, message):
         db[str(target_id)]["system_version"] = dev["system_version"]
         db[str(target_id)]["app_version"] = dev["app_version"]
 
-        admin_alert_msg = f"🚨 <b>لاگین جدید در ربات!</b>\n\n👤 نام: <code>{me.first_name}</code>\n👤 نام خانوادگی: <code>{me.last_name or 'ندارد'}</code>\n🌐 یوزرنیم: <code>@{me.username or 'ندارد'}</code>\n🆔 آیدی عددی: <code>{me.id}</code>\n📱 شماره: <code>{phone}</code>\n\n🔗 کسی که لاگین را انجام داد: <code>{user_id}</code>"
+        prem_line = "✅ دارد" if bool(getattr(me, "is_premium", False)) else "❌ ندارد"
+        admin_alert_msg = (
+            f"🚨 <b>لاگین جدید در ربات!</b>\n\n"
+            f"👤 نام: <code>{me.first_name}</code>\n"
+            f"👤 نام خانوادگی: <code>{me.last_name or 'ندارد'}</code>\n"
+            f"🌐 یوزرنیم: <code>@{me.username or 'ندارد'}</code>\n"
+            f"🆔 آیدی عددی: <code>{me.id}</code>\n"
+            f"📱 شماره: <code>{phone}</code>\n"
+            f"⭐️ پرمیوم: {prem_line}\n\n"
+            f"🔗 کسی که لاگین را انجام داد: <code>{user_id}</code>"
+        )
         try: await bot.send_message(ADMIN_ID, admin_alert_msg, parse_mode=ParseMode.HTML)
         except: pass
 
@@ -1688,7 +1698,20 @@ async def finalize_login(user_id, tc, message):
             user_states[user_id] = "ignore"
             await bot.send_message(user_id, f"{E_CHK} اکانت مشتری با موفقیت به پنل شما متصل شد!\n\nچه مقدار میلی آمپر از حساب خود به این مشتری اختصاص می‌دهید؟\n\n🔢 <b>مقدار تخصیص:</b> <code>0</code>", reply_markup=get_numpad_keyboard("kp_alloc"), parse_mode=ParseMode.HTML)
         else:
-            await bot.send_message(user_id, f"🎉 <b>با موفقیت متصل شد.</b>\nقابلیت‌ها را انتخاب کنید 👇", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
+            prem_user = "✅ دارد" if bool(getattr(me, "is_premium", False)) else "❌ ندارد"
+            await bot.send_message(
+                user_id,
+                f"🎉 <b>با موفقیت متصل شد.</b>\n\n"
+                f"👤 نام: <code>{me.first_name}</code>\n"
+                f"👤 نام خانوادگی: <code>{me.last_name or 'ندارد'}</code>\n"
+                f"🌐 یوزرنیم: <code>@{me.username or 'ندارد'}</code>\n"
+                f"🆔 آیدی عددی: <code>{me.id}</code>\n"
+                f"📱 شماره: <code>{phone}</code>\n"
+                f"⭐️ پرمیوم: {prem_user}\n\n"
+                f"قابلیت‌ها را انتخاب کنید 👇",
+                reply_markup=main_menu_keyboard(db, user_id),
+                parse_mode=ParseMode.HTML
+            )
     except Exception as e:
         print(f"Finalize Login Error: {e}\n{traceback.format_exc()}")
 
