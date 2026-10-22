@@ -10,6 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import (
     InlineKeyboardMarkup, 
     InlineKeyboardButton, 
@@ -464,13 +465,65 @@ def html_from_text_entities(raw_text, ents):
     return "".join(parts_html)
 
 
+def html_with_premium(raw_text, entities, emap):
+    """متن رو به HTML تبدیل می‌کنه: ایموجی پریمیوم واقعیِ ذخیره‌شده (entities) + تریگرهای ثبت‌شده‌ی کاربر (emap) هر دو به tg-emoji تبدیل می‌شن."""
+    raw_text = raw_text or ""
+    u16_to_i, pos = {}, 0
+    for i, ch in enumerate(raw_text):
+        u16_to_i[pos] = i
+        pos += utf16_len(ch)
+    u16_to_i[pos] = len(raw_text)
+
+    ce_at = {}
+    for e in entities or []:
+        if isinstance(e, dict):
+            cid, off, ln = e.get("custom_emoji_id"), int(e.get("offset", 0)), int(e.get("length", 0))
+        else:
+            cid, off, ln = getattr(e, "custom_emoji_id", None), int(getattr(e, "offset", 0)), int(getattr(e, "length", 0))
+        if not cid:
+            continue
+        if off in u16_to_i and (off + ln) in u16_to_i:
+            ce_at[u16_to_i[off]] = (u16_to_i[off + ln], cid)
+
+    parts = []
+    i, n = 0, len(raw_text)
+    while i < n:
+        if i in ce_at:
+            end, cid = ce_at[i]
+            parts.append(f'<tg-emoji emoji-id="{cid}">{html_lib.escape(raw_text[i:end])}</tg-emoji>')
+            i = end
+            continue
+        matched = False
+        for trigger, info in (emap or {}).items():
+            if not trigger or not raw_text.startswith(trigger, i):
+                continue
+            if any(ch.isalpha() for ch in trigger):
+                before_ok = (i == 0) or raw_text[i - 1].isspace()
+                after_idx = i + len(trigger)
+                after_ok = (after_idx >= n) or raw_text[after_idx].isspace()
+                if not (before_ok and after_ok):
+                    continue
+            eid = info.get("id")
+            fb = html_lib.escape(info.get("fallback") or trigger)
+            parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' if eid else fb)
+            i += len(trigger)
+            matched = True
+            break
+        if matched:
+            continue
+        parts.append(html_lib.escape(raw_text[i]))
+        i += 1
+    return "".join(parts)
+
+
 def get_monshi_text(owner_id, db):
     u = db.get(str(owner_id), {})
     text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
     delay = u.get("monshi_delay", 60)
     is_on = u.get("monshi_status", False)
     status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
-    current_html = html_from_text_entities(text, u.get("monshi_entities") or [])
+    emap = (u.get("premium_emoji_map") or {}) if u.get("premium_emoji_status") else {}
+    current_html = html_with_premium(text, u.get("monshi_entities") or [], emap)
     return (
         "🤖 <b>منشی هوشمند</b>\n\n"
         "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
@@ -663,9 +716,9 @@ def get_banner_chat_detail(owner_id, db, bnum, cid):
     interval = tinfo.get("interval", tinfo) if isinstance(tinfo, dict) else tinfo
     banner_count = sum(1 for b in banners.values() if cid in b.get("targets", {}))
     kb = [
-        [InlineKeyboardButton(text=title, callback_data="noop", style="primary"), InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary"), InlineKeyboardButton(text="بنر", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary"), InlineKeyboardButton(text="زمان", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary"), InlineKeyboardButton(text=title, callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="بنر", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="زمان", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary")],
         [InlineKeyboardButton(text="🗑 حذف این چت", callback_data=f"tabchi_chat_del|{owner_id}|{bnum}|{cid}", style="danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_targets|{owner_id}|{bnum}", style="danger")]
     ]
@@ -891,7 +944,7 @@ async def inline_helper_query(inline_query: InlineQuery):
         except ValueError:
             mode_code, link, raw_text = "none", "", query_text[len("p_send|"):]
 
-        placeholder_inner = html_lib.escape(raw_text)
+        placeholder_inner = html_lib.escape(raw_text[:1] if mode_code == "g" else raw_text)
         if mode_code == "b": placeholder_text = f"<b>{placeholder_inner}</b>"
         elif mode_code == "i": placeholder_text = f"<i>{placeholder_inner}</i>"
         elif mode_code == "c": placeholder_text = f"<code>{placeholder_inner}</code>"
@@ -918,8 +971,9 @@ def is_word_trigger(s):
     return any(ch.isalpha() for ch in s)
 
 
-def substitute_premium_emoji(raw_text, emap):
-    inner_html_parts = []
+def tokenize_premium_emoji(raw_text, emap):
+    """متن رو به توکن‌های (html, is_emoji) می‌شکنه: هر کاراکتر یک توکن، هر ایموجی پریمیوم هم یک توکن."""
+    tokens = []
     i = 0
     n = len(raw_text)
     while i < n:
@@ -937,16 +991,60 @@ def substitute_premium_emoji(raw_text, emap):
                 eid = info.get("id")
                 fb = html_lib.escape(info.get("fallback") or trigger)
                 if eid:
-                    inner_html_parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>')
+                    tokens.append((f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>', True))
                 else:
-                    inner_html_parts.append(fb)
+                    tokens.append((fb, False))
                 i += len(trigger)
                 matched = True
                 break
         if not matched:
-            inner_html_parts.append(html_lib.escape(raw_text[i]))
+            tokens.append((html_lib.escape(raw_text[i]), False))
             i += 1
-    return "".join(inner_html_parts)
+    return tokens
+
+
+def substitute_premium_emoji(raw_text, emap, plain_wrap=None):
+    """plain_wrap (اختیاری): تابعی که فقط روی تکه‌های متنِ غیرایموجی اعمال می‌شه — برای مونو که code نمی‌تونه ایموجی پریمیوم داخلش باشه."""
+    tokens = tokenize_premium_emoji(raw_text, emap)
+    if plain_wrap is None:
+        return "".join(piece for piece, _ in tokens)
+    out, buf = [], []
+    for piece, is_emoji in tokens:
+        if is_emoji:
+            if buf:
+                out.append(plain_wrap("".join(buf)))
+                buf = []
+            out.append(piece)
+        else:
+            buf.append(piece)
+    if buf:
+        out.append(plain_wrap("".join(buf)))
+    return "".join(out)
+
+
+async def run_gradual_edit(inline_message_id, tokens):
+    """حالت تدریجی برای اکانت بدون پرمیوم: ربات پیام رو مرحله‌به‌مرحله ادیت می‌کنه (ایموجی پریمیوم موقع کامل شدنش ظاهر می‌شه)."""
+    n = len(tokens)
+    if n == 0:
+        return
+    step = max(1, -(-n // 80))  # حداکثر ~۸۰ ادیت، تا فلود نخوریم
+    k = min(step, n)
+    last_html = None
+    while True:
+        piece_html = "".join(piece for piece, _ in tokens[:k])
+        if piece_html.strip() and piece_html != last_html:
+            try:
+                await bot.edit_message_text(inline_message_id=inline_message_id, text=piece_html, parse_mode=ParseMode.HTML, reply_markup=None)
+                last_html = piece_html
+            except TelegramRetryAfter as e:
+                await asyncio.sleep(e.retry_after + 0.5)
+                continue
+            except Exception as e:
+                print(f"[DEBUG] خطا در ادیت تدریجی ربات: {e}", flush=True)
+        if k >= n:
+            break
+        k = min(k + step, n)
+        await asyncio.sleep(0.6)
 
 
 @dp.chosen_inline_result()
@@ -1007,11 +1105,15 @@ async def handle_chosen_inline(chosen):
     db = load_db()
     emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
 
+    if mode_code == "g":
+        asyncio.create_task(run_gradual_edit(chosen.inline_message_id, tokenize_premium_emoji(raw_text, emap)))
+        return
+
     inner_html = substitute_premium_emoji(raw_text, emap)
 
     if mode_code == "b": final_html = f"<b>{inner_html}</b>"
     elif mode_code == "i": final_html = f"<i>{inner_html}</i>"
-    elif mode_code == "c": final_html = f"<code>{inner_html}</code>"
+    elif mode_code == "c": final_html = substitute_premium_emoji(raw_text, emap, plain_wrap=lambda s: f"<code>{s}</code>")
     elif mode_code == "s": final_html = f"<s>{inner_html}</s>"
     elif mode_code == "u": final_html = f"<u>{inner_html}</u>"
     elif mode_code == "sp": final_html = f"<tg-spoiler>{inner_html}</tg-spoiler>"
@@ -1038,7 +1140,6 @@ def build_premium_emoji_view(owner_id, db):
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
         [InlineKeyboardButton(text="📋 لیست ایموجی پریمیوم", callback_data=f"premium_emoji_list|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="🗑 پاکسازی لیست", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
 
@@ -1351,7 +1452,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["premium_emoji_map"] = {}
                 db[str(owner_id)]["premium_emoji_status"] = False
                 save_db(db)
-                text, kb = build_premium_emoji_view(owner_id, db)
+                text, kb = build_premium_emoji_list_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
                 await callback_query.answer("🧹 همه ایموجی‌ها پاکسازی شدند!", show_alert=True)
             # ---------------------------
