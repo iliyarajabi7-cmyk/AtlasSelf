@@ -327,10 +327,10 @@ def combine_style_and_premium(text, premium_ents, style_type, overlap=True):
     ents = list(premium_ents or [])
     q_len = utf16_len(text)
     if not style_type or q_len <= 0:
-        return sorted(ents, key=lambda e: e.offset)
+        return ents
     if overlap:
         ents.append(PyroMessageEntity(type=style_type, offset=0, length=q_len))
-        return sorted(ents, key=lambda e: e.offset)
+        return ents
     occupied = sorted((e.offset, e.offset + e.length) for e in ents if is_custom_emoji_entity(e))
     cursor = 0
     for start, end in occupied:
@@ -339,7 +339,7 @@ def combine_style_and_premium(text, premium_ents, style_type, overlap=True):
         cursor = max(cursor, end)
     if cursor < q_len:
         ents.append(PyroMessageEntity(type=style_type, offset=cursor, length=q_len - cursor))
-    return sorted(ents, key=lambda e: e.offset)
+    return ents
 
 
 def to_raw_entity(e):
@@ -376,29 +376,19 @@ def to_raw_entity(e):
     return cls(offset=off, length=ln)
 
 
-def _raw_blockquote_entity(length):
-    bq_cls = getattr(raw.types, "MessageEntityBlockquote", None)
-    if bq_cls is None or length <= 0:
-        return None
-    try:
-        return bq_cls(offset=0, length=length, collapsed=False)
-    except TypeError:
-        return bq_cls(offset=0, length=length)
-
-
 async def edit_as_blockquote(message, text, premium_ents):
-    """پیام خودِ کاربر رو ادیت می‌کنه و کل متن رو نقل‌قول می‌کنه؛ ایموجی‌های پریمیوم (entity) سر جاشون می‌مونن."""
-    q_len = utf16_len(text)
-    bq = _raw_blockquote_entity(q_len)
-    if bq is None:
-        print("[DEBUG] نسخه‌ی Pyrogram نصب‌شده MessageEntityBlockquote ندارد؛ مسیر جایگزین استفاده می‌شود", flush=True)
-        return False
     raw_ents = []
-    for e in sorted(premium_ents or [], key=lambda x: x.offset):
-        re_ = to_raw_entity(e)
-        if re_ is not None:
-            raw_ents.append(re_)
-    raw_ents.append(bq)
+    for e in premium_ents or []:
+        re = to_raw_entity(e)
+        if re is not None:
+            raw_ents.append(re)
+    q_len = utf16_len(text)
+    bq_cls = getattr(raw.types, "MessageEntityBlockquote", None)
+    if bq_cls is not None and q_len > 0:
+        try:
+            raw_ents.append(bq_cls(offset=0, length=q_len, collapsed=False))
+        except TypeError:
+            raw_ents.append(bq_cls(offset=0, length=q_len))
     try:
         await message._client.invoke(
             raw.functions.messages.EditMessage(
@@ -410,9 +400,6 @@ async def edit_as_blockquote(message, text, premium_ents):
             )
         )
         return True
-    except FloodWait as fw:
-        await asyncio.sleep(fw.value)
-        return False
     except Exception as e:
         print(f"[DEBUG] ادیت نقل‌قول شکست خورد: {repr(e)}", flush=True)
         return False
@@ -447,25 +434,6 @@ async def edit_text_keep_entities(message, text, entities):
         return True
     except Exception as e:
         print(f"[DEBUG] ادیت با entity شکست خورد: {repr(e)}", flush=True)
-        return False
-
-
-async def relay_via_helper(client, message, mode_code, link, txt):
-    """برای اکانت بدون پرمیوم: پیام (با حالت متن انتخابی) از طریق ربات پنل ارسال می‌شه تا ایموجی پریمیوم واقعی نشون داده بشه.
-    اگه موفق باشه پیام اصلی پاک می‌شه و True برمی‌گرده."""
-    query = f"p_send|{mode_code}|{link}|{txt}"
-    if len(query) > 250:
-        return False
-    try:
-        results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, query)
-        if not results or not results.results:
-            return False
-        reply_id = message.reply_to_message_id if message.reply_to_message else None
-        await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
-        await message.delete()
-        return True
-    except Exception as e:
-        print(f"[DEBUG] ارسال از طریق ربات پنل ({mode_code}) ناموفق بود: {repr(e)}", flush=True)
         return False
 
 
@@ -799,10 +767,7 @@ def register_handlers(app, uid):
         if brand:
             stripped = text.rstrip()
             if brand_newline:
-                if stripped.endswith("| AtlasSelf"):
-                    stripped = stripped[:-len("| AtlasSelf")].rstrip()
-                    text = stripped + "\nAtlasSelf"
-                elif not stripped.endswith("AtlasSelf"):
+                if not stripped.endswith("AtlasSelf"):
                     text = stripped + "\nAtlasSelf"
             elif not stripped.endswith("| AtlasSelf"):
                 text = stripped + " | AtlasSelf"
@@ -1308,38 +1273,21 @@ def register_handlers(app, uid):
             save_db(db)
             await safe_edit(message, "❌ منشی هوشمند غیرفعال شد.")
         elif act == "متن" and len(parts) >= 3:
-            # متن رو مستقیم از خودِ پیام می‌گیریم (نه از message.command) تا خط‌جدید/فاصله‌ها دست نخورن
-            # و آفست ایموجی‌های پریمیوم دقیق بمونه.
-            raw_msg = message.text or ""
-            m_pref = re.match(r"^\s*\.منشی\s+متن\s+", raw_msg)
-            if m_pref:
-                new_text = raw_msg[m_pref.end():].rstrip()
-                prefix_utf16 = utf16_len(raw_msg[:m_pref.end()])
-            else:
-                new_text = " ".join(parts[2:])
-                idx = raw_msg.find(new_text)
-                prefix_utf16 = utf16_len(raw_msg[:idx]) if idx != -1 else None
+            new_text = " ".join(parts[2:])
             s["monshi_text"] = new_text
+            # اگه فرد خودش پرمیوم داره و ایموجی پریمیوم واقعی توی متن پیست کرده، entity هاش رو با آفست تنظیم‌شده نگه می‌داریم
             s["monshi_entities"] = None
-            if message.entities and prefix_utf16 is not None:
-                from pyrogram.types import MessageEntity as PyroMessageEntity
-                text_len16 = utf16_len(new_text)
-                adjusted = []
-                for ent in message.entities:
-                    off = ent.offset - prefix_utf16
-                    if off < 0 or off + ent.length > text_len16:
-                        continue
-                    kwargs = {"type": ent.type, "offset": off, "length": ent.length}
-                    if getattr(ent, "custom_emoji_id", None):
-                        kwargs["custom_emoji_id"] = ent.custom_emoji_id
-                    if getattr(ent, "url", None):
-                        kwargs["url"] = ent.url
-                    try:
-                        adjusted.append(PyroMessageEntity(**kwargs))
-                    except Exception:
-                        continue
-                if adjusted:
-                    s["monshi_entities"] = adjusted
+            if message.entities:
+                idx = message.text.find(new_text)
+                if idx != -1:
+                    prefix_utf16 = len(message.text[:idx].encode("utf-16-le")) // 2
+                    adjusted = []
+                    for ent in message.entities:
+                        if ent.offset >= prefix_utf16:
+                            try: ent.offset = ent.offset - prefix_utf16
+                            except Exception: continue
+                            adjusted.append(ent)
+                    if adjusted: s["monshi_entities"] = adjusted
             db[str(uid)]["monshi_text"] = s["monshi_text"]
             db[str(uid)]["monshi_entities"] = serialize_message_entities(s.get("monshi_entities"))
             save_db(db)
@@ -2677,25 +2625,11 @@ def register_handlers(app, uid):
         emap = s.get("premium_emoji_map") or {}
         map_for_send = emap if s.get("premium_emoji_status") else {}
         txt2, premium_ents = apply_premium_map_and_keep(txt, map_for_send, message.entities)
-        premium_ents = sorted(premium_ents or [], key=lambda x: x.offset)
-        apply_mode = bool(has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/")))
+        apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
         mapping_changed = bool(map_for_send) and txt2 != txt
         is_premium_acc = s.get("is_real_premium", False)
-        has_ce = any(is_custom_emoji_entity(e) for e in premium_ents)
 
         from pyrogram.types import MessageEntity as PyroMessageEntity
-
-        # اکانت بدون پرمیوم: تلگرام entity ایموجی پریمیوم رو از ادیت حذف می‌کنه، پس پیام (با همون حالت متن)
-        # از طریق ربات پنل فرستاده می‌شه تا ایموجی پریمیوم واقعی بمونه.
-        if has_ce and not is_premium_acc:
-            if apply_mode:
-                relay_code = "g" if m == "تدریجی" else MODE_CODE_MAP.get(m)
-                relay_link = s.get("text_link", "") if m == "link" else ""
-                if relay_code and await relay_via_helper(client, message, relay_code, relay_link, txt):
-                    return
-            elif mapping_changed:
-                if await relay_via_helper(client, message, "none", "", txt):
-                    return
 
         # --- حالت تدریجی: حرف به حرف، با حفظ ایموجی پریمیوم ---
         if apply_mode and m == "تدریجی":
@@ -2717,24 +2651,29 @@ def register_handlers(app, uid):
                 await asyncio.sleep(0.4)
             return
 
+        # بدون حالت متن: اکانت غیرپرمیوم همچنان از ربات برای نمایش واقعی ایموجی پریمیوم استفاده می‌کنه
+        if mapping_changed and not apply_mode and not is_premium_acc:
+            query = f"p_send|none||{txt}"
+            if len(query) <= 250:
+                try:
+                    results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, query)
+                    if results.results:
+                        reply_id = message.reply_to_message_id if message.reply_to_message else None
+                        await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
+                        await message.delete()
+                        return
+                except Exception:
+                    pass
+
         q_len = utf16_len(txt2)
 
         if apply_mode:
             if m == "نقل‌قول":
-                # ۱) ادیت مستقیم با entity خام نقل‌قول (ایموجی پریمیوم هم می‌مونه)
                 if await edit_as_blockquote(message, txt2, premium_ents):
                     return
-                # ۲) entity نقل‌قولِ خودِ Pyrogram (اگه نسخه‌ی نصب‌شده BLOCKQUOTE داشته باشه)
-                bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
-                if bq_type is not None and q_len > 0:
-                    bq_ents = list(premium_ents)
-                    bq_ents.append(PyroMessageEntity(type=bq_type, offset=0, length=q_len))
-                    if await edit_text_keep_entities(message, txt2, bq_ents):
-                        return
-                # ۳) فال‌بک HTML
                 raw_u = txt2.encode("utf-16-le")
                 parts_html, cursor = [], 0
-                for e in premium_ents:
+                for e in sorted((premium_ents or []), key=lambda x: x.offset):
                     start, length = e.offset, e.length
                     if start < cursor:
                         continue
@@ -2766,11 +2705,10 @@ def register_handlers(app, uid):
             if m == "link":
                 entities = list(premium_ents)
                 entities.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=0, length=q_len, url=s.get("text_link", "")))
-                await edit_text_keep_entities(message, txt2, sorted(entities, key=lambda e: e.offset))
+                await edit_text_keep_entities(message, txt2, entities)
                 return
 
             if mode_entity_type is not None:
-                # مونو (code) نمی‌تونه ایموجی پریمیوم رو داخل خودش داشته باشه؛ پس دور ایموجی‌ها تکه‌تکه می‌شه
                 overlap = m != "مونو"
                 entities = combine_style_and_premium(txt2, premium_ents, mode_entity_type, overlap=overlap)
                 if not await edit_text_keep_entities(message, txt2, entities):
