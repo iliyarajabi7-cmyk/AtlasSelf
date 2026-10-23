@@ -214,6 +214,77 @@ def build_pyro_entities(ent_dicts):
             continue
     return res
 
+
+# ====== تحلیل متن برای حالت متن / ایموجی پریمیوم ======
+_EMOJI_RANGES = (
+    (0x00A9, 0x00A9), (0x00AE, 0x00AE), (0x203C, 0x203C), (0x2049, 0x2049), (0x2122, 0x2122), (0x2139, 0x2139),
+    (0x2194, 0x2199), (0x21A9, 0x21AA), (0x231A, 0x231B), (0x2328, 0x2328), (0x23CF, 0x23CF), (0x23E9, 0x23F3),
+    (0x23F8, 0x23FA), (0x24C2, 0x24C2), (0x25AA, 0x25AB), (0x25B6, 0x25B6), (0x25C0, 0x25C0), (0x25FB, 0x25FE),
+    (0x2600, 0x27BF), (0x2934, 0x2935), (0x2B05, 0x2B07), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50), (0x2B55, 0x2B55),
+    (0x3030, 0x3030), (0x303D, 0x303D), (0x3297, 0x3297), (0x3299, 0x3299), (0x1F000, 0x1FAFF), (0xE0020, 0xE007F),
+)
+_EMOJI_NEUTRAL = {0xFE0F, 0xFE0E, 0x200D, 0x20E3, 0x200C, 0x200B, 0x200E, 0x200F}
+
+def _is_emoji_cp(cp):
+    for a, b in _EMOJI_RANGES:
+        if a <= cp <= b: return True
+    return False
+
+def analyze_premium_text(raw, pasted_ents, emap, use_triggers):
+    """متن پیام رو برای ارسال آماده می‌کنه.
+    - ایموجی‌های پریمیوم پیست‌شده (فقط اکانت پریمیوم) + تریگرهای ثبت‌شده‌ی .ثبت ایموجی (اگه use_triggers) پیدا میشن.
+    - تریگرها با ایموجی عادی (fallback) جایگزین میشن و entity پریمیوم روی همون می‌افته.
+    خروجی: (متن_جدید, entityها[{offset,length,custom_emoji_id}], فقط_ایموجی, تریگر_پیدا_شد)
+    «فقط_ایموجی» یعنی پیام هیچ متن واقعی نداره و فقط ایموجی (عادی یا پریمیوم) + فاصله داره."""
+    pasted = sorted(
+        ((e.offset, e.length, str(e.custom_emoji_id)) for e in (pasted_ents or []) if e.type == enums.MessageEntityType.CUSTOM_EMOJI),
+        key=lambda x: x[0]
+    )
+    triggers = [(t, info) for t, info in (emap or {}).items() if t and isinstance(info, dict) and info.get("id")] if use_triggers else []
+    out, ents = [], []
+    n, i, u_in, u_out, pi = len(raw), 0, 0, 0, 0
+    has_text = has_emoji = trigger_hit = False
+    while i < n:
+        while pi < len(pasted) and pasted[pi][0] < u_in: pi += 1
+        if pi < len(pasted) and pasted[pi][0] == u_in:
+            _, ln, cid = pasted[pi]; pi += 1
+            seg, got = [], 0
+            while i < n and got < ln:
+                ch = raw[i]; seg.append(ch); got += 2 if ord(ch) > 0xFFFF else 1; i += 1
+            seg_s = "".join(seg); l = _u16(seg_s)
+            ents.append({"offset": u_out, "length": l, "custom_emoji_id": cid})
+            out.append(seg_s); u_out += l; u_in += got; has_emoji = True
+            continue
+        hit = None
+        for trg, info in triggers:
+            if not raw.startswith(trg, i): continue
+            if any(c.isalpha() for c in trg):
+                before_ok = (i == 0) or raw[i - 1].isspace()
+                a = i + len(trg)
+                after_ok = (a >= n) or raw[a].isspace()
+                if not (before_ok and after_ok): continue
+            hit = (trg, info); break
+        if hit:
+            trg, info = hit
+            fb = info.get("fallback") or trg
+            l = _u16(fb)
+            ents.append({"offset": u_out, "length": l, "custom_emoji_id": str(info["id"])})
+            out.append(fb); u_out += l; u_in += _u16(trg); i += len(trg)
+            has_emoji = trigger_hit = True
+            continue
+        ch = raw[i]; cp = ord(ch); cu = 2 if cp > 0xFFFF else 1
+        if ch.isspace() or cp in _EMOJI_NEUTRAL: pass
+        elif _is_emoji_cp(cp): has_emoji = True
+        elif ch in "0123456789#*" and "⃣" in raw[i + 1:i + 3]: has_emoji = True
+        else: has_text = True
+        out.append(ch); u_out += cu; u_in += cu; i += 1
+    return "".join(out), ents, (has_emoji and not has_text), trigger_hit
+
+def slice_ent_dicts(ents, start_u16, length_u16):
+    """entityهای (دیکشنری) که کامل داخل بازه‌ی [start, start+length) هستن رو با آفست نسبی برمی‌گردونه."""
+    return [{**e, "offset": e["offset"] - start_u16} for e in ents if e["offset"] >= start_u16 and e["offset"] + e["length"] <= start_u16 + length_u16]
+
+
 # ====== قیمت دلار / طلا / سکه (منبع: tgju.org) ======
 # کلید → (اسم نمایشی, ایموجی, واحد). قیمت‌های tgju به ریال هستند؛ اونس جهانی به دلار.
 IR_ITEMS = {
@@ -315,18 +386,12 @@ def get_hourly_drain(db, uid_str):
     u = db.get(uid_str, {})
     config = db.get("config", {})
     prices = config.get("module_prices", {})
-    if u.get("has_full_package", False): return prices.get("full_package", 50)
-    total = 0
-    for m in u.get("active_modules", []): total += prices.get(m, 0)
-    return total
+    return prices.get("full_package", 3)  # همه قابلیت‌ها برای همه اکانت‌ها فعال است
 
 def has_perm(uid, mod_key):
     if mod_key in ["p_ping", "p_info"]: return True 
     db = load_db()
-    u = db.get(str(uid), {})
-    if u.get("has_full_package", False): return True
-    if mod_key in u.get("active_modules", []): return True
-    return False
+    return True  # فروشگاه ماژول حذف شده؛ تمام قابلیت‌ها همیشه فعال
 
 def format_time(time_str, font_id):
     return time_str.translate(str.maketrans("0123456789", FONTS.get(font_id, FONTS[1])))
@@ -592,7 +657,7 @@ def register_handlers(app, uid):
             "premium_emoji_map": db_initial.get("premium_emoji_map", {})
         }
 
-    async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT, brand=True, quote=True):
+    async def safe_edit(message, text, parse_mode=enums.ParseMode.DEFAULT, brand=True, quote=True, brand_newline=False):
         text = str(text)
         if text.startswith(("⏳", "🔍", "🧠 در حال")):
             try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
@@ -601,8 +666,8 @@ def register_handlers(app, uid):
         command_lines = re.findall(r'(?m)^\s*(?:🔸|🎨|⌨️|🔗|❌|🗑|🧹|✅)\s*`?\.[\wآ-ی‌]+', text)
         if command_lines:
             brand = False
-        if brand and not text.rstrip().endswith("| AtlasSelf"):
-            text = text.rstrip() + " | AtlasSelf"
+        if brand and not text.rstrip().endswith("AtlasSelf"):
+            text = text.rstrip() + ("\nAtlasSelf" if brand_newline else " | AtlasSelf")
         try:
             if quote:
                 plain = text.replace("**", "").replace("__", "").replace("`", "")
@@ -1288,6 +1353,7 @@ def register_handlers(app, uid):
 
     @app.on_message(filters.me & filters.command(["ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", *IR_COMMANDS], prefixes="."))
     async def crypto_price(client, message):
+        async def safe_edit_nl(m, t, **kw): return await safe_edit(m, t, brand_newline=True, **kw)
         if not has_perm(uid, "p_crypto"): return await locked_msg(message)
         cmd = message.command[0]
         await safe_edit(message, "⏳ در حال دریافت قیمت‌ها...")
@@ -1309,7 +1375,7 @@ def register_handlers(app, uid):
                 else:
                     k_ = IR_SINGLE_CMDS[cmd]
                     t_ = ("💰 **قیمت لحظه‌ای:**\n" + fmt_ir_price(k_, ir_prices[k_])) if k_ in ir_prices else None
-                return await safe_edit(message, (t_ + "\n\n📡 منبع: tgju.org") if t_ else "❌ قیمت در حال حاضر در دسترس نیست. کمی بعد دوباره امتحان کن.")
+                return await safe_edit_nl(message, (t_ + "\n\n📡 منبع: tgju.org") if t_ else "❌ قیمت در حال حاضر در دسترس نیست. کمی بعد دوباره امتحان کن.")
 
         try:
             res = await asyncio.to_thread(requests.get, "https://api.wallex.ir/v1/markets", headers={'User-Agent': 'Mozilla'}, timeout=10)
@@ -1345,15 +1411,15 @@ def register_handlers(app, uid):
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
                         out += f"{emoji} **{c_name}:** `{p:,.0f}` تومان\n"
                     except: pass
-                await safe_edit(message, out)
+                await safe_edit_nl(message, out)
             else:
                 if cmd in coins:
                     sym, emoji = coins[cmd]
                     try:
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
-                        await safe_edit(message, f"{emoji} **قیمت لحظه‌ای {cmd}:**\n`{p:,.0f}` تومان")
-                    except: await safe_edit(message, "❌ اطلاعات قیمت در حال حاضر در دسترس نیست.")
-        except: await safe_edit(message, "❌ خطا در دریافت قیمت‌ها. لطفاً دوباره تلاش کنید.")
+                        await safe_edit_nl(message, f"{emoji} **قیمت لحظه‌ای {cmd}:**\n`{p:,.0f}` تومان")
+                    except: await safe_edit_nl(message, "❌ اطلاعات قیمت در حال حاضر در دسترس نیست.")
+        except: await safe_edit_nl(message, "❌ خطا در دریافت قیمت‌ها. لطفاً دوباره تلاش کنید.")
 
     @app.on_message(filters.me & filters.command("ترجمه", prefixes="."))
     async def translate_text(client, message):
@@ -2473,58 +2539,73 @@ def register_handlers(app, uid):
         m = s.get("text_mode")
         txt = message.text
         emap = s.get("premium_emoji_map") or {}
+        is_premium = bool(s.get("is_real_premium", False))
+        from pyrogram.types import MessageEntity as PyroMessageEntity
 
-        # --- 🆕 حالت «تدریجی»: حرف به حرف ادیت میشه، جدا از مسیر ایموجی پریمیوم/سایر حالت‌ها ---
-        if has_perm(uid, "p_textmode") and m == "تدریجی" and not txt.startswith((".", "/")):
-            _chunks = split_tg_text(txt)
-            _first = _chunks[0][0]
-            for i in range(1, len(_first) + 1):
-                try:
-                    await message.edit_text(_first[:i], disable_web_page_preview=True)
-                except FloodWait as fw:
-                    await asyncio.sleep(fw.value)
-                    try: await message.edit_text(_first[:i], disable_web_page_preview=True)
-                    except: pass
-                except:
-                    pass  # مثلاً وقتی متن جدید (بعد از trim فضای خالی) با نسخه‌ی قبلی یکیه؛ رد می‌شیم به کاراکتر بعدی
+        # ── تحلیل پیام: ایموجی پریمیوم پیست‌شده + تریگرها + اینکه پیام «فقط ایموجی» هست یا نه ──
+        use_triggers = bool(s.get("premium_emoji_status")) and bool(emap)
+        new_text, p_ents, only_emoji, trig_hit = analyze_premium_text(
+            txt, (message.entities if is_premium else None), emap, use_triggers
+        )
+        # حالت متن (بولد/کج/تدریجی/...) فقط وقتی اعمال میشه که واقعاً متنی توی پیام باشه؛ پیامِ فقط-ایموجی حالت نمی‌گیره
+        mode_active = bool(has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/")) and not only_emoji)
+
+        def _pyro_ents(ent_dicts):
+            return [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=e["offset"], length=e["length"], custom_emoji_id=int(e["custom_emoji_id"])) for e in ent_dicts]
+
+        async def _flood_retry(coro_fn):
+            try: return await coro_fn()
+            except FloodWait as fw:
+                await asyncio.sleep(fw.value)
+                try: return await coro_fn()
+                except Exception: return None
+            except Exception:
+                return None
+
+        # ══════════ حالت «تدریجی» ══════════
+        if mode_active and m == "تدریجی":
+            if is_premium:
+                g_text, g_ents = new_text, p_ents            # ایموجی پریمیوم از طریق خود اکانت حفظ میشه
+            else:
+                # اکانت عادی: ایموجی پریمیوم نمیاد، همون ایموجی عادی (fallback تریگر) استفاده میشه
+                g_text, g_ents = (new_text if trig_hit else txt), []
+            chunks = split_tg_text(g_text)
+            first, _ = chunks[0]
+            first_ents = slice_ent_dicts(g_ents, 0, _u16(first))
+            # توکن‌ها: هر کاراکتر عادی یه قدم، هر ایموجی پریمیوم هم یه قدم (که وسطش بریده نشه)
+            ent_at = {e["offset"]: e for e in first_ents}
+            pos_u16, idx, shown = 0, 0, []
+            while idx < len(first):
+                e = ent_at.get(pos_u16)
+                if e:
+                    seg, got = [], 0
+                    while idx < len(first) and got < e["length"]:
+                        ch = first[idx]; seg.append(ch); got += 2 if ord(ch) > 0xFFFF else 1; idx += 1
+                    seg_s = "".join(seg)
+                else:
+                    seg_s = first[idx]; idx += 1
+                pos_u16 += _u16(seg_s)
+                shown.append((first[:idx], pos_u16))
+            for prefix, plen in shown:
+                cur_ents = slice_ent_dicts(first_ents, 0, plen)
+                async def _step(prefix=prefix, cur_ents=cur_ents):
+                    if cur_ents:
+                        return await message.edit_text(prefix, entities=_pyro_ents(cur_ents), parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
+                    return await message.edit_text(prefix, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
+                await _flood_retry(_step)  # خطاهایی مثل MessageNotModified رد میشن و میره سراغ کاراکتر بعدی
                 await asyncio.sleep(0.4)
-            for _piece, _ in _chunks[1:]:
-                try: await client.send_message(message.chat.id, _piece, disable_web_page_preview=True)
-                except FloodWait as fw:
-                    await asyncio.sleep(fw.value)
-                    try: await client.send_message(message.chat.id, _piece, disable_web_page_preview=True)
-                    except: pass
-                except: pass
+            for piece, start in chunks[1:]:
+                piece_ents = slice_ent_dicts(g_ents, _u16(g_text[:start]), _u16(piece))
+                async def _snd(piece=piece, piece_ents=piece_ents):
+                    return await client.send_message(message.chat.id, piece, entities=_pyro_ents(piece_ents) if piece_ents else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
+                await _flood_retry(_snd)
                 await asyncio.sleep(0.5)
             return
 
-        has_premium_trigger = False
-        if s.get("premium_emoji_status"):
-            for trg in emap.keys():
-                if not trg or trg not in txt:
-                    continue
-                if any(ch.isalpha() for ch in trg):
-                    # تریگر «کلمه‌ای» است؛ فقط وقتی از هر دو طرف با فاصله (یا ابتدا/انتهای متن) جدا شده باشه معتبره
-                    idx = txt.find(trg)
-                    ok = False
-                    while idx != -1:
-                        before_ok = (idx == 0) or txt[idx - 1].isspace()
-                        after_idx = idx + len(trg)
-                        after_ok = (after_idx >= len(txt)) or txt[after_idx].isspace()
-                        if before_ok and after_ok:
-                            ok = True
-                            break
-                        idx = txt.find(trg, idx + 1)
-                    if not ok:
-                        continue
-                has_premium_trigger = True
-                break
-
-        if has_premium_trigger:
-            apply_mode = has_perm(uid, "p_textmode") and m and not txt.startswith((".", "/"))
-            mode_code = MODE_CODE_MAP.get(m, "none") if apply_mode else "none"
-            link = s.get("text_link", "") if (mode_code == "link" and apply_mode) else ""
-
+        # ══════════ اکانت عادی (بدون پریمیوم) که از تریگر ایموجی پریمیوم استفاده کرده → از طریق ربات (via) ══════════
+        if trig_hit and not is_premium:
+            mode_code = MODE_CODE_MAP.get(m, "none") if mode_active else "none"   # پیام فقط-ایموجی => بدون حالت
+            link = s.get("text_link", "") if mode_code == "link" else ""
             pieces = [pc for pc, _ in split_tg_text(txt)]
             reply_id = message.reply_to_message_id if message.reply_to_message else None
             sent_count = 0
@@ -2554,72 +2635,84 @@ def register_handlers(app, uid):
                 try: await message.delete()
                 except: pass
                 return
+            # ارسال از طریق ربات ممکن نشد: میفته روی مسیر عادی (متن با ایموجی عادی + حالت)
 
-        if has_perm(uid, "p_textmode") and m and not message.text.startswith((".", "/")):
-            from pyrogram.types import MessageEntity as PyroMessageEntity
-            is_premium = USER_SETTINGS[uid].get("is_real_premium", False)
-            full_text = message.text
-
-            async def _render(txt2, base_u16, is_first):
-                async def _out(text, **kw):
-                    if is_first: return await message.edit_text(text, **kw)
-                    return await client.send_message(message.chat.id, text, **kw)
-                q_len = _u16(txt2)
-                # اگه اکانت واقعاً پرمیوم داره و متن حاوی ایموجی پریمیوم واقعی (پیست‌شده) بود، حفظش می‌کنیم
-                premium_ents = []
-                if is_premium and message.entities:
-                    for e in message.entities:
-                        if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.offset >= base_u16 and e.offset + e.length <= base_u16 + q_len:
-                            premium_ents.append(PyroMessageEntity(type=e.type, offset=e.offset - base_u16, length=e.length, custom_emoji_id=e.custom_emoji_id))
-
-                if m == "نقل‌قول":
-                    bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
-                    if bq_type is not None:
-                        try:
-                            await _out(
-                                txt2,
-                                entities=premium_ents + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
-                                parse_mode=enums.ParseMode.DISABLED,
-                                disable_web_page_preview=True
-                            )
-                            return
-                        except Exception as e:
-                            print(f"[DEBUG] روش entity برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
+        # ══════════ بقیه‌ی حالت‌ها (بولد/کج/...): اکانت پریمیوم → ایموجی پریمیوم مستقیماً از خود اکانت ══════════
+        if not mode_active:
+            # حالت متن لازم نیست؛ فقط اگه اکانت پریمیوم باشه و تریگر پریمیوم داشته باشه، خودِ اکانت پیام رو با ایموجی پریمیوم ادیت می‌کنه
+            if is_premium and trig_hit:
+                chunks = split_tg_text(new_text)
+                for _idx, (piece, start) in enumerate(chunks):
+                    pe = slice_ent_dicts(p_ents, _u16(new_text[:start]), _u16(piece))
+                    kw = dict(entities=_pyro_ents(pe) if pe else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
                     try:
-                        await _out(f"<blockquote>{txt2}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
-                    except Exception as e2:
-                        print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
-                    return
+                        if _idx == 0: await message.edit_text(piece, **kw)
+                        else:
+                            await client.send_message(message.chat.id, piece, **kw)
+                            await asyncio.sleep(0.5)
+                    except Exception as e:
+                        print(f"[DEBUG] خطا در ارسال ایموجی پریمیوم از اکانت: {repr(e)}", flush=True)
+            return
 
-                mode_entity_type = {
-                    "بولد": enums.MessageEntityType.BOLD,
-                    "کج": enums.MessageEntityType.ITALIC,
-                    "مونو": enums.MessageEntityType.CODE,
-                    "خط‌خورده": enums.MessageEntityType.STRIKETHROUGH,
-                    "زیرخط": enums.MessageEntityType.UNDERLINE,
-                    "اسپویلر": getattr(enums.MessageEntityType, "SPOILER", None),
-                }.get(m)
+        # اکانت پریمیوم: متن بعد از جایگزینی تریگرها + ایموجی‌های پریمیوم؛ اکانت عادی: متن اصلی
+        full_text = new_text if is_premium else txt
+        all_ents = p_ents if is_premium else []
 
-                entities = list(premium_ents)
-                if mode_entity_type is not None:
-                    entities.append(PyroMessageEntity(type=mode_entity_type, offset=0, length=q_len))
-                elif m == "link":
-                    entities.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=0, length=q_len, url=s.get("text_link", "")))
-                elif m == "اسپویلر":
-                    # فال‌بک نادر: اگه نسخه‌ی پایروگرام نوع SPOILER رو نداشته باشه
-                    try: await _out(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
-                    except: pass
-                    return
+        async def _render(txt2, base_u16, is_first):
+            async def _out(text, **kw):
+                if is_first: return await message.edit_text(text, **kw)
+                return await client.send_message(message.chat.id, text, **kw)
+            q_len = _u16(txt2)
+            premium_ents = _pyro_ents(slice_ent_dicts(all_ents, base_u16, q_len))
 
+            if m == "نقل‌قول":
+                bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
+                if bq_type is not None:
+                    try:
+                        await _out(
+                            txt2,
+                            entities=premium_ents + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
+                            parse_mode=enums.ParseMode.DISABLED,
+                            disable_web_page_preview=True
+                        )
+                        return
+                    except Exception as e:
+                        print(f"[DEBUG] روش entity برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
                 try:
-                    await _out(txt2, entities=entities if entities else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
-                except Exception as e:
-                    print(f"[DEBUG] خطا در حالت متن ({m}): {e}", flush=True)
+                    await _out(f"<blockquote>{html.escape(txt2)}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
+                except Exception as e2:
+                    print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
+                return
 
-            _chunks = split_tg_text(full_text)
-            for _idx, (_piece, _start) in enumerate(_chunks):
-                await _render(_piece, _u16(full_text[:_start]), _idx == 0)
-                if _idx > 0: await asyncio.sleep(0.5)
+            mode_entity_type = {
+                "بولد": enums.MessageEntityType.BOLD,
+                "کج": enums.MessageEntityType.ITALIC,
+                "مونو": enums.MessageEntityType.CODE,
+                "خط‌خورده": enums.MessageEntityType.STRIKETHROUGH,
+                "زیرخط": enums.MessageEntityType.UNDERLINE,
+                "اسپویلر": getattr(enums.MessageEntityType, "SPOILER", None),
+            }.get(m)
+
+            entities = list(premium_ents)
+            if mode_entity_type is not None:
+                entities.append(PyroMessageEntity(type=mode_entity_type, offset=0, length=q_len))
+            elif m == "link":
+                entities.append(PyroMessageEntity(type=enums.MessageEntityType.TEXT_LINK, offset=0, length=q_len, url=s.get("text_link", "")))
+            elif m == "اسپویلر":
+                # فال‌بک نادر: اگه نسخه‌ی پایروگرام نوع SPOILER رو نداشته باشه
+                try: await _out(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
+                except: pass
+                return
+
+            try:
+                await _out(txt2, entities=entities if entities else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
+            except Exception as e:
+                print(f"[DEBUG] خطا در حالت متن ({m}): {e}", flush=True)
+
+        _chunks = split_tg_text(full_text)
+        for _idx, (_piece, _start) in enumerate(_chunks):
+            await _render(_piece, _u16(full_text[:_start]), _idx == 0)
+            if _idx > 0: await asyncio.sleep(0.5)
 
 running_clients = {}
 bg_tasks = {}  

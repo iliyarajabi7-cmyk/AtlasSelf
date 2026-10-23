@@ -67,8 +67,7 @@ def get_expire_text(owner_id, db):
     u = db.get(str(owner_id), {})
     mah = u.get("mah_balance", 0)
     prices = db.get("config", {}).get("module_prices", {})
-    if u.get("has_full_package", False): drain = prices.get("full_package", 3)
-    else: drain = sum(prices.get(m, 0) for m in u.get("active_modules", []))
+    drain = prices.get("full_package", 3)
     if drain == 0: rem = "نامحدود"
     else:
         hours = mah / drain
@@ -716,7 +715,7 @@ PANEL_TEXTS = {
     "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
     "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده. اگه در مورد هویتش بپرسی، خودش رو Atlas Self معرفی می‌کنه.\n\n🔸 <code>.هوش [سوال]</code>",
     "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
-    "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\nبرای اجرای انیمیشن‌های آماده از دستورهای این بخش استفاده کن؛ انیمیشن قلب با دستور .قلب اجرا می‌شود.",
+    "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\n🔸 <code>.قلب</code>",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
     "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
     "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
@@ -1042,18 +1041,14 @@ def build_premium_emoji_view(owner_id, db):
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
         [InlineKeyboardButton(text="📋 لیست ایموجی پریمیوم", callback_data=f"premium_emoji_list|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="🗑 حذف همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
 
     text = (
         "✨ <b>ایموجی پریمیوم</b>\n\n"
         "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
-        f"📌 تعداد ثبت‌شده: <b>{len(emap)}</b>\n"
-        "برای دیدن ایموجی‌های ثبت‌شده روی «لیست ایموجی پریمیوم» بزن.\n\n"
-        "برای ثبت جدید:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
-        "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
-        "برای پاک‌کردن همه:\n<code>.ثبت ایموجی پاکسازی</code>"
+        "<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n\n\n"
+        f"📌 تعداد ثبت‌شده: <b>{len(emap)}</b>"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 

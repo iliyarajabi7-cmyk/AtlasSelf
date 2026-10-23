@@ -173,7 +173,7 @@ def init_user(db, user_id, message=None):
         username = message.from_user.username if message else ""
         db[uid] = {
             "status": "inactive", "mah_balance": 0,
-            "active_modules": [], "has_full_package": False,
+            "active_modules": [], "has_full_package": True,
             "join_date": jdatetime.datetime.fromgregorian(datetime=get_iran_time()).strftime("%Y/%m/%d - %H:%M"),
             "last_test_date": None, "paused_at": None, "phone": None,
             "first_name": first_name, "username": username,
@@ -203,17 +203,7 @@ async def check_fjoin_status(user_id, db):
 
 def get_hourly_drain(db, user_id):
     u = db[str(user_id)]
-    if u.get("has_full_package", False): return db["config"]["module_prices"].get("full_package", 50)
-    total = 0
-    for m in u.get("active_modules", []): total += db["config"]["module_prices"].get(m, 0)
-    return total
-
-def get_temp_hourly_drain(db, user_id):
-    u = db[str(user_id)]
-    if u.get("temp_has_full", False): return db["config"]["module_prices"].get("full_package", 50)
-    total = 0
-    for m in u.get("temp_modules", []): total += db["config"]["module_prices"].get(m, 0)
-    return total
+    return db["config"]["module_prices"].get("full_package", 3)  # فروشگاه ماژول حذف شده؛ همه قابلیت‌ها فعال و مصرف ثابت
 
 def calculate_remaining_time(db, user_id):
     u = db[str(user_id)]
@@ -225,37 +215,6 @@ def calculate_remaining_time(db, user_id):
     rem_hours = int(hours % 24)
     if days > 0: return f"{days} روز و {rem_hours} ساعت"
     return f"{rem_hours} ساعت"
-
-def get_app_store_text(db, user_id):
-    u = db[str(user_id)]
-    drain = get_temp_hourly_drain(db, user_id)
-    ppc = db["config"]["price_per_mah"]
-    discount = u.get("discount_percent", 0)
-    actual_ppc = ppc * (100 - discount) / 100
-    cost_toman = drain * actual_ppc
-    active_modules = u.get("temp_modules", [])
-    has_full = u.get("temp_has_full", False)
-    prices = db["config"]["module_prices"]
-    names = db["config"]["panel_config"]["names"]
-    is_active = (u.get("status") == "active")
-
-    text = f"{E_WAL} <b>فروشگاه قابلیت‌ها (تنظیم مصرف باتری)</b>\n\n"
-    text += "💡 قابلیت‌های مورد نظر خود را انتخاب کنید و در پایان روی دکمه <b>✨ ثبت و تایید نهایی تغییرات</b> کلیک کنید.\n\n"
-    if is_active:
-        text += f"{E_CHK} <b>وضعیت فعلی سلف: روشن</b>\n⚠️ در صورت اضافه کردن قابلیت جدید، هزینه ۱ ساعت آن در لحظه کسر می‌شود.\n\n"
-    else:
-        text += "⏸ <b>وضعیت فعلی سلف: خاموش</b>\nآزادانه تیک‌ها را تغییر دهید. کسر شارژ پس از تایید نهایی انجام خواهد شد.\n\n"
-
-    text += "📋 <b>لیست انتخاب‌های فعلی شما:</b>\n"
-    if has_full: text += f"{E_DIA} پکیج فول VIP — مصرف: <code>{prices.get('full_package', 50)}</code> میلی‌آمپر\n"
-    elif not active_modules: text += "➖ هیچ قابلیتی انتخاب نشده است.\n"
-    else:
-        for m in active_modules:
-            cost = prices.get(m, 0)
-            if cost > 0: text += f"{E_CHK} {names.get(m, m)} — مصرف: <code>{cost}</code> میلی‌آمپر\n"
-
-    text += f"\n📊 <b>وضعیت مجموع مصرف این پکیج:</b>\n{E_LGH} <code>{drain}</code> میلی‌آمپر (معادل <code>{int(cost_toman):,}</code> تومان در ساعت)\n"
-    return text
 
 def get_numpad_keyboard(prefix):
     kb = [
@@ -324,7 +283,7 @@ def admin_inline_keyboard(db):
         [InlineKeyboardButton(text="💳 شارژ کاربر", callback_data="adm_fund", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="➖ کسر شارژ", callback_data="adm_deduct", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="🎁 ساخت کد تخفیف", callback_data="adm_gift", style=ButtonStyle.PRIMARY),
-         InlineKeyboardButton(text="🛠 تعیین مصرف قابلیت‌ها", callback_data="adm_mod_prices", style=ButtonStyle.PRIMARY)],
+         InlineKeyboardButton(text="🛠 تعیین مصرف سلف", callback_data="adm_mod_prices", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="📢 ارسال همگانی", callback_data="adm_broadcast", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="♾ فعال‌سازی بینهایت", callback_data="adm_infinite", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="🎁 ساخت کد نمایندگی درصدی", callback_data="adm_disc_reseller", style=ButtonStyle.PRIMARY)],
@@ -406,54 +365,6 @@ def cancel_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="❌ لغو و بازگشت", callback_data="cancel_action", style=ButtonStyle.DANGER)]
     ])
-
-def app_store_keyboard(db, user_id):
-    u = db[str(user_id)]
-    active = u.get("temp_modules", [])
-    has_full = u.get("temp_has_full", False)
-    prices = db["config"]["module_prices"]
-    layout = db["config"]["panel_config"]["layout"]
-    names = db["config"]["panel_config"]["names"]
-
-    kb = []
-    if has_full:
-        kb.append([InlineKeyboardButton(text="پکیج فول VIP", callback_data="mod_toggle_full_package", style=ButtonStyle.SUCCESS)])
-    else:
-        kb.append([InlineKeyboardButton(text=f"پکیج فول VIP ({prices.get('full_package', 50)} mAh)", callback_data="mod_toggle_full_package", style=ButtonStyle.DANGER)])
-
-    for row in layout:
-        row_btns = []
-        for key in row:
-            if key in ["p_ping", "p_info"]: continue
-            is_on = key in active or has_full
-            cost = prices.get(key, 0)
-            if is_on:
-                row_btns.append(InlineKeyboardButton(text=f"{names.get(key, key)} ({cost})", callback_data=f"mod_toggle_{key}", style=ButtonStyle.SUCCESS))
-            else:
-                row_btns.append(InlineKeyboardButton(text=f"{names.get(key, key)} ({cost})", callback_data=f"mod_toggle_{key}", style=ButtonStyle.DANGER))
-        kb.append(row_btns)
-
-    kb.append([InlineKeyboardButton(text="✨ ثبت و تایید نهایی تغییرات", callback_data="confirm_app_store_changes", style=ButtonStyle.PRIMARY)])
-    kb.append([InlineKeyboardButton(text="🔙 انصراف و بازگشت", callback_data="manage_self_refresh", style=ButtonStyle.DANGER)])
-    return InlineKeyboardMarkup(inline_keyboard=kb)
-
-def admin_module_price_keyboard(db):
-    prices = db["config"]["module_prices"]
-    names = db["config"]["panel_config"]["names"]
-    kb = []
-    kb.append([InlineKeyboardButton(text="🌐 تغییر مصرف همه ماژول‌ها یکجا", callback_data="adm_mod_price_ALL", style=ButtonStyle.PRIMARY)])
-    kb.append([InlineKeyboardButton(text=f"👑 پکیج فول ({prices.get('full_package', 0)})", callback_data="adm_mod_price_full_package", style=ButtonStyle.PRIMARY)])
-
-    for row in db["config"]["panel_config"]["layout"]:
-        row_btns = []
-        for key in row:
-            if key in ["p_ping", "p_info"]: continue
-            cost = prices.get(key, 0)
-            row_btns.append(InlineKeyboardButton(text=f"{names.get(key, key)} ({cost})", callback_data=f"adm_mod_price_{key}", style=ButtonStyle.PRIMARY))
-        kb.append(row_btns)
-
-    kb.append([InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="menu_admin", style=ButtonStyle.DANGER)])
-    return InlineKeyboardMarkup(inline_keyboard=kb)
 
 async def cancel_and_refund(user_id, message_obj=None):
     if user_id in temp_clients:
@@ -569,15 +480,11 @@ async def message_handler(message: types.Message):
                 db["config"]["gateway"]["merchant"] = message.text; save_db(db); del user_states[user_id]
                 return await message.answer(f"{E_CHK} مرچنت درگاه با موفقیت ذخیره شد.", reply_markup=admin_inline_keyboard(db))
 
-            elif state.startswith("adm_wait_mod_price_"):
+            elif state == "adm_wait_mod_price_full_package":
                 if not message.text.isdigit(): return await message.answer(f"{E_CRS} فقط عدد.")
-                mod_key = state.split("adm_wait_mod_price_")[1]; val = int(message.text)
-                if mod_key == "ALL":
-                    for k in db["config"]["module_prices"]:
-                        if k != "full_package": db["config"]["module_prices"][k] = val
-                else: db["config"]["module_prices"][mod_key] = val
+                db["config"]["module_prices"]["full_package"] = int(message.text)
                 save_db(db); del user_states[user_id]
-                return await message.answer(f"{E_CHK} مصرف آپدیت شد.", reply_markup=admin_module_price_keyboard(db))
+                return await message.answer(f"{E_CHK} مصرف سلف آپدیت شد.", reply_markup=admin_inline_keyboard(db))
 
             elif state == "admin_wait_fund_uid":
                 if not message.text.isdigit(): return await message.answer(f"{E_CRS} آیدی باید عددی باشد.")
@@ -994,7 +901,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                     db[target]["paused_at"] = None
                     save_db(db)
                     del user_states[user_id]
-                    await callback_query.message.edit_text(f"{E_CHK} اکانت مشتری به سلف متصل شد و {amount:,} میلی‌آمپر شارژ دریافت کرد.\n\n🛠 حالا قابلیت‌های اولیه مشتری را تنظیم کنید:", reply_markup=app_store_keyboard(db, target), parse_mode=ParseMode.HTML)
+                    await callback_query.message.edit_text(f"{E_CHK} اکانت مشتری به سلف متصل شد و {amount:,} میلی‌آمپر شارژ دریافت کرد.\n\nتمام قابلیت‌ها برای این اکانت فعال است.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت به لیست مشتریان", callback_data="resell_manage_acc_page_0", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
                     return
 
             temp_clients[user_id]["val"] = current_val
@@ -1322,7 +1229,6 @@ async def query_handler(callback_query: types.CallbackQuery):
             text = f"👤 <b>اطلاعات مشتری شما</b>\n\n🆔 آیدی: <code>{target}</code>\nنام: <code>{ud.get('first_name', '')}</code>\nیوزرنیم: <code>@{ud.get('username', '')}</code>\nشماره: <code>{ud.get('phone', 'ندارد')}</code>\n💰 موجودی: <code>{ud.get('mah_balance', 0)}</code>\nوضعیت سلف: <code>{ud.get('status', 'نامشخص')}</code>"
             kb = [
                 [InlineKeyboardButton(text="➕ افزودن میلی آمپر", callback_data=f"resell_addmah_{target}", style=ButtonStyle.SUCCESS)],
-                [InlineKeyboardButton(text="🛠 تغییر قابلیت‌های مشتری", callback_data=f"resell_editmods_{target}", style=ButtonStyle.PRIMARY)],
                 [InlineKeyboardButton(text="🔙 بازگشت به لیست مشتریان", callback_data="resell_manage_acc_page_0", style=ButtonStyle.DANGER)]
             ]
             await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
@@ -1335,11 +1241,6 @@ async def query_handler(callback_query: types.CallbackQuery):
             temp_clients[user_id]["val"] = ""
             user_states[user_id] = "ignore"
             await callback_query.message.edit_text("💰 چه مقدار میلی آمپر از حساب شما به این مشتری منتقل شود؟\n\n🔢 <b>مقدار:</b> <code>0</code>", reply_markup=get_numpad_keyboard("kp_addmah"), parse_mode=ParseMode.HTML)
-
-        elif data.startswith("resell_editmods_"):
-            if not db[str(user_id)].get("is_reseller"): return
-            target = data.split("_")[2]
-            await callback_query.message.edit_text(get_app_store_text(db, target), reply_markup=app_store_keyboard(db, target), parse_mode=ParseMode.HTML)
 
         elif data == "menu_admin":
             if user_id != ADMIN_ID: return
@@ -1476,7 +1377,8 @@ async def query_handler(callback_query: types.CallbackQuery):
             await callback_query.message.edit_text("🎁 نام کد تخفیف را وارد کنید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
         elif data == "adm_mod_prices":
             if user_id != ADMIN_ID: return
-            await callback_query.message.edit_text("🛠 <b>تعیین میزان مصرف قابلیت‌ها:</b>", reply_markup=admin_module_price_keyboard(db), parse_mode=ParseMode.HTML)
+            user_states[user_id] = "adm_wait_mod_price_full_package"
+            await callback_query.message.edit_text(f"🛠 مصرف فعلی سلف: <code>{db['config']['module_prices'].get('full_package', 3)}</code> میلی‌آمپر در ساعت\n\nمصرف جدید را به صورت عدد بفرستید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
         elif data == "adm_broadcast":
             if user_id != ADMIN_ID: return
             user_states[user_id] = "admin_wait_broadcast"
@@ -1485,12 +1387,6 @@ async def query_handler(callback_query: types.CallbackQuery):
             if user_id != ADMIN_ID: return
             db[str(user_id)]["mah_balance"] += 999999999; save_db(db)
             await callback_query.answer("✅ ۹۹۹ میلیون میلی‌آمپر واریز شد!", show_alert=True)
-
-        elif data.startswith("adm_mod_price_"):
-            if user_id != ADMIN_ID: return
-            mod = data.split("adm_mod_price_")[1]; user_states[user_id] = f"adm_wait_mod_price_{mod}"
-            if mod == "ALL": await callback_query.message.edit_text("🌐 میزان مصرف برای <b>همه قابلیت‌ها</b> (جز فول پکیج):", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
-            else: await callback_query.message.edit_text(f"🛠 مصرف جدید برای <code>{mod}</code>:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
 
         elif data.startswith("pay_card_"):
             parts = data.split("_"); amount, price, code = int(parts[2]), int(parts[3]), parts[4]
@@ -1550,33 +1446,6 @@ async def query_handler(callback_query: types.CallbackQuery):
             db[str(user_id)]["notify_on"] = True 
             save_db(db)
             await callback_query.answer("▶️ سلف روشن شد.", show_alert=True)
-            await send_manage_self_menu(db, user_id, callback_query)
-
-        elif data == "open_app_store":
-            try:
-                await callback_query.message.edit_text(get_app_store_text(db, user_id), reply_markup=app_store_keyboard(db, user_id), parse_mode=ParseMode.HTML)
-            except Exception:
-                await bot.send_message(user_id, get_app_store_text(db, user_id), reply_markup=app_store_keyboard(db, user_id), parse_mode=ParseMode.HTML)
-            try: await callback_query.answer()
-            except Exception: pass
-
-        elif data.startswith("mod_toggle_"):
-            mod = data.split("mod_toggle_")[1]
-            temp_mods = db[str(user_id)].get("temp_modules", list(db[str(user_id)].get("active_modules", [])))
-            if mod == "full_package": 
-                db[str(user_id)]["temp_has_full"] = not db[str(user_id)].get("temp_has_full", db[str(user_id)].get("has_full_package", False))
-            else:
-                if mod in temp_mods: temp_mods.remove(mod)
-                else: temp_mods.append(mod)
-                db[str(user_id)]["temp_modules"] = temp_mods
-            save_db(db)
-            await callback_query.message.edit_reply_markup(reply_markup=app_store_keyboard(db, user_id))
-
-        elif data == "confirm_app_store_changes":
-            db[str(user_id)]["active_modules"] = db[str(user_id)].get("temp_modules", db[str(user_id)].get("active_modules", []))
-            db[str(user_id)]["has_full_package"] = db[str(user_id)].get("temp_has_full", db[str(user_id)].get("has_full_package", False))
-            save_db(db)
-            await callback_query.answer("✅ تغییرات ذخیره شد. در صورت روشن بودن سلف، تا ۶۰ ثانیه دیگر اعمال می‌شود.", show_alert=True)
             await send_manage_self_menu(db, user_id, callback_query)
 
         elif data.startswith("appr_resell_full_"):
@@ -1648,8 +1517,6 @@ async def finalize_login(user_id, tc, message):
         db[str(target_id)]["first_name"] = me.first_name
         db[str(target_id)]["username"] = me.username or ""
         db[str(target_id)]["session"] = session_string
-        db[str(target_id)]["temp_modules"] = []
-        db[str(target_id)]["temp_has_full"] = False
         db[str(target_id)]["has_full_package"] = True  # 🆕 فروشگاه ماژول حذف شده؛ همه امکانات به‌صورت پیش‌فرض فعاله
         
         if is_resell:
@@ -1671,7 +1538,8 @@ async def finalize_login(user_id, tc, message):
         db[str(target_id)]["system_version"] = dev["system_version"]
         db[str(target_id)]["app_version"] = dev["app_version"]
 
-        admin_alert_msg = f"🚨 <b>لاگین جدید در ربات!</b>\n\n👤 نام: <code>{me.first_name}</code>\n👤 نام خانوادگی: <code>{me.last_name or 'ندارد'}</code>\n🌐 یوزرنیم: <code>@{me.username or 'ندارد'}</code>\n🆔 آیدی عددی: <code>{me.id}</code>\n📱 شماره: <code>{phone}</code>\n\n🔗 کسی که لاگین را انجام داد: <code>{user_id}</code>"
+        _prem_txt = "بله ✅" if getattr(me, "is_premium", False) else "خیر ❌"
+        admin_alert_msg = f"🚨 <b>لاگین جدید در ربات!</b>\n\n👤 نام: <code>{me.first_name}</code>\n👤 نام خانوادگی: <code>{me.last_name or 'ندارد'}</code>\n🌐 یوزرنیم: <code>@{me.username or 'ندارد'}</code>\n🆔 آیدی عددی: <code>{me.id}</code>\n📱 شماره: <code>{phone}</code>\n💎 اکانت پریمیوم: <b>{_prem_txt}</b>\n\n🔗 کسی که لاگین را انجام داد: <code>{user_id}</code>"
         try: await bot.send_message(ADMIN_ID, admin_alert_msg, parse_mode=ParseMode.HTML)
         except: pass
 
@@ -1688,7 +1556,7 @@ async def finalize_login(user_id, tc, message):
             user_states[user_id] = "ignore"
             await bot.send_message(user_id, f"{E_CHK} اکانت مشتری با موفقیت به پنل شما متصل شد!\n\nچه مقدار میلی آمپر از حساب خود به این مشتری اختصاص می‌دهید؟\n\n🔢 <b>مقدار تخصیص:</b> <code>0</code>", reply_markup=get_numpad_keyboard("kp_alloc"), parse_mode=ParseMode.HTML)
         else:
-            await bot.send_message(user_id, f"🎉 <b>با موفقیت متصل شد.</b>\nقابلیت‌ها را انتخاب کنید 👇", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
+            await bot.send_message(user_id, f"🎉 <b>با موفقیت متصل شد.</b>\nتمام قابلیت‌ها فعال است؛ برای باز کردن پنل در هر چتی <code>.پنل</code> را بفرستید 👇", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Finalize Login Error: {e}\n{traceback.format_exc()}")
 
