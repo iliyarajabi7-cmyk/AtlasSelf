@@ -10,7 +10,6 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command
-from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import (
     InlineKeyboardMarkup, 
     InlineKeyboardButton, 
@@ -465,65 +464,13 @@ def html_from_text_entities(raw_text, ents):
     return "".join(parts_html)
 
 
-def html_with_premium(raw_text, entities, emap):
-    """متن رو به HTML تبدیل می‌کنه: ایموجی پریمیوم واقعیِ ذخیره‌شده (entities) + تریگرهای ثبت‌شده‌ی کاربر (emap) هر دو به tg-emoji تبدیل می‌شن."""
-    raw_text = raw_text or ""
-    u16_to_i, pos = {}, 0
-    for i, ch in enumerate(raw_text):
-        u16_to_i[pos] = i
-        pos += utf16_len(ch)
-    u16_to_i[pos] = len(raw_text)
-
-    ce_at = {}
-    for e in entities or []:
-        if isinstance(e, dict):
-            cid, off, ln = e.get("custom_emoji_id"), int(e.get("offset", 0)), int(e.get("length", 0))
-        else:
-            cid, off, ln = getattr(e, "custom_emoji_id", None), int(getattr(e, "offset", 0)), int(getattr(e, "length", 0))
-        if not cid:
-            continue
-        if off in u16_to_i and (off + ln) in u16_to_i:
-            ce_at[u16_to_i[off]] = (u16_to_i[off + ln], cid)
-
-    parts = []
-    i, n = 0, len(raw_text)
-    while i < n:
-        if i in ce_at:
-            end, cid = ce_at[i]
-            parts.append(f'<tg-emoji emoji-id="{cid}">{html_lib.escape(raw_text[i:end])}</tg-emoji>')
-            i = end
-            continue
-        matched = False
-        for trigger, info in (emap or {}).items():
-            if not trigger or not raw_text.startswith(trigger, i):
-                continue
-            if any(ch.isalpha() for ch in trigger):
-                before_ok = (i == 0) or raw_text[i - 1].isspace()
-                after_idx = i + len(trigger)
-                after_ok = (after_idx >= n) or raw_text[after_idx].isspace()
-                if not (before_ok and after_ok):
-                    continue
-            eid = info.get("id")
-            fb = html_lib.escape(info.get("fallback") or trigger)
-            parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' if eid else fb)
-            i += len(trigger)
-            matched = True
-            break
-        if matched:
-            continue
-        parts.append(html_lib.escape(raw_text[i]))
-        i += 1
-    return "".join(parts)
-
-
 def get_monshi_text(owner_id, db):
     u = db.get(str(owner_id), {})
     text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
     delay = u.get("monshi_delay", 60)
     is_on = u.get("monshi_status", False)
     status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
-    emap = (u.get("premium_emoji_map") or {}) if u.get("premium_emoji_status") else {}
-    current_html = html_with_premium(text, u.get("monshi_entities") or [], emap)
+    current_html = html_from_text_entities(text, u.get("monshi_entities") or [])
     return (
         "🤖 <b>منشی هوشمند</b>\n\n"
         "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
@@ -564,54 +511,6 @@ def get_readall_menu(owner_id, db):
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
-
-
-def get_comment_text(owner_id, db):
-    u = db.get(str(owner_id), {})
-    emap = (u.get("premium_emoji_map") or {}) if u.get("premium_emoji_status") else {}
-    current_html = html_with_premium(str(u.get("first_comment_text", "اول! 🚀")), u.get("first_comment_entities") or [], emap)
-    count = len(u.get("first_comment_channels", []) or [])
-    status = "روشن" if u.get("first_comment_status", True) else "خاموش"
-    return (
-        "📝 <b>کامنت اول</b>\n\n"
-        "متن دلخواهت را برای ارسال به‌عنوان اولین کامنت تنظیم کن و کانال‌ها را ثبت کن.\n\n"
-        "🔸 دستور متن کامنت: <code>.متن کامنت (متن)</code>\n"
-        "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\n\n"
-        f"📝 <b>متن فعلی:</b> {current_html}\n"
-        f"📚 <b>کانال‌های ثبت‌شده:</b> {count}\n"
-        f"⚙️ <b>وضعیت:</b> {status}"
-    )
-
-
-def get_comment_menu(owner_id, db):
-    is_on = bool(db.get(str(owner_id), {}).get("first_comment_status", True))
-    kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"comment_status_tog|{owner_id}", style="success" if is_on else "danger")],
-        [InlineKeyboardButton(text="📋 لیست کانال‌ها", callback_data=f"comment_list|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=kb)
-
-
-def get_comment_list_view(owner_id, db):
-    channels = db.get(str(owner_id), {}).get("first_comment_channels", []) or []
-    if channels:
-        def _fmt(c):
-            c = str(c)
-            return c if c.startswith("@") or c.lstrip("-").isdigit() else f"@{c}"
-        body = "📋 <b>کانال‌های ثبت‌شده:</b>\n" + "\n".join(f"🔸 {html_lib.escape(_fmt(c))}" for c in channels)
-    else:
-        body = "📋 <b>کانال‌های ثبت‌شده:</b>\nهنوز کانالی ثبت نشده."
-    text = (
-        f"{body}\n\n"
-        "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\n"
-        "🔸 حذف کانال: <code>.کامنت حذف @channel</code>"
-    )
-    kb = [
-        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"comment_clear_list|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_comment|{owner_id}", style="danger")]
-    ]
-    return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
 def get_forcejoin_text(owner_id, db):
@@ -764,9 +663,9 @@ def get_banner_chat_detail(owner_id, db, bnum, cid):
     interval = tinfo.get("interval", tinfo) if isinstance(tinfo, dict) else tinfo
     banner_count = sum(1 for b in banners.values() if cid in b.get("targets", {}))
     kb = [
-        [InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary"), InlineKeyboardButton(text=title, callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="بنر", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="زمان", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=title, callback_data="noop", style="primary"), InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary"), InlineKeyboardButton(text="بنر", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary"), InlineKeyboardButton(text="زمان", callback_data="noop", style="primary")],
         [InlineKeyboardButton(text="🗑 حذف این چت", callback_data=f"tabchi_chat_del|{owner_id}|{bnum}|{cid}", style="danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_targets|{owner_id}|{bnum}", style="danger")]
     ]
@@ -894,7 +793,6 @@ async def inline_helper_query(inline_query: InlineQuery):
                 "p_readall": get_readall_text(owner_id, _feature_db),
                 "p_forcejoin": get_forcejoin_text(owner_id, _feature_db),
                 "p_filter": get_filter_text(owner_id, _feature_db),
-                "p_comment": get_comment_text(owner_id, _feature_db),
             }
             feature_text = _live_texts.get(feature_key, special_texts.get(feature_key, PANEL_TEXTS.get(feature_key, "")))
             feature_name = re.sub(r"<[^>]+>", "", feature_text).strip().split("\n", 1)[0]
@@ -920,7 +818,7 @@ async def inline_helper_query(inline_query: InlineQuery):
                     get_forcejoin_menu(owner_id, load_db()) if feature_key == "p_forcejoin" else
                     get_readall_menu(owner_id, load_db()) if feature_key == "p_readall" else
                     get_tabchi_menu(owner_id, load_db()) if feature_key == "p_tabchi" else
-                    get_monshi_menu(owner_id, load_db()) if feature_key == "p_monshi" else get_comment_menu(owner_id, load_db()) if feature_key == "p_comment" else
+                    get_monshi_menu(owner_id, load_db()) if feature_key == "p_monshi" else
                     get_calculator_keyboard(owner_id) if feature_key == "calc_main" else
                     build_premium_emoji_view(owner_id, load_db())[1] if feature_key == "p_premium_emoji" else
                     get_back_button(owner_id)
@@ -948,19 +846,15 @@ async def inline_helper_query(inline_query: InlineQuery):
 
     elif query_text.startswith("fj_gate|"):
         try:
-            _, target_uid, rest = query_text.split("|", 2)
+            _, target_uid, labels_str = query_text.split("|", 2)
         except ValueError:
             return
-        gate_owner, labels_str = "", rest
-        _maybe_owner, _sep, _after = rest.partition("|")
-        if _sep and _maybe_owner.isdigit():
-            gate_owner, labels_str = _maybe_owner, _after
         kb_rows = []
         for pair in labels_str.split("|"):
             if "::" not in pair: continue
             label, link = pair.split("::", 1)
             kb_rows.append([InlineKeyboardButton(text=label, url=link, style="primary")])
-        kb_rows.append([InlineKeyboardButton(text="✅ بررسی عضویت", callback_data=f"fj_check|{target_uid}|{gate_owner}", style="success")])
+        kb_rows.append([InlineKeyboardButton(text="✅ بررسی عضویت", callback_data=f"fj_check|{target_uid}", style="success")])
         result = InlineQueryResultArticle(
             id="fj_gate_msg",
             title="عضویت اجباری",
@@ -996,9 +890,8 @@ async def inline_helper_query(inline_query: InlineQuery):
             _, mode_code, link, raw_text = query_text.split("|", 3)
         except ValueError:
             mode_code, link, raw_text = "none", "", query_text[len("p_send|"):]
-        raw_text = resolve_relay_text(raw_text)
 
-        placeholder_inner = html_lib.escape(raw_text[:1] if mode_code == "g" else raw_text)
+        placeholder_inner = html_lib.escape(raw_text)
         if mode_code == "b": placeholder_text = f"<b>{placeholder_inner}</b>"
         elif mode_code == "i": placeholder_text = f"<i>{placeholder_inner}</i>"
         elif mode_code == "c": placeholder_text = f"<code>{placeholder_inner}</code>"
@@ -1019,24 +912,14 @@ async def inline_helper_query(inline_query: InlineQuery):
         )
         await inline_query.answer([result], cache_time=0, is_personal=True)
 
-def resolve_relay_text(raw_text):
-    """متن‌های بلندتر از محدودیت inline query توی دیتابیس ذخیره می‌شن و فقط یه توکن (@@ref:...) توی query می‌ره."""
-    if raw_text.startswith("@@ref:"):
-        token = raw_text[len("@@ref:"):].strip()
-        item = (load_db().get("relay_payloads") or {}).get(token) or {}
-        return item.get("t", "")
-    return raw_text
-
-
 def is_word_trigger(s):
     # اگه تریگر حتی یه حرف الفبایی (فارسی/عربی/لاتین) داشته باشه، «کلمه» حساب میشه و باید با فاصله جدا شده باشه.
     # ایموجی/نماد خالص نیازی به مرزبندی نداره (چسبیده هم باید تبدیل بشه).
     return any(ch.isalpha() for ch in s)
 
 
-def tokenize_premium_emoji(raw_text, emap):
-    """متن رو به توکن‌های (html, is_emoji) می‌شکنه: هر کاراکتر یک توکن، هر ایموجی پریمیوم هم یک توکن."""
-    tokens = []
+def substitute_premium_emoji(raw_text, emap):
+    inner_html_parts = []
     i = 0
     n = len(raw_text)
     while i < n:
@@ -1054,60 +937,16 @@ def tokenize_premium_emoji(raw_text, emap):
                 eid = info.get("id")
                 fb = html_lib.escape(info.get("fallback") or trigger)
                 if eid:
-                    tokens.append((f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>', True))
+                    inner_html_parts.append(f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>')
                 else:
-                    tokens.append((fb, False))
+                    inner_html_parts.append(fb)
                 i += len(trigger)
                 matched = True
                 break
         if not matched:
-            tokens.append((html_lib.escape(raw_text[i]), False))
+            inner_html_parts.append(html_lib.escape(raw_text[i]))
             i += 1
-    return tokens
-
-
-def substitute_premium_emoji(raw_text, emap, plain_wrap=None):
-    """plain_wrap (اختیاری): تابعی که فقط روی تکه‌های متنِ غیرایموجی اعمال می‌شه — برای مونو که code نمی‌تونه ایموجی پریمیوم داخلش باشه."""
-    tokens = tokenize_premium_emoji(raw_text, emap)
-    if plain_wrap is None:
-        return "".join(piece for piece, _ in tokens)
-    out, buf = [], []
-    for piece, is_emoji in tokens:
-        if is_emoji:
-            if buf:
-                out.append(plain_wrap("".join(buf)))
-                buf = []
-            out.append(piece)
-        else:
-            buf.append(piece)
-    if buf:
-        out.append(plain_wrap("".join(buf)))
-    return "".join(out)
-
-
-async def run_gradual_edit(inline_message_id, tokens):
-    """حالت تدریجی برای اکانت بدون پرمیوم: ربات پیام رو مرحله‌به‌مرحله ادیت می‌کنه (ایموجی پریمیوم موقع کامل شدنش ظاهر می‌شه)."""
-    n = len(tokens)
-    if n == 0:
-        return
-    step = max(1, -(-n // 80))  # حداکثر ~۸۰ ادیت، تا فلود نخوریم
-    k = min(step, n)
-    last_html = None
-    while True:
-        piece_html = "".join(piece for piece, _ in tokens[:k])
-        if piece_html.strip() and piece_html != last_html:
-            try:
-                await bot.edit_message_text(inline_message_id=inline_message_id, text=piece_html, parse_mode=ParseMode.HTML, reply_markup=None)
-                last_html = piece_html
-            except TelegramRetryAfter as e:
-                await asyncio.sleep(e.retry_after + 0.5)
-                continue
-            except Exception as e:
-                print(f"[DEBUG] خطا در ادیت تدریجی ربات: {e}", flush=True)
-        if k >= n:
-            break
-        k = min(k + step, n)
-        await asyncio.sleep(0.6)
+    return "".join(inner_html_parts)
 
 
 @dp.chosen_inline_result()
@@ -1163,21 +1002,16 @@ async def handle_chosen_inline(chosen):
         _, mode_code, link, raw_text = query_text.split("|", 3)
     except ValueError:
         return
-    raw_text = resolve_relay_text(raw_text)
 
     owner_id = chosen.from_user.id
     db = load_db()
     emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
 
-    if mode_code == "g":
-        asyncio.create_task(run_gradual_edit(chosen.inline_message_id, tokenize_premium_emoji(raw_text, emap)))
-        return
-
     inner_html = substitute_premium_emoji(raw_text, emap)
 
     if mode_code == "b": final_html = f"<b>{inner_html}</b>"
     elif mode_code == "i": final_html = f"<i>{inner_html}</i>"
-    elif mode_code == "c": final_html = substitute_premium_emoji(raw_text, emap, plain_wrap=lambda s: f"<code>{s}</code>")
+    elif mode_code == "c": final_html = f"<code>{inner_html}</code>"
     elif mode_code == "s": final_html = f"<s>{inner_html}</s>"
     elif mode_code == "u": final_html = f"<u>{inner_html}</u>"
     elif mode_code == "sp": final_html = f"<tg-spoiler>{inner_html}</tg-spoiler>"
@@ -1204,6 +1038,7 @@ def build_premium_emoji_view(owner_id, db):
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
         [InlineKeyboardButton(text="📋 لیست ایموجی پریمیوم", callback_data=f"premium_emoji_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🗑 پاکسازی لیست", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
 
@@ -1257,31 +1092,12 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             action = feature_key
 
         if action == "fj_check":
-            # چک واقعی: درخواست رو توی دیتابیس می‌ذاریم، سلف‌ربات صاحب پنل عضویت رو زنده چک می‌کنه و نتیجه رو برمی‌گردونه
-            gate_owner = parts[2] if len(parts) > 2 and parts[2].isdigit() else ""
-            if not gate_owner:
-                return await callback_query.answer("⚠️ این پیام قدیمیه؛ یه پیام جدید بفرست.", show_alert=True)
-            key = f"{gate_owner}:{clicker_id}"
-            _db = load_db()
-            checks = _db.setdefault("fj_live_checks", {})
-            checks[key] = {"ts": time.time(), "status": "pending"}
-            save_db(_db)
-            status = "pending"
-            for _ in range(24):  # حداکثر ~۱۲ ثانیه صبر
-                await asyncio.sleep(0.5)
-                item = (load_db().get("fj_live_checks") or {}).get(key) or {}
-                status = item.get("status", "pending")
-                if status != "pending":
-                    break
-            if status == "joined":
-                try:
-                    await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>عضویتت تایید شد!</b>\n\nحالا می‌تونی پیامت رو بفرستی.", parse_mode=ParseMode.HTML)
-                except Exception:
-                    pass
-                return await callback_query.answer("✅ عضو شدی!")
-            if status == "not_joined":
-                return await callback_query.answer("❌ هنوز عضو نشدی! اول توی همه‌ی موارد عضو شو، بعد دوباره بزن.", show_alert=True)
-            return await callback_query.answer("⏳ بررسی طول کشید، دوباره امتحان کن.", show_alert=True)
+            # چون خودِ سلف‌ربات (نه این بات) عضویت رو زنده و روی هر پیام چک می‌کنه، این دکمه فقط یه راهنماست
+            try:
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>باشه!</b>\n\nحالا که عضو شدی، یه پیام دیگه بفرست — خودکار تشخیص داده می‌شه.", parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+            return await callback_query.answer("یه پیام دیگه بفرست تا چک بشه ✅")
 
         owner_id = int(parts[1]) if len(parts) > 1 else clicker_id
         
@@ -1292,10 +1108,6 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             db = load_db()
             if action == "close": 
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>پنل بسته شد.</b>", parse_mode=ParseMode.HTML)
-                # ربات نمی‌تونه پیام اینلاین رو حذف کنه؛ درخواست حذف رو برای سلف‌ربات می‌ذاریم تا ۲ ثانیه بعد پاکش کنه
-                if str(owner_id) not in db: db[str(owner_id)] = {}
-                db[str(owner_id)]["panel_close_at"] = time.time() + 2
-                save_db(db)
             elif action == "enter": 
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🗂 <b>لیست امکانات سلف‌ربات</b>", reply_markup=get_categories_keyboard(owner_id), parse_mode=ParseMode.HTML)
             elif action == "back": 
@@ -1539,31 +1351,36 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["premium_emoji_map"] = {}
                 db[str(owner_id)]["premium_emoji_status"] = False
                 save_db(db)
-                text, kb = build_premium_emoji_list_view(owner_id, db)
+                text, kb = build_premium_emoji_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
                 await callback_query.answer("🧹 همه ایموجی‌ها پاکسازی شدند!", show_alert=True)
             # ---------------------------
 
-            elif action == "p_comment":
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_comment_text(owner_id, db), reply_markup=get_comment_menu(owner_id, db), parse_mode=ParseMode.HTML)
-
             elif action == "comment_status_tog":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
-                db[str(owner_id)]["first_comment_status"] = not bool(db[str(owner_id)].get("first_comment_status", True))
+                current = bool(db[str(owner_id)].get("first_comment_status", True))
+                db[str(owner_id)]["first_comment_status"] = not current
                 save_db(db)
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_comment_text(owner_id, db), reply_markup=get_comment_menu(owner_id, db), parse_mode=ParseMode.HTML)
-
-            elif action == "comment_list":
-                text, kb = get_comment_list_view(owner_id, db)
+                u = db[str(owner_id)]
+                enabled = bool(u["first_comment_status"])
+                current_text = html_lib.escape(str(u.get("first_comment_text", "اول! 🚀")))
+                channels = u.get("first_comment_channels", [])
+                status_label = "🟢 خاموش‌کردن کامنت اول" if enabled else "🔴 روشن‌کردن کامنت اول"
+                status_style = "danger" if enabled else "success"
+                text = (
+                    "📝 <b>کامنت اول</b>\\n\\n"
+                    "برای کانال‌هایی که ثبت می‌کنی، متن دلخواهت به‌عنوان اولین کامنت ارسال می‌شود.\\n\\n"
+                    "🔸 دستور متن کامنت: <code>.کامنت متن (متن)</code>\\n"
+                    "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\\n"
+                    "🔸 حذف کانال: <code>.کامنت حذف @channel</code>\\n\\n"
+                    f"📝 <b>متن فعلی:</b> {current_text}\\n"
+                    f"📚 <b>کانال‌های ثبت‌شده:</b> {len(channels)}"
+                )
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text=status_label, callback_data=f"comment_status_tog|{owner_id}", style=status_style)],
+                    [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+                ])
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
-
-            elif action == "comment_clear_list":
-                if str(owner_id) not in db: db[str(owner_id)] = {}
-                db[str(owner_id)]["first_comment_channels"] = []
-                save_db(db)
-                text, kb = get_comment_list_view(owner_id, db)
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
-                await callback_query.answer("🧹 پاکسازی شد!")
             elif action == "p_expire":
                 text = "🔋 <b>شارژ من</b>\n\nاطلاعات حساب و وضعیت شارژ سلف‌ربات شما:"
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_expire_keyboard(owner_id, db), parse_mode=ParseMode.HTML)
