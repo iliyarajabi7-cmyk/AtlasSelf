@@ -4,6 +4,9 @@ import json
 import os
 import traceback
 import re
+import time
+import base64
+import struct
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -33,6 +36,29 @@ def load_db():
             with open(DB_FILE, "r", encoding="utf-8") as f: return json.load(f)
         except: return {}
     return {}
+
+IPC_DIR = "ipc_queue"
+
+def ipc_push(uid, job):
+    try:
+        os.makedirs(IPC_DIR, exist_ok=True)
+        fn = f"{uid}_{int(time.time()*1000)}_{os.urandom(3).hex()}"
+        with open(os.path.join(IPC_DIR, fn + ".tmp"), "w", encoding="utf-8") as f: json.dump(job, f)
+        os.replace(os.path.join(IPC_DIR, fn + ".tmp"), os.path.join(IPC_DIR, fn + ".json"))
+    except Exception: pass
+
+def decode_inline_id(inline_id):
+    """(owner_peer, msg_id) از inline_message_id"""
+    try:
+        raw_b = base64.urlsafe_b64decode(inline_id + "=" * (-len(inline_id) % 4))
+        if len(raw_b) == 24:
+            _dc, owner, mid, _ah = struct.unpack("<iqiq", raw_b)
+            return owner, mid
+        if len(raw_b) == 20:
+            _dc, mid, _ah = struct.unpack("<iqq", raw_b)
+            return None, mid
+    except Exception: pass
+    return None, None
 
 def save_db(data):
     try:
@@ -111,9 +137,7 @@ def get_categories_keyboard(user_id):
         for idx, row in enumerate(layout):
             row_style = "primary"
             kb_row = []
-            for btn_key in row:
-                if btn_key == "p_comment":
-                    continue
+            for btn_key in sorted(row, key=lambda k: k == "p_comment"):
                 base_name = "حذف" if btn_key == "p_purge" else names.get(btn_key, btn_key)
                 is_locked = False
                 if btn_key not in free_modules and not has_full_package and btn_key not in active_modules: 
@@ -497,6 +521,55 @@ def get_readall_menu(owner_id, db):
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
+def _comment_chan_name(c):
+    c = str(c)
+    return c if c.lstrip("-").isdigit() else f"@{c}"
+
+
+def get_comment_text(owner_id, db):
+    u = db.get(str(owner_id), {})
+    text = html_lib.escape(str(u.get("first_comment_text", "اول! 🚀")))
+    count = len(u.get("first_comment_channels", []))
+    status = "روشن" if u.get("first_comment_status", True) else "خاموش"
+    return (
+        "📝 <b>کامنت اول</b>\n\n"
+        "متن دلخواهت را برای ارسال به‌عنوان اولین کامنت تنظیم کن و کانال‌ها را ثبت کن.\n\n"
+        "🔸 دستور متن کامنت: <code>.متن کامنت (متن)</code>\n"
+        "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\n\n"
+        f"📝 <b>متن فعلی:</b> {text}\n"
+        f"📚 <b>کانال‌های ثبت‌شده:</b> {count}\n"
+        f"⚙️ <b>وضعیت:</b> {status}"
+    )
+
+
+def get_comment_menu(owner_id, db):
+    is_on = bool(db.get(str(owner_id), {}).get("first_comment_status", True))
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"comment_status_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="📋 لیست کانال‌ها", callback_data=f"comment_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_comment_list_view(owner_id, db):
+    channels = db.get(str(owner_id), {}).get("first_comment_channels", [])
+    if channels:
+        body = "📋 <b>کانال‌های ثبت‌شده:</b>\n" + "\n".join(f"🔸 {html_lib.escape(_comment_chan_name(c))}" for c in channels)
+    else:
+        body = "📭 هنوز کانالی ثبت نشده."
+    text = (
+        f"{body}\n\n"
+        "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\n"
+        "🔸 حذف کانال: <code>.کامنت حذف @channel</code>"
+    )
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"comment_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_comment|{owner_id}", style="danger")]
+    ]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
 def get_forcejoin_text(owner_id, db):
     u = db.get(str(owner_id), {})
     count = len(u.get("force_join_channels", []))
@@ -647,9 +720,9 @@ def get_banner_chat_detail(owner_id, db, bnum, cid):
     interval = tinfo.get("interval", tinfo) if isinstance(tinfo, dict) else tinfo
     banner_count = sum(1 for b in banners.values() if cid in b.get("targets", {}))
     kb = [
-        [InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary"), InlineKeyboardButton(text=title, callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="بنر", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text="زمان", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=title, callback_data="noop", style="primary"), InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary"), InlineKeyboardButton(text="بنر", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary"), InlineKeyboardButton(text="زمان", callback_data="noop", style="primary")],
         [InlineKeyboardButton(text="🗑 حذف این چت", callback_data=f"tabchi_chat_del|{owner_id}|{bnum}|{cid}", style="danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_targets|{owner_id}|{bnum}", style="danger")]
     ]
@@ -1096,12 +1169,34 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             action = feature_key
 
         if action == "fj_check":
-            # چون خودِ سلف‌ربات (نه این بات) عضویت رو زنده و روی هر پیام چک می‌کنه، این دکمه فقط یه راهنماست
+            # عضویت رو خودِ سلف‌ربات (حساب صاحب پنل) چک می‌کنه؛ اینجا درخواست می‌دیم و جواب رو منتظر می‌مونیم
             try:
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>باشه!</b>\n\nحالا که عضو شدی، یه پیام دیگه بفرست — خودکار تشخیص داده می‌شه.", parse_mode=ParseMode.HTML)
+                fj_owner = int(parts[1])
             except Exception:
-                pass
-            return await callback_query.answer("یه پیام دیگه بفرست تا چک بشه ✅")
+                return await callback_query.answer("⚠️ خطا، دوباره تلاش کن.", show_alert=True)
+            req = os.urandom(4).hex()
+            ipc_push(fj_owner, {"type": "fj_check", "user": clicker_id, "req": req})
+            res_fp = os.path.join(IPC_DIR, f"res_{req}.json")
+            result = None
+            for _ in range(30):
+                await asyncio.sleep(0.4)
+                if os.path.exists(res_fp):
+                    try:
+                        with open(res_fp, "r", encoding="utf-8") as f: result = json.load(f)
+                    except Exception: result = None
+                    try: os.remove(res_fp)
+                    except Exception: pass
+                    if result is not None: break
+            if result is None:
+                return await callback_query.answer("⚠️ بررسی انجام نشد، چند لحظه بعد دوباره امتحان کن.", show_alert=True)
+            if not result.get("joined"):
+                return await callback_query.answer("❌ هنوز عضو نشدی! اول عضو شو بعد دوباره بزن.", show_alert=True)
+            if callback_query.inline_message_id:
+                try:
+                    await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>عضویتت تایید شد!</b>\n\nحالا می‌تونی پیام بدی.", parse_mode=ParseMode.HTML)
+                except Exception:
+                    pass
+            return await callback_query.answer("✅ عضو شدی!")
 
         owner_id = int(parts[1]) if len(parts) > 1 else clicker_id
         
@@ -1112,6 +1207,11 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             db = load_db()
             if action == "close": 
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>پنل بسته شد.</b>", parse_mode=ParseMode.HTML)
+                await callback_query.answer()
+                await asyncio.sleep(2)
+                owner_peer, mid = decode_inline_id(callback_query.inline_message_id)
+                if mid:
+                    ipc_push(owner_id, {"type": "delete_panel", "msg_id": mid, "owner_peer": owner_peer})
             elif action == "enter": 
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🗂 <b>لیست امکانات سلف‌ربات</b>", reply_markup=get_categories_keyboard(owner_id), parse_mode=ParseMode.HTML)
             elif action == "back": 
@@ -1369,31 +1469,23 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 await callback_query.answer("🧹 همه ایموجی‌ها پاکسازی شدند!", show_alert=True)
             # ---------------------------
 
-            elif action == "comment_status_tog":
+            elif action in ("p_comment", "comment_status_tog", "comment_list", "comment_clear"):
+                if action == "p_comment" and not db.get(str(owner_id), {}).get("has_full_package", False) and "p_comment" not in db.get(str(owner_id), {}).get("active_modules", []):
+                    return await callback_query.answer("🔒 این قابلیت قفل است!", show_alert=True)
                 if str(owner_id) not in db: db[str(owner_id)] = {}
-                current = bool(db[str(owner_id)].get("first_comment_status", True))
-                db[str(owner_id)]["first_comment_status"] = not current
-                save_db(db)
-                u = db[str(owner_id)]
-                enabled = bool(u["first_comment_status"])
-                current_text = html_lib.escape(str(u.get("first_comment_text", "اول! 🚀")))
-                channels = u.get("first_comment_channels", [])
-                status_label = "🟢 خاموش‌کردن کامنت اول" if enabled else "🔴 روشن‌کردن کامنت اول"
-                status_style = "danger" if enabled else "success"
-                text = (
-                    "📝 <b>کامنت اول</b>\\n\\n"
-                    "برای کانال‌هایی که ثبت می‌کنی، متن دلخواهت به‌عنوان اولین کامنت ارسال می‌شود.\\n\\n"
-                    "🔸 دستور متن کامنت: <code>.کامنت متن (متن)</code>\\n"
-                    "🔸 افزودن کانال: <code>.کامنت افزودن @channel</code>\\n"
-                    "🔸 حذف کانال: <code>.کامنت حذف @channel</code>\\n\\n"
-                    f"📝 <b>متن فعلی:</b> {current_text}\\n"
-                    f"📚 <b>کانال‌های ثبت‌شده:</b> {len(channels)}"
-                )
-                kb = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text=status_label, callback_data=f"comment_status_tog|{owner_id}", style=status_style)],
-                    [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
-                ])
+                if action == "comment_status_tog":
+                    db[str(owner_id)]["first_comment_status"] = not bool(db[str(owner_id)].get("first_comment_status", True))
+                    save_db(db)
+                elif action == "comment_clear":
+                    db[str(owner_id)]["first_comment_channels"] = []
+                    save_db(db)
+                if action in ("comment_list", "comment_clear"):
+                    text, kb = get_comment_list_view(owner_id, db)
+                else:
+                    text, kb = get_comment_text(owner_id, db), get_comment_menu(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                if action == "comment_clear":
+                    await callback_query.answer("🧹 لیست کانال‌ها پاکسازی شد!", show_alert=True)
             elif action == "p_expire":
                 text = "🔋 <b>شارژ من</b>\n\nاطلاعات حساب و وضعیت شارژ سلف‌ربات شما:"
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_expire_keyboard(owner_id, db), parse_mode=ParseMode.HTML)

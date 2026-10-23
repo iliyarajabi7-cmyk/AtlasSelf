@@ -438,6 +438,90 @@ async def sweep_read_category(app, cat):
         print(f"[DEBUG] خطا در sweep_read_category({cat}): {e}", flush=True)
     return count
 
+
+# ───────────── ارتباط بین ربات پنل و سلف‌ربات (صف فایلی) ─────────────
+IPC_DIR = "ipc_queue"
+PANEL_MSGS = {}  # uid -> [(chat_id, msg_id)] پیام‌های پنل/گیت که همین سلف فرستاده
+
+def _msg_id_from_updates(upd):
+    try:
+        for u in getattr(upd, "updates", []) or []:
+            m = getattr(u, "message", None)
+            if m is not None and getattr(m, "id", None):
+                return m.id
+        for u in getattr(upd, "updates", []) or []:
+            if u.__class__.__name__ == "UpdateMessageID":
+                return u.id
+    except Exception:
+        pass
+    return None
+
+async def send_inline_tracked(app, uid, chat_id, query, **kw):
+    """مثل send_inline_bot_result ولی شناسه‌ی پیام رو ذخیره می‌کنه تا بعداً بشه پاکش کرد."""
+    results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, query)
+    if not results or not results.results:
+        return None
+    upd = await app.send_inline_bot_result(chat_id, results.query_id, results.results[0].id, **kw)
+    mid = _msg_id_from_updates(upd)
+    if mid:
+        lst = PANEL_MSGS.setdefault(uid, [])
+        lst.append((chat_id, mid))
+        del lst[:-60]
+    return chat_id, mid
+
+async def check_force_join_missing(app, s, sender):
+    """True اگه فرد توی یکی از کانال/گروه‌های اجباری عضو نباشه."""
+    for ch in s.get("force_join_channels", []):
+        ident = ch.get("link", "").rstrip("/").split("/")[-1]
+        ident = ident if ident.startswith("@") else f"@{ident}"
+        try:
+            member = await app.get_chat_member(ident, sender)
+            if member.status in (enums.ChatMemberStatus.LEFT, enums.ChatMemberStatus.BANNED):
+                return True
+        except Exception:
+            return True
+    return False
+
+async def ipc_worker(app, uid):
+    os.makedirs(IPC_DIR, exist_ok=True)
+    prefix = f"{uid}_"
+    while True:
+        if uid not in running_clients or running_clients[uid] is not app:
+            break
+        try:
+            for fn in sorted(os.listdir(IPC_DIR)):
+                if not fn.startswith(prefix) or not fn.endswith(".json"):
+                    continue
+                fp = os.path.join(IPC_DIR, fn)
+                try:
+                    with open(fp, "r", encoding="utf-8") as f: job = json.load(f)
+                except Exception:
+                    continue
+                try: os.remove(fp)
+                except Exception: continue
+                try:
+                    if job.get("type") == "delete_panel":
+                        mid = int(job.get("msg_id", 0))
+                        targets = [c for c, m in PANEL_MSGS.get(uid, []) if m == mid]
+                        if not targets and job.get("owner_peer"): targets.append(int(job["owner_peer"]))
+                        for chat in targets:
+                            try:
+                                await app.delete_messages(chat, mid)
+                                break
+                            except Exception:
+                                continue
+                    elif job.get("type") == "fj_check":
+                        s = USER_SETTINGS.get(uid, {})
+                        missing = await check_force_join_missing(app, s, int(job["user"]))
+                        with open(os.path.join(IPC_DIR, f"res_{job['req']}.json.tmp"), "w", encoding="utf-8") as f:
+                            json.dump({"joined": not missing}, f)
+                        os.replace(os.path.join(IPC_DIR, f"res_{job['req']}.json.tmp"), os.path.join(IPC_DIR, f"res_{job['req']}.json"))
+                except Exception as e:
+                    print(f"[IPC] {e!r}", flush=True)
+        except Exception:
+            pass
+        await asyncio.sleep(0.4)
+
 async def background_tasks(app, uid):
     last_clock_time = ""
     last_bio_time = ""
@@ -539,6 +623,8 @@ async def background_tasks(app, uid):
                     if val and not old_seen.get(cat_key):
                         asyncio.create_task(sweep_read_category(app, cat_key))
                 settings["auto_seen"] = new_seen
+            if "first_comment_channels" in db_u:
+                settings["first_comment_channels"] = set(db_u["first_comment_channels"])
             if "force_join_channels" in db_u:
                 settings["force_join_channels"] = db_u["force_join_channels"]
             if "force_join_status" in db_u:
@@ -716,11 +802,10 @@ def register_handlers(app, uid):
             return
         feature_key = PANEL_FEATURE_SHORTCUTS[matched]
         try:
-            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"feature|{feature_key}")
-            if not results or not results.results:
+            sent = await send_inline_tracked(app, uid, message.chat.id, f"feature|{feature_key}")
+            if not sent:
                 await safe_edit(message, "❌ دریافت اطلاعات بخش با خطا مواجه شد. لطفاً دوباره تلاش کنید.")
                 return
-            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
             await message.delete()
             raise StopPropagation
         except StopPropagation:
@@ -735,10 +820,8 @@ def register_handlers(app, uid):
         print(f"🟣 [PANEL-CMD] .پنل از {uid} دریافت شد", flush=True)
         await safe_edit(message, "⏳ در حال ارتباط با پنل شیشه‌ای امکانات...")
         try:
-            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, "panel")
-            print(f"🟣 [PANEL-CMD] نتیجه از ربات پنل: {len(results.results) if results and results.results else 0} نتیجه", flush=True)
-            if not results.results: return await safe_edit(message, "❌ ارتباط با ربات پنل برقرار نشد. لطفاً مجدداً امتحان کنید.")
-            await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+            sent = await send_inline_tracked(app, uid, message.chat.id, "panel")
+            if not sent: return await safe_edit(message, "❌ ارتباط با ربات پنل برقرار نشد. لطفاً مجدداً امتحان کنید.")
             await message.delete()
         except Exception as e:
             print(f"🔴 [PANEL-CMD] خطا برای {uid}: {repr(e)}", flush=True)
@@ -2056,24 +2139,13 @@ def register_handlers(app, uid):
 
             if (has_perm(uid, "p_forcejoin") and mtype == enums.ChatType.PRIVATE and sender
                     and s.get("force_join_status") and s.get("force_join_channels")):
-                not_joined = False
-                for ch in s["force_join_channels"]:
-                    ident = ch.get("link", "").rstrip("/").split("/")[-1]
-                    ident = ident if ident.startswith("@") else f"@{ident}"
-                    try:
-                        member = await app.get_chat_member(ident, sender)
-                        if member.status in (enums.ChatMemberStatus.LEFT, enums.ChatMemberStatus.BANNED):
-                            not_joined = True; break
-                    except Exception:
-                        not_joined = True; break
+                not_joined = await check_force_join_missing(app, s, sender)
                 if not_joined:
                     try: await message.delete()
                     except: pass
                     try:
                         labels = "|".join(f"{c['label']}::{c['link']}" for c in s["force_join_channels"])
-                        results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fj_gate|{uid}|{labels}")
-                        if results.results:
-                            await app.send_inline_bot_result(cid, results.query_id, results.results[0].id)
+                        await send_inline_tracked(app, uid, cid, f"fj_gate|{uid}|{labels}")
                     except: pass
                     return
 
@@ -2811,6 +2883,7 @@ async def main():
                                 except Exception:
                                     USER_SETTINGS[uid]["is_real_premium"] = False
                                 bg_tasks[uid] = loop.create_task(background_tasks(client, uid))
+                                loop.create_task(ipc_worker(client, uid))
                                 print(f"✅ [START-OK] کلاینت {uid} با موفقیت روشن و رجیستر شد.", flush=True)
                                 if data.get("notify_on"):
                                     try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
