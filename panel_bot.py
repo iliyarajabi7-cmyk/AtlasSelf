@@ -20,7 +20,7 @@ from aiogram.types import (
     MessageEntity
 )
 
-BOT_TOKEN = "8680885746:AAH1r1parJLI_tsJXAvTFyxkcGF1LYVfTW4"
+BOT_TOKEN = "8680885746:AAHJxTxn70VEnZbaWr3FIIFFBDk0FcVxC7I"
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
@@ -40,6 +40,24 @@ def save_db(data):
         with open(tmp_file, "w", encoding="utf-8") as f: json.dump(data, f, indent=4)
         os.replace(tmp_file, DB_FILE)
     except: pass
+
+PSEND_DIR = "pending_psend"
+
+def resolve_psend_text(raw_text, consume=False):
+    """اگه متن به‌صورت توکن (§ref§...) از core اومده باشه، متن کامل رو از فایل موقت می‌خونه."""
+    if not raw_text.startswith("§ref§"):
+        return raw_text
+    token = "".join(ch for ch in raw_text[len("§ref§"):] if ch.isalnum())
+    fp = os.path.join(PSEND_DIR, token + ".txt")
+    try:
+        with open(fp, "r", encoding="utf-8") as f: txt = f.read()
+        if consume:
+            try: os.remove(fp)
+            except: pass
+        return txt
+    except Exception:
+        return ""
+
 
 def utf16_len(s):
     """محاسبه طول رشته بر اساس استاندارد UTF-16 تلگرام برای آفست‌گیری دقیق"""
@@ -294,12 +312,14 @@ def get_locks_text(owner_id, db):
 
 def get_lock_exceptions_view(owner_id, db):
     exceptions = db.get(str(owner_id), {}).get("locks_pv_exceptions", [])
+    names = db.get(str(owner_id), {}).get("locks_pv_exception_names", {})
     if exceptions:
-        lines = "\n".join(f"🔸 <code>{e}</code>" for e in exceptions)
+        import html as _html
+        lines = "\n".join(f"🔸 {_html.escape(str(names.get(str(e)) or e))}" for e in exceptions)
         body = f"🔓 <b>افراد استثنا ({len(exceptions)}):</b>\n{lines}"
     else:
         body = "هنوز کسی به لیست استثنا اضافه نشده."
-    text = f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
+    text = f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>\nبرای حذف:\n<code>.حذف استثنا (یوزرنیم یا آیدی عددی)</code>"
     kb = [
         [InlineKeyboardButton(text="🗑 حذف لیست", callback_data=f"lock_exc_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]
@@ -412,6 +432,24 @@ def get_filter_list_view(owner_id, db):
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
+def text_with_premium_emoji_html(raw_text, ents):
+    """متن + entityهای ایموجی پریمیوم ذخیره‌شده → HTML با تگ tg-emoji (بقیه‌ی متن escape میشه)."""
+    customs = sorted((e for e in (ents or []) if e.get("custom_emoji_id")), key=lambda e: e["offset"])
+    if not customs:
+        return html_lib.escape(raw_text)
+    raw_utf16 = raw_text.encode("utf-16-le")
+    parts_html, cursor = [], 0
+    for e in customs:
+        start, length = e["offset"], e["length"]
+        if start < cursor or (start + length) * 2 > len(raw_utf16): continue
+        parts_html.append(html_lib.escape(raw_utf16[cursor * 2:start * 2].decode("utf-16-le", errors="ignore")))
+        fb = raw_utf16[start * 2:(start + length) * 2].decode("utf-16-le", errors="ignore")
+        parts_html.append(f'<tg-emoji emoji-id="{e["custom_emoji_id"]}">{html_lib.escape(fb)}</tg-emoji>')
+        cursor = start + length
+    parts_html.append(html_lib.escape(raw_utf16[cursor * 2:].decode("utf-16-le", errors="ignore")))
+    return "".join(parts_html)
+
+
 def get_monshi_text(owner_id, db):
     u = db.get(str(owner_id), {})
     text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
@@ -422,7 +460,7 @@ def get_monshi_text(owner_id, db):
         "🤖 <b>منشی هوشمند</b>\n\n"
         "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
         "🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n\n"
-        f"📝 متن فعلی: {html_lib.escape(text)}\n⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
+        f"📝 متن فعلی: {text_with_premium_emoji_html(text, u.get('monshi_entities'))}\n⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
     )
 
 
@@ -683,7 +721,7 @@ PANEL_TEXTS = {
     "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
     "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
     "p_tabchi": "📢 <b>تبچی</b>",
-    "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)",
+    "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای دلار، طلا، سکه و بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.دلار</code>\n🔸 <code>.طلا</code> (۱۸ عیار، ۲۴ عیار، مثقال، اونس)\n🔸 <code>.سکه</code> (امامی، بهار آزادی، نیم، ربع، گرمی)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)\n🔸 تکی: <code>.طلا۱۸</code> <code>.طلا۲۴</code> <code>.مثقال</code> <code>.اونس</code> <code>.امامی</code> <code>.بهار</code> <code>.نیم</code> <code>.ربع</code> <code>.گرمی</code>",
     "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
     "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
     "p_qr": "⬛️ <b>کیوآر کد</b>\n\nمتن، لینک یا عکسی که بدی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی عکس یه کیوآرکد، محتواش رو بخونه.\n\n🔸 <code>.کیوار ساخت [متن یا لینک]</code>\n🔸 <code>.کیوار خواندن</code> (با ریپلای روی عکس کیوآرکد)",
@@ -784,6 +822,12 @@ async def inline_helper_query(inline_query: InlineQuery):
             _, ent_str, raw_text = query_text.split("|", 2)
         except ValueError:
             return
+        if ent_str.startswith("§ref§"):
+            try:
+                _pl = json.loads(resolve_psend_text(ent_str))
+                ent_str, raw_text = _pl["ents"], _pl["text"]
+            except Exception:
+                return
         result = InlineQueryResultArticle(
             id="raw_ent_msg",
             title="ارسال بنر",
@@ -838,6 +882,8 @@ async def inline_helper_query(inline_query: InlineQuery):
             _, mode_code, link, raw_text = query_text.split("|", 3)
         except ValueError:
             mode_code, link, raw_text = "none", "", query_text[len("p_send|"):]
+        raw_text = resolve_psend_text(raw_text)
+        if not raw_text: return
 
         placeholder_inner = html_lib.escape(raw_text)
         if mode_code == "b": placeholder_text = f"<b>{placeholder_inner}</b>"
@@ -906,6 +952,12 @@ async def handle_chosen_inline(chosen):
             _, ent_str, raw_text = query_text.split("|", 2)
         except ValueError:
             return
+        if ent_str.startswith("§ref§"):
+            try:
+                _pl = json.loads(resolve_psend_text(ent_str, consume=True))
+                ent_str, raw_text = _pl["ents"], _pl["text"]
+            except Exception:
+                return
         raw_utf16 = raw_text.encode("utf-16-le")
         parts_html, cursor = [], 0
         try:
@@ -951,6 +1003,9 @@ async def handle_chosen_inline(chosen):
     except ValueError:
         return
 
+    raw_text = resolve_psend_text(raw_text, consume=True)
+    if not raw_text: return
+
     owner_id = chosen.from_user.id
     db = load_db()
     emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
@@ -986,29 +1041,48 @@ def build_premium_emoji_view(owner_id, db):
     btn_style = "success" if status else "danger"
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
+        [InlineKeyboardButton(text="📋 لیست ایموجی پریمیوم", callback_data=f"premium_emoji_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="🗑 حذف همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
 
+    text = (
+        "✨ <b>ایموجی پریمیوم</b>\n\n"
+        "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
+        f"📌 تعداد ثبت‌شده: <b>{len(emap)}</b>\n"
+        "برای دیدن ایموجی‌های ثبت‌شده روی «لیست ایموجی پریمیوم» بزن.\n\n"
+        "برای ثبت جدید:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
+        "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
+        "برای پاک‌کردن همه:\n<code>.ثبت ایموجی پاکسازی</code>"
+    )
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def build_premium_emoji_list_view(owner_id, db):
+    emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
+    MAX_SHOW = 30
     if emap:
         lines_list = []
-        for trg, info in list(emap.items())[:15]:
+        for trg, info in list(emap.items())[:MAX_SHOW]:
             eid = info.get("id")
             fb = html_lib.escape(info.get("fallback") or trg)
             rendered = f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' if eid else fb
             lines_list.append(f"🔸 {rendered}  ➜  {html_lib.escape(trg)}")
+        if len(emap) > MAX_SHOW:
+            lines_list.append(f"… و {len(emap) - MAX_SHOW} مورد دیگر")
         lines = "\n".join(lines_list)
     else:
         lines = "هنوز چیزی ثبت نشده."
 
     text = (
-        "✨ <b>ایموجی پریمیوم</b>\n\n"
-        "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
-        f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
-        "برای ثبت جدید:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
-        "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
-        "برای پاک‌کردن همه:\n<code>.ثبت ایموجی پاکسازی</code>"
+        f"📋 <b>لیست ایموجی پریمیوم ({len(emap)}):</b>\n{lines}\n\n"
+        "برای ثبت:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n\n"
+        "برای حذف (ایموجی عادی یا پریمیوم):\n<code>.حذف ایموجی (ایموجی)</code>"
     )
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"premium_emoji_list_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_premium_emoji|{owner_id}", style="danger")]
+    ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -1232,6 +1306,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "lock_exc_clear":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
                 db[str(owner_id)]["locks_pv_exceptions"] = []
+                db[str(owner_id)]["locks_pv_exception_names"] = {}
                 save_db(db)
                 text, kb = get_lock_exceptions_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
@@ -1267,6 +1342,19 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "p_premium_emoji":
                 text, kb = build_premium_emoji_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "premium_emoji_list":
+                text, kb = build_premium_emoji_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "premium_emoji_list_clear":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["premium_emoji_map"] = {}
+                db[str(owner_id)]["premium_emoji_status"] = False
+                save_db(db)
+                text, kb = build_premium_emoji_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 لیست پاکسازی شد!")
 
             elif action == "premium_emoji_tog":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
