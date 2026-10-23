@@ -118,7 +118,7 @@ def get_expire_keyboard(owner_id, db):
 
 def get_entry_keyboard(owner_id):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="ورود به داشبورد", callback_data=f"enter|{owner_id}", style="success"), 
+        [InlineKeyboardButton(text="ورود به پنل", callback_data=f"enter|{owner_id}", style="success"), 
          InlineKeyboardButton(text="بستن پنل", callback_data=f"close|{owner_id}", style="danger")],
         [InlineKeyboardButton(text="🔋 شارژ من", callback_data=f"p_expire|{owner_id}", style="primary")]
     ])
@@ -167,9 +167,13 @@ def get_clock_menu(owner_id, db):
     name_active = bool(u.get("clock_status"))
     bio_active = bool(u.get("bio_clock_status"))
     
+    colon_label = {0: ":", 1: "⦂", 2: "بدون دو نقطه"}.get(u.get("clock_colon", 0), ":")
+    hour_label = "12 ساعته" if u.get("clock_12h", False) else "24 ساعته"
     kb = [
         [InlineKeyboardButton(text=f"ساعت اسم: {'روشن' if name_active else 'خاموش'}", callback_data=f"clock_name_menu|{owner_id}", style="success" if name_active else "danger"),
          InlineKeyboardButton(text=f"ساعت بیو: {'روشن' if bio_active else 'خاموش'}", callback_data=f"clock_bio_menu|{owner_id}", style="success" if bio_active else "danger")],
+        [InlineKeyboardButton(text=colon_label, callback_data=f"clock_colon_tog|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text=hour_label, callback_data=f"clock_12h_tog|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="خاموش کردن هردو", callback_data=f"clock_turn_off|{owner_id}", style="danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -183,6 +187,7 @@ def get_font_menu(owner_id, target_type, current_font):
         row.append(InlineKeyboardButton(text=btn_text, callback_data=f"setfont|{owner_id}|{target_type}|{f_id}", style="success" if current_font == f_id else "primary"))
         if len(row) == 2:
             kb.append(row); row = []
+    if row: kb.append(row)
     kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"p_clock|{owner_id}", style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -453,6 +458,52 @@ def get_filter_list_view(owner_id, db):
         [InlineKeyboardButton(text="بازگشت", callback_data=f"p_filter|{owner_id}", style="danger")]
     ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_autoreply_text(owner_id, db):
+    u = db.get(str(owner_id), {})
+    count = len(u.get("auto_reply_words", {}))
+    is_on = u.get("auto_reply_status", False)
+    status_line = "وضعیت : <b>روشن</b> ✅" if is_on else "وضعیت : <b>خاموش</b>"
+    return (
+        "💬 <b>پاسخ‌دهنده خودکار</b>\n\n"
+        "هر کلمه‌ای رو که ثبت کنی، وقتی کسی دقیقاً همون کلمه رو برات بفرسته، پاسخی که تعیین کردی خودکار براش ارسال می‌شه.\n\n"
+        "🔸 <code>.افزودن پاسخ کلمه = پاسخ</code>\n"
+        "🗑 <code>.حذف پاسخ کلمه</code>\n\n"
+        f"📌 تعداد پاسخ ها : <b>{count}</b>\n"
+        f"{status_line}"
+    )
+
+
+def get_autoreply_menu(owner_id, db):
+    is_on = db.get(str(owner_id), {}).get("auto_reply_status", False)
+    kb = [
+        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"autoreply_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="📋 لیست پاسخ‌ها", callback_data=f"autoreply_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_autoreply_list_view(owner_id, db):
+    words = db.get(str(owner_id), {}).get("auto_reply_words", {})
+    if words:
+        lines, total, shown = [], 0, 0
+        for w, r in words.items():
+            line = f"🔸 {html_lib.escape(str(w))} ⬅️ {html_lib.escape(str(r))}"
+            if total + len(line) > 3300:
+                break
+            lines.append(line); total += len(line) + 1; shown += 1
+        body = "📋 <b>لیست پاسخ‌ها (کلمه ⬅️ پاسخ):</b>\n" + "\n".join(lines)
+        if shown < len(words):
+            body += f"\n\n… و {len(words) - shown} مورد دیگر"
+    else:
+        body = "📭 هنوز پاسخی ثبت نشده."
+    kb = [
+        [InlineKeyboardButton(text="🧹 پاکسازی لیست", callback_data=f"autoreply_clear_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_autoreply|{owner_id}", style="danger")]
+    ]
+    return body, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
 def text_with_premium_emoji_html(raw_text, ents):
@@ -778,7 +829,7 @@ PANEL_TEXTS = {
     "p_filter": "🚫 <b>فیلتر کلمات</b>",
     "p_monshi": "🤖 <b>منشی هوشمند</b>\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n✅ <code>.منشی روشن</code>\n❌ <code>.منشی خاموش</code>",
     "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
-    "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>\n\nبرای تنظیم پاسخ خودکار به پیام‌های دریافتی، متن و وضعیت پاسخ‌دهنده را از دستورهای مربوط به این قابلیت مدیریت کن.",
+    "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>",
     "p_dl": "📥 <b>دانلودر مدیا</b>\n\nدو تا ابزار مجزا: یکی برای اینستا/یوتیوب/تیک‌تاک، یکی برای دانلود مدیای تلگرامی (حتی اگه فوروارد بسته باشه).",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
     "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
@@ -851,6 +902,7 @@ async def inline_helper_query(inline_query: InlineQuery):
                 "p_readall": get_readall_text(owner_id, _feature_db),
                 "p_forcejoin": get_forcejoin_text(owner_id, _feature_db),
                 "p_filter": get_filter_text(owner_id, _feature_db),
+                "p_autoreply": get_autoreply_text(owner_id, _feature_db),
             }
             feature_text = _live_texts.get(feature_key, special_texts.get(feature_key, PANEL_TEXTS.get(feature_key, "")))
             feature_name = re.sub(r"<[^>]+>", "", feature_text).strip().split("\n", 1)[0]
@@ -877,6 +929,7 @@ async def inline_helper_query(inline_query: InlineQuery):
                     get_readall_menu(owner_id, load_db()) if feature_key == "p_readall" else
                     get_tabchi_menu(owner_id, load_db()) if feature_key == "p_tabchi" else
                     get_monshi_menu(owner_id, load_db()) if feature_key == "p_monshi" else
+                    get_autoreply_menu(owner_id, load_db()) if feature_key == "p_autoreply" else
                     get_calculator_keyboard(owner_id) if feature_key == "calc_main" else
                     build_premium_emoji_view(owner_id, load_db())[1] if feature_key == "p_premium_emoji" else
                     get_back_button(owner_id)
@@ -1259,6 +1312,18 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_clock"], reply_markup=get_clock_menu(owner_id, db), parse_mode=ParseMode.HTML)
                 
+            elif action == "clock_colon_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["clock_colon"] = (int(db[str(owner_id)].get("clock_colon", 0)) + 1) % 3
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_clock"], reply_markup=get_clock_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "clock_12h_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["clock_12h"] = not db[str(owner_id)].get("clock_12h", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_clock"], reply_markup=get_clock_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
             elif action == "clock_turn_off":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
                 db[str(owner_id)]["clock_status"] = False
@@ -1615,6 +1680,27 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["monshi_status"] = not db[str(owner_id)].get("monshi_status", False)
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_monshi_text(owner_id, db), reply_markup=get_monshi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "p_autoreply":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_autoreply_text(owner_id, db), reply_markup=get_autoreply_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "autoreply_tog":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["auto_reply_status"] = not db[str(owner_id)].get("auto_reply_status", False)
+                save_db(db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_autoreply_text(owner_id, db), reply_markup=get_autoreply_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "autoreply_list":
+                text, kb = get_autoreply_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "autoreply_clear_list":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["auto_reply_words"] = {}
+                save_db(db)
+                text, kb = get_autoreply_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
 
             elif action in PANEL_TEXTS: 
                 if action not in ["p_ping", "p_info"] and not db.get(str(owner_id), {}).get("has_full_package", False) and action not in db.get(str(owner_id), {}).get("active_modules", []):

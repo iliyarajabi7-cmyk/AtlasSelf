@@ -393,8 +393,11 @@ def has_perm(uid, mod_key):
     db = load_db()
     return True  # فروشگاه ماژول حذف شده؛ تمام قابلیت‌ها همیشه فعال
 
-def format_time(time_str, font_id):
-    return time_str.translate(str.maketrans("0123456789", FONTS.get(font_id, FONTS[1])))
+CLOCK_COLONS = {0: ":", 1: "⦂", 2: " "}  # 2 = بدون دو نقطه (یک فاصله)
+
+def format_time(time_str, font_id, colon_mode=0):
+    out = time_str.translate(str.maketrans("0123456789", FONTS.get(font_id, FONTS[1])))
+    return out.replace(":", CLOCK_COLONS.get(colon_mode, ":"))
 
 def compose_with_entities(segments):
     """segments: لیستی از (متن, استایل, entityهای_منبع). استایل می‌تونه None / "bold" / "code" / ("link", url) باشه.
@@ -523,8 +526,8 @@ async def ipc_worker(app, uid):
         await asyncio.sleep(0.4)
 
 async def background_tasks(app, uid):
-    last_clock_time = ""
-    last_bio_time = ""
+    last_clock_time = None
+    last_bio_time = None
     while True:
         if uid not in running_clients or running_clients[uid] is not app: break
         if not getattr(app, "is_connected", True):
@@ -535,12 +538,13 @@ async def background_tasks(app, uid):
             db_u = db.get(str(uid), {})
             settings = USER_SETTINGS.get(uid, {})
             now = get_iran_time()
-            time_str = now.strftime("%H:%M")
+            time_str = now.strftime("%I:%M" if db_u.get("clock_12h", False) else "%H:%M")
             
             clock_status = db_u.get("clock_status", False)
             bio_clock_status = db_u.get("bio_clock_status", False)
             c_font = db_u.get("font", 1)
             b_font = db_u.get("bio_font", 1)
+            c_colon = db_u.get("clock_colon", 0)
             
             if clock_status and has_perm(uid, "p_clock"):
                 if not settings.get("clock_base_captured"):
@@ -550,8 +554,9 @@ async def background_tasks(app, uid):
                         settings["base_last_name"] = (me.last_name or "").split(" | ")[0].strip()
                         settings["clock_base_captured"] = True
                     except: pass
-                if time_str != last_clock_time:
-                    ft = format_time(time_str, c_font)
+                _clock_key = (time_str, c_font, c_colon)
+                if _clock_key != last_clock_time:
+                    ft = format_time(time_str, c_font, c_colon)
                     base_first = settings.get("base_first_name", "User")
                     base_last = settings.get("base_last_name", "")
                     try:
@@ -559,7 +564,7 @@ async def background_tasks(app, uid):
                             await app.update_profile(first_name=base_first, last_name=f"{base_last} | {ft}")
                         else:
                             await app.update_profile(first_name=f"{base_first} | {ft}", last_name="")
-                        last_clock_time = time_str
+                        last_clock_time = _clock_key
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
                     except: pass
             else:
@@ -572,10 +577,11 @@ async def background_tasks(app, uid):
                         settings["base_bio"] = (full.full_user.about or "").rsplit(" | ", 1)[0]
                     except: pass
                     settings["bio_base_captured"] = True
-                if time_str != last_bio_time:
-                    ft = format_time(time_str, b_font)
+                _bio_key = (time_str, b_font, c_colon)
+                if _bio_key != last_bio_time:
+                    ft = format_time(time_str, b_font, c_colon)
                     bio = settings.get("base_bio", "")
-                    try: await app.update_profile(bio=(f"{bio} | {ft}" if bio else ft)[:70]); last_bio_time = time_str
+                    try: await app.update_profile(bio=(f"{bio} | {ft}" if bio else ft)[:70]); last_bio_time = _bio_key
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
                     except: pass
             else:
@@ -616,6 +622,10 @@ async def background_tasks(app, uid):
                 settings["global_filter_words"] = set(db_u["global_filter_words"])
             if "filter_status" in db_u:
                 settings["filter_status"] = db_u["filter_status"]
+            if "auto_reply_words" in db_u:
+                settings["auto_reply_words"] = dict(db_u["auto_reply_words"])
+            if "auto_reply_status" in db_u:
+                settings["auto_reply_status"] = db_u["auto_reply_status"]
             if "auto_seen" in db_u:
                 old_seen = settings.get("auto_seen", {})
                 new_seen = db_u["auto_seen"]
@@ -732,7 +742,7 @@ def register_handlers(app, uid):
                 "group": {"delete": False, "edit": False, "ttl": False}
             },
             "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
-            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
+            "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_reply_words": dict(db_initial.get("auto_reply_words", {})), "auto_reply_status": db_initial.get("auto_reply_status", False), "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
             "global_filter_words": set(db_initial.get("global_filter_words", [])), "filter_status": db_initial.get("filter_status", False),
             "auto_seen": db_initial.get("auto_seen", {}),
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
@@ -815,9 +825,9 @@ def register_handlers(app, uid):
             await safe_edit(message, "⚠️ بازکردن بخش موردنظر ناموفق بود.")
             raise StopPropagation
 
-    @app.on_message(filters.me & filters.command(["پنل", "panel"], prefixes="."), group=-1)
+    @app.on_message(filters.me & filters.text & filters.regex(r"^(?:\.(?:پنل|panel|pnl)(?:\s[\s\S]*)?|(?:پنل|panel|pnl))\s*$", flags=re.IGNORECASE), group=-1)
     async def trigger_glass_panel(client, message):
-        print(f"🟣 [PANEL-CMD] .پنل از {uid} دریافت شد", flush=True)
+        print(f"🟣 [PANEL-CMD] درخواست پنل از {uid} دریافت شد", flush=True)
         await safe_edit(message, "⏳ در حال ارتباط با پنل شیشه‌ای امکانات...")
         try:
             sent = await send_inline_tracked(app, uid, message.chat.id, "panel")
@@ -1702,6 +1712,20 @@ def register_handlers(app, uid):
                 return await safe_edit(message, "🗑 ریکت خودکار این کاربر حذف شد.")
             return await safe_edit(message, "❌ این کاربر در لیست ریکت‌های فعال نبود.")
 
+        if len(message.command) >= 3 and message.command[1] == "پاسخ":
+            if not has_perm(uid, "p_autoreply"): return await locked_msg(message)
+            word = " ".join(message.command[2:]).strip().lower()
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            words = dict(db[str(uid)].get("auto_reply_words", {}))
+            if word in words:
+                words.pop(word, None)
+                db[str(uid)]["auto_reply_words"] = words
+                save_db(db)
+                USER_SETTINGS[uid]["auto_reply_words"] = words
+                return await safe_edit(message, f"🗑 پاسخ خودکار «{word}» حذف شد.")
+            return await safe_edit(message, "❌ این کلمه در لیست پاسخ‌های خودکار نبود.")
+
         if len(message.command) >= 3 and message.command[1] == "فیلتر":
             if not has_perm(uid, "p_filter"): return await locked_msg(message)
             word = " ".join(message.command[2:]).strip().lower()
@@ -1790,6 +1814,27 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("افزودن", prefixes="."))
     async def add_lock_exception_cmd(client, message):
         parts = message.command
+
+        if len(parts) >= 2 and parts[1] == "پاسخ":
+            if not has_perm(uid, "p_autoreply"): return await locked_msg(message)
+            body = (message.text or "").split(None, 2)
+            body = body[2] if len(body) >= 3 else ""
+            if "=" not in body:
+                return await safe_edit(message, "💬 **پاسخ خودکار**\n\n🔸 `.افزودن پاسخ کلمه = پاسخ`\n🗑 `.حذف پاسخ کلمه`")
+            word, reply = body.split("=", 1)
+            word, reply = word.strip().lower(), reply.strip()
+            if not word or not reply:
+                return await safe_edit(message, "❌ کلمه و پاسخ نباید خالی باشند.\n\n🔸 `.افزودن پاسخ کلمه = پاسخ`")
+            db = load_db()
+            if str(uid) not in db: db[str(uid)] = {}
+            words = dict(db[str(uid)].get("auto_reply_words", {}))
+            words[word] = reply
+            db[str(uid)]["auto_reply_words"] = words
+            db[str(uid)]["auto_reply_status"] = True
+            save_db(db)
+            USER_SETTINGS[uid]["auto_reply_words"] = words
+            USER_SETTINGS[uid]["auto_reply_status"] = True
+            return await safe_edit(message, f"✅ پاسخ خودکار برای «{word}» ثبت شد.")
 
         if len(parts) >= 4 and parts[1] == "اجباری":
             if not has_perm(uid, "p_forcejoin"): return await locked_msg(message)
@@ -1974,19 +2019,6 @@ def register_handlers(app, uid):
             db[str(uid)]["muted_users"] = muted_db
             save_db(db)
             await safe_edit(message, "✅ **آزاد شد.**")
-
-    @app.on_message(filters.me & filters.command("پاسخ", prefixes="."))
-    async def autoreply_cmd(client, message):
-        if not has_perm(uid, "p_autoreply"): return await locked_msg(message)
-        content, s = message.text.split(maxsplit=1)[1] if len(message.text.split(maxsplit=1)) > 1 else "", USER_SETTINGS[uid]["auto_reply"]
-        parts = content.split()
-        if len(parts) < 2: return await safe_edit(message, "💬 **پاسخ خودکار**\n\n🔸 `.پاسخ افزودن سلام - علیک`\n🔸 `.پاسخ حذف سلام`")
-        tid, act, payload = message.chat.id, parts[0], content.split(maxsplit=1)[1] if len(content.split(maxsplit=1)) > 1 else ""
-        if tid not in s: s[tid] = {}
-        if act == "افزودن" and "-" in payload:
-            t, r = payload.split("-", 1)
-            if t.strip() and r.strip(): s[tid][t.strip().lower()] = r.strip(); await safe_edit(message, f"✅ ثبت شد.")
-        elif act == "حذف": s[tid].pop(payload.strip().lower(), None); await safe_edit(message, "❌ پاسخ خودکار حذف گردید.")
 
     @app.on_message(filters.me & filters.command("ریکت", prefixes="."))
     async def autoreact_cmd(client, message):
@@ -2217,11 +2249,11 @@ def register_handlers(app, uid):
                     if any(bw in tl for bw in s["global_filter_words"]):
                         try: return await message.delete()
                         except: pass
-                if has_perm(uid, "p_autoreply"):
-                    for t in targets:
-                        if t in s["auto_reply"] and tl in s["auto_reply"][t]:
-                            try: await message.reply_text(s["auto_reply"][t][tl])
-                            except: pass
+                if has_perm(uid, "p_autoreply") and s.get("auto_reply_status") and s.get("auto_reply_words"):
+                    _ar_reply = s["auto_reply_words"].get(tl.strip())
+                    if _ar_reply:
+                        try: await message.reply_text(_ar_reply)
+                        except: pass
         except Exception as e: print(f"Incoming Error: {e}")
 
     @app.on_message(filters.channel & ~filters.me, group=-1)
@@ -2608,7 +2640,7 @@ def register_handlers(app, uid):
             print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "کانفیگ", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
