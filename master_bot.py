@@ -439,12 +439,12 @@ async def message_handler(message: types.Message):
         if txt.startswith("/start") or txt == "❌ لغو" or txt == "❌ لغو عملیات":
             return await message.answer(f"👋 <b>به فروشگاه نیترو سلف خوش آمدید!</b>\nاز منوی شیشه‌ای زیر یکی از گزینه‌ها را انتخاب کنید:", reply_markup=main_menu_keyboard(db, user_id))
 
+        if txt in (".پنل", "پنل", ".panel", ".pnl"):
+            return  # در ربات فروش هیچ پیامی برای دستور پنل ارسال نمی‌شود
+
         fjoin_passed, fjoin_kb = await check_fjoin_status(user_id, db)
         if not fjoin_passed and user_id != ADMIN_ID:
             return await message.answer(f"{E_CRS} برای ادامه کار با ربات، عضویت در کانال‌های اسپانسر الزامی است:", reply_markup=fjoin_kb)
-
-        if txt == ".پنل":
-            return await message.answer(f"{E_CRS} <b>دقت کنید:</b>\nشما باید دستور <code>.پنل</code> را در <b>اکانت خودتان</b> ارسال کنید، نه در ربات فروشگاه!")
 
         state = user_states.get(user_id, "")
 
@@ -819,18 +819,27 @@ async def query_handler(callback_query: types.CallbackQuery):
             await callback_query.message.edit_text(info, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
 
         elif data == "menu_glass_panel":
+            # پیش‌نمایش دقیقاً مثل پنل واقعی سلف: ابتدا داشبورد ورود
+            entry_kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="ورود به پنل", callback_data="menu_glass_enter", style=ButtonStyle.SUCCESS),
+                 InlineKeyboardButton(text="بستن پنل", callback_data="menu_main", style=ButtonStyle.DANGER)],
+                [InlineKeyboardButton(text="🔋 شارژ من", callback_data="demo_alert", style=ButtonStyle.PRIMARY)]
+            ])
+            await callback_query.message.edit_text("🤖 <b>داشبورد مدیریت سوپر سلف‌ربات VIP</b> 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇", reply_markup=entry_kb, parse_mode=ParseMode.HTML)
+
+        elif data == "menu_glass_enter":
             layout = db["config"]["panel_config"]["layout"]; names = db["config"]["panel_config"]["names"]
             kb = []
-            for row_idx, row in enumerate(layout):
+            for row in layout:
                 kb_row = []
-                row_color = ButtonStyle.PRIMARY if row_idx % 2 == 0 else ButtonStyle.SUCCESS
-                for btn_key in row: kb_row.append(InlineKeyboardButton(text=names.get(btn_key, btn_key), callback_data="demo_alert", style=row_color))
-                kb.append(kb_row)
-            kb.append([InlineKeyboardButton(text="🧮 ماشین حساب", callback_data="demo_alert", style=ButtonStyle.DANGER)])
-            kb.append([InlineKeyboardButton(text="🔙 بازگشت به منوی اصلی", callback_data="menu_main", style=ButtonStyle.DANGER)])
-            demo_markup = InlineKeyboardMarkup(inline_keyboard=kb)
-            text = "👁‍🗨 <b>پیش‌نمایش پنل شیشه‌ای سلف‌ربات</b>\n\nاین بخش صرفاً یک دمو (پیش‌نمایش) از پنلی است که روی اکانت شما نصب می‌شود. پس از خرید و لاگین، با ارسال کلمه <code>.پنل</code> در چت‌های خودتان، دقیقاً همین منو با قابلیت کلیک کردن برای شما باز خواهد شد."
-            await callback_query.message.edit_text(text, reply_markup=demo_markup, parse_mode=ParseMode.HTML)
+                for btn_key in sorted(row, key=lambda k: k == "p_comment"):
+                    base_name = "حذف" if btn_key == "p_purge" else names.get(btn_key, btn_key)
+                    kb_row.append(InlineKeyboardButton(text=f"『 {base_name} 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY))
+                if kb_row: kb.append(kb_row)
+            kb.append([InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
+                       InlineKeyboardButton(text="🧮 ماشین حساب", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
+            kb.append([InlineKeyboardButton(text="بازگشت", callback_data="menu_glass_panel", style=ButtonStyle.DANGER)])
+            await callback_query.message.edit_text("🗂 <b>لیست امکانات سلف‌ربات</b>", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
 
         elif data == "demo_alert": await callback_query.answer("⚠️ این یک پیش‌نمایش است! برای استفاده باید سلف را روی اکانت خود فعال کنید.", show_alert=True)
 

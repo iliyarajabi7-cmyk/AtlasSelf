@@ -444,6 +444,15 @@ async def sweep_read_category(app, cat):
 
 # ───────────── ارتباط بین ربات پنل و سلف‌ربات (صف فایلی) ─────────────
 IPC_DIR = "ipc_queue"
+PANEL_SECRET = os.environ.get("PANEL_SECRET", "AtlasSelf::panel::k9X2vQ7mLp4Rz8Wd")
+
+def sign_panel_query(uid, query):
+    """توکن امضاشده به کوئری پنل اضافه می‌شود تا فقط خودِ سلف بتواند پنل را باز کند."""
+    import hmac, hashlib
+    b = int(time.time()) // 30
+    tok = hmac.new(PANEL_SECRET.encode(), f"{uid}:{b}".encode(), hashlib.sha256).hexdigest()[:16]
+    return f"{query}@@{tok}"
+
 PANEL_MSGS = {}  # uid -> [(chat_id, msg_id)] پیام‌های پنل/گیت که همین سلف فرستاده
 
 def _msg_id_from_updates(upd):
@@ -812,7 +821,7 @@ def register_handlers(app, uid):
             return
         feature_key = PANEL_FEATURE_SHORTCUTS[matched]
         try:
-            sent = await send_inline_tracked(app, uid, message.chat.id, f"feature|{feature_key}")
+            sent = await send_inline_tracked(app, uid, message.chat.id, sign_panel_query(uid, f"feature|{feature_key}"))
             if not sent:
                 await safe_edit(message, "❌ دریافت اطلاعات بخش با خطا مواجه شد. لطفاً دوباره تلاش کنید.")
                 return
@@ -830,7 +839,7 @@ def register_handlers(app, uid):
         print(f"🟣 [PANEL-CMD] درخواست پنل از {uid} دریافت شد", flush=True)
         await safe_edit(message, "⏳ در حال ارتباط با پنل شیشه‌ای امکانات...")
         try:
-            sent = await send_inline_tracked(app, uid, message.chat.id, "panel")
+            sent = await send_inline_tracked(app, uid, message.chat.id, sign_panel_query(uid, "panel"))
             if not sent: return await safe_edit(message, "❌ ارتباط با ربات پنل برقرار نشد. لطفاً مجدداً امتحان کنید.")
             await message.delete()
         except Exception as e:

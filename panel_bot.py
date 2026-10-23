@@ -39,6 +39,19 @@ def load_db():
 
 IPC_DIR = "ipc_queue"
 
+# ─── احراز درخواست پنل: فقط خودِ سلف (با توکن امضاشده) می‌تواند پنل را باز کند ───
+import hmac, hashlib
+PANEL_SECRET = os.environ.get("PANEL_SECRET", "AtlasSelf::panel::k9X2vQ7mLp4Rz8Wd")
+
+def verify_panel_token(uid, token):
+    try:
+        now = int(time.time()) // 30
+        for b in (now, now - 1, now - 2):
+            exp = hmac.new(PANEL_SECRET.encode(), f"{uid}:{b}".encode(), hashlib.sha256).hexdigest()[:16]
+            if hmac.compare_digest(exp, token): return True
+    except Exception: pass
+    return False
+
 def ipc_push(uid, job):
     try:
         os.makedirs(IPC_DIR, exist_ok=True)
@@ -855,14 +868,24 @@ PANEL_TEXTS = {
 
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
-    await message.answer("سلام! ربات پنل AtlasSelf فعاله.")
+    # عمداً هیچ پیامی ارسال نمی‌شود
+    return
 
 
 @dp.inline_query()
 async def inline_helper_query(inline_query: InlineQuery):
     print(f"[DEBUG] inline_query از {inline_query.from_user.id}: {inline_query.query!r}", flush=True)
     query_text = inline_query.query
-    
+
+    # فقط درخواست‌های امضاشدهٔ خودِ سلف پنل را باز می‌کنند؛ تایپ دستی @AtlasInlineBot panel جواب نمی‌دهد
+    _base, _sep, _tok = query_text.rpartition("@@")
+    if _sep and (_base.lower() == "panel" or _base.startswith("feature|")):
+        if not verify_panel_token(inline_query.from_user.id, _tok):
+            return await inline_query.answer([], cache_time=0, is_personal=True)
+        query_text = _base
+    elif query_text.lower() == "panel" or query_text.startswith("feature|"):
+        return await inline_query.answer([], cache_time=0, is_personal=True)
+
     if query_text.lower() == "panel":
         owner_id = inline_query.from_user.id
         result = InlineQueryResultArticle(
