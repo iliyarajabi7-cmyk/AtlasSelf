@@ -1977,6 +1977,9 @@ def register_handlers(app, uid):
         parts, s = message.command, USER_SETTINGS[uid]
         if len(parts) < 2: return await safe_edit(message, "✨ **حالت متن**\n\n🎨 `.حالت بولد`\n🎨 `.حالت کج`\n🎨 `.حالت مونو`\n🎨 `.حالت خط‌خورده`\n🎨 `.حالت زیرخط`\n🎨 `.حالت اسپویلر`\n🎨 `.حالت نقل‌قول`\n⌨️ `.حالت تدریجی` (حرف به حرف نمایش داده میشه)\n🔗 `.حالت لینکدار [لینک]`\n❌ `.حالت خاموش`")
         m = parts[1]
+        _alias = {"نقل": "نقل‌قول", "نقلقول": "نقل‌قول", "نقل_قول": "نقل‌قول", "خطخورده": "خط‌خورده", "خط": "خط‌خورده"}
+        if m in ("نقل", "خط") and len(parts) > 2 and parts[2] in ("قول", "خورده"): m = _alias[m]
+        m = _alias.get(m, m)
         db = load_db()
         if str(uid) not in db: db[str(uid)] = {}
         if m in ["بولد", "کج", "مونو", "خط‌خورده", "زیرخط", "اسپویلر", "نقل‌قول", "تدریجی"]:
@@ -2666,22 +2669,32 @@ def register_handlers(app, uid):
             premium_ents = _pyro_ents(slice_ent_dicts(all_ents, base_u16, q_len))
 
             if m == "نقل‌قول":
-                bq_type = getattr(enums.MessageEntityType, "BLOCKQUOTE", None)
-                if bq_type is not None:
-                    try:
-                        await _out(
-                            txt2,
-                            entities=premium_ents + [PyroMessageEntity(type=bq_type, offset=0, length=q_len)],
-                            parse_mode=enums.ParseMode.DISABLED,
-                            disable_web_page_preview=True
-                        )
-                        return
-                    except Exception as e:
-                        print(f"[DEBUG] روش entity برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
+                # از همون روش سازگارِ blockquote_entity استفاده می‌کنیم (مثل بقیه‌ی بخش‌های سلف)؛
+                # enum داخلی BLOCKQUOTE در بعضی نسخه‌های Pyrogram درست کار نمی‌کنه.
                 try:
-                    await _out(f"<blockquote>{html.escape(txt2)}</blockquote>", parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
+                    await _out(
+                        txt2,
+                        entities=[blockquote_entity(txt2)] + premium_ents,
+                        parse_mode=enums.ParseMode.DISABLED,
+                        disable_web_page_preview=True
+                    )
+                    return
+                except FloodWait as fw:
+                    await asyncio.sleep(fw.value)
+                except Exception as e:
+                    print(f"[DEBUG] روش entity سازگار برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
+                # فال‌بک: ارسال مستقیم با RAW API (بدون وابستگی به کلاس‌های Pyrogram)؛ ایموجی پریمیوم هم حفظ میشه
+                try:
+                    raw_ents = [raw.types.MessageEntityBlockquote(offset=0, length=q_len)]
+                    for pe_ in premium_ents:
+                        raw_ents.append(raw.types.MessageEntityCustomEmoji(offset=pe_.offset, length=pe_.length, document_id=int(pe_.custom_emoji_id)))
+                    peer_ = await client.resolve_peer(message.chat.id)
+                    if is_first:
+                        await client.invoke(raw.functions.messages.EditMessage(peer=peer_, id=message.id, message=txt2, entities=raw_ents, no_webpage=True))
+                    else:
+                        await client.invoke(raw.functions.messages.SendMessage(peer=peer_, message=txt2, random_id=int.from_bytes(os.urandom(7), "big"), entities=raw_ents, no_webpage=True))
                 except Exception as e2:
-                    print(f"[DEBUG] فال‌بک HTML نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
+                    print(f"[DEBUG] فال‌بک RAW نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
                 return
 
             mode_entity_type = {

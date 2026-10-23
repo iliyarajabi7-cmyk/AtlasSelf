@@ -320,7 +320,7 @@ def get_lock_exceptions_view(owner_id, db):
         body = "هنوز کسی به لیست استثنا اضافه نشده."
     text = f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>\nبرای حذف:\n<code>.حذف استثنا (یوزرنیم یا آیدی عددی)</code>"
     kb = [
-        [InlineKeyboardButton(text="🗑 حذف لیست", callback_data=f"lock_exc_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🗑 پاکسازی لیست", callback_data=f"lock_exc_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]
     ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
