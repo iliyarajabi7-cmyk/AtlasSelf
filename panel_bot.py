@@ -2,7 +2,6 @@ import asyncio
 import html as html_lib
 import json
 import os
-import time
 import traceback
 import re
 
@@ -95,9 +94,8 @@ def get_categories_keyboard(user_id):
         for idx, row in enumerate(layout):
             row_style = "primary"
             kb_row = []
-            right_btns = []
             for btn_key in row:
-                if btn_key == "p_mute":
+                if btn_key == "p_comment":
                     continue
                 base_name = "حذف" if btn_key == "p_purge" else names.get(btn_key, btn_key)
                 is_locked = False
@@ -105,12 +103,7 @@ def get_categories_keyboard(user_id):
                     is_locked = True
                 
                 btn_name = f"🔒 {base_name}" if is_locked else f"『 {base_name} 』"
-                btn = InlineKeyboardButton(text=btn_name, callback_data=f"{btn_key}|{user_id}", style=row_style)
-                if btn_key == "p_comment":
-                    right_btns.append(btn)
-                else:
-                    kb_row.append(btn)
-            kb_row.extend(right_btns)
+                kb_row.append(InlineKeyboardButton(text=btn_name, callback_data=f"{btn_key}|{user_id}", style=row_style))
             if kb_row:
                 kb.append(kb_row)
             
@@ -300,26 +293,15 @@ def get_locks_text(owner_id, db):
 
 
 def get_lock_exceptions_view(owner_id, db):
-    u = db.get(str(owner_id), {})
-    exceptions = u.get("locks_pv_exceptions", [])
-    names = u.get("locks_pv_exception_names", {}) or {}
+    exceptions = db.get(str(owner_id), {}).get("locks_pv_exceptions", [])
     if exceptions:
-        lines = []
-        for e in exceptions:
-            name = names.get(str(e)) or names.get(e)
-            if name:
-                lines.append(f"🔸 {html_lib.escape(str(name))}")
-            else:
-                lines.append("🔸 کاربر")
-        body = f"🔓 <b>افراد استثنا ({len(exceptions)}):</b>\n" + "\n".join(lines)
+        lines = "\n".join(f"🔸 <code>{e}</code>" for e in exceptions)
+        body = f"🔓 <b>افراد استثنا ({len(exceptions)}):</b>\n{lines}"
     else:
         body = "هنوز کسی به لیست استثنا اضافه نشده."
-    text = (
-        f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>\n"
-        "برای حذف:\n<code>.حذف استثنا (نام یا یوزرنیم یا آیدی)</code>"
-    )
+    text = f"{body}\n\nبرای اضافه کردن:\n<code>.افزودن استثنا (یوزرنیم یا آیدی عددی)</code>"
     kb = [
-        [InlineKeyboardButton(text="🗑 پاکسازی لیست", callback_data=f"lock_exc_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🗑 حذف لیست", callback_data=f"lock_exc_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"p_locks|{owner_id}", style="danger")]
     ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
@@ -430,52 +412,17 @@ def get_filter_list_view(owner_id, db):
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
-def html_from_text_entities(raw_text, ents):
-    raw_text = raw_text or ""
-    if not ents:
-        return html_lib.escape(raw_text)
-    raw_utf16 = raw_text.encode("utf-16-le")
-    parts_html, cursor = [], 0
-    for e in sorted(ents, key=lambda x: int((x or {}).get("offset", 0) if isinstance(x, dict) else getattr(x, "offset", 0))):
-        if isinstance(e, dict):
-            start = int(e.get("offset", 0))
-            length = int(e.get("length", 0))
-            cid = e.get("custom_emoji_id")
-            etype = str(e.get("type") or "")
-        else:
-            start = int(getattr(e, "offset", 0))
-            length = int(getattr(e, "length", 0))
-            cid = getattr(e, "custom_emoji_id", None)
-            etype = str(getattr(e, "type", "") or "")
-        if not cid and "CUSTOM_EMOJI" not in etype:
-            continue
-        if start < cursor:
-            continue
-        before = raw_utf16[cursor * 2:start * 2].decode("utf-16-le", errors="ignore")
-        parts_html.append(html_lib.escape(before))
-        fb = raw_utf16[start * 2:(start + length) * 2].decode("utf-16-le", errors="ignore")
-        if cid:
-            parts_html.append(f'<tg-emoji emoji-id="{cid}">{html_lib.escape(fb)}</tg-emoji>')
-        else:
-            parts_html.append(html_lib.escape(fb))
-        cursor = start + length
-    rest = raw_utf16[cursor * 2:].decode("utf-16-le", errors="ignore")
-    parts_html.append(html_lib.escape(rest))
-    return "".join(parts_html)
-
-
 def get_monshi_text(owner_id, db):
     u = db.get(str(owner_id), {})
     text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
     delay = u.get("monshi_delay", 60)
     is_on = u.get("monshi_status", False)
     status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
-    current_html = html_from_text_entities(text, u.get("monshi_entities") or [])
     return (
         "🤖 <b>منشی هوشمند</b>\n\n"
         "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
         "🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n\n"
-        f"📝 متن فعلی: {current_html}\n⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
+        f"📝 متن فعلی: {html_lib.escape(text)}\n⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
     )
 
 
@@ -663,9 +610,9 @@ def get_banner_chat_detail(owner_id, db, bnum, cid):
     interval = tinfo.get("interval", tinfo) if isinstance(tinfo, dict) else tinfo
     banner_count = sum(1 for b in banners.values() if cid in b.get("targets", {}))
     kb = [
-        [InlineKeyboardButton(text=title, callback_data="noop", style="primary"), InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary"), InlineKeyboardButton(text="بنر", callback_data="noop", style="primary")],
-        [InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary"), InlineKeyboardButton(text="زمان", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="نام گروه/پیوی/کانال", callback_data="noop", style="primary"), InlineKeyboardButton(text=title, callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="بنر", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{banner_count} بنر ثبت‌شده", callback_data="noop", style="primary")],
+        [InlineKeyboardButton(text="زمان", callback_data="noop", style="primary"), InlineKeyboardButton(text=f"{interval} ثانیه", callback_data="noop", style="primary")],
         [InlineKeyboardButton(text="🗑 حذف این چت", callback_data=f"tabchi_chat_del|{owner_id}|{bnum}|{cid}", style="danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"tabchi_targets|{owner_id}|{bnum}", style="danger")]
     ]
@@ -725,17 +672,18 @@ PANEL_TEXTS = {
     "p_dl": "📥 <b>دانلودر مدیا</b>\n\nدو تا ابزار مجزا: یکی برای اینستا/یوتیوب/تیک‌تاک، یکی برای دانلود مدیای تلگرامی (حتی اگه فوروارد بسته باشه).",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
     "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
+    "p_mute": "🔇 <b>سکوت</b>\n\nروی پیام یه نفر ریپلای کن؛ پیام‌های بعدیش توی همین چت خودکار پاک می‌شن.\n\n🔸 <code>.سکوت</code>\n🔸 <code>.ازادی</code>",
     "p_info": "🆔 <b>اطلاعات حساب</b>\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 <code>.ایدی</code> (با ریپلای روی پیام همون فرد)",
     "p_tag": "🎯 <b>تگ همگانی</b>\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n🔸 <code>.تگ</code>\n🔸 <code>.تگ [متن]</code>\n🔸 <code>.تگ</code> (با ریپلای روی یه پیام)\n🔸 <code>.تگ ادمین [متن]</code>",
     "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
     "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده. اگه در مورد هویتش بپرسی، خودش رو Atlas Self معرفی می‌کنه.\n\n🔸 <code>.هوش [سوال]</code>",
     "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
-    "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\n🔸 <code>.قلب</code>",
+    "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\nبرای اجرای انیمیشن‌های آماده از دستورهای این بخش استفاده کن؛ انیمیشن قلب با دستور .قلب اجرا می‌شود.",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
     "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
     "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
     "p_tabchi": "📢 <b>تبچی</b>",
-    "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای طلا، دلار و بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.طلا</code>\n🔸 <code>.دلار</code>\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)",
+    "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)",
     "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
     "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
     "p_qr": "⬛️ <b>کیوآر کد</b>\n\nمتن، لینک یا عکسی که بدی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی عکس یه کیوآرکد، محتواش رو بخونه.\n\n🔸 <code>.کیوار ساخت [متن یا لینک]</code>\n🔸 <code>.کیوار خواندن</code> (با ریپلای روی عکس کیوآرکد)",
@@ -777,7 +725,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             _comment_channels = _feature_user.get("first_comment_channels", [])
             _comment_enabled = bool(_feature_user.get("first_comment_status", True))
             special_texts = {
-                "p_premium_emoji": "✨ <b>ایموجی پریمیوم</b>\n\nهر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه.\n\nبرای ثبت:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\nبرای حذف یکی:\n<code>.حذف ایموجی (ایموجی عادی یا پریمیوم)</code>",
+                "p_premium_emoji": "✨ <b>ایموجی پریمیوم</b>\n\nهر ایموجی ساده‌ای که ثبت کنی، می‌تواند خودکار به ایموجی پریمیوم واقعی تبدیل شود.",
                 "calc_main": "🧮 <b>ماشین حساب هوشمند</b>\n\nبا دکمه‌های شیشه‌ای محاسبه کن.",
             }
             if feature_key not in PANEL_TEXTS and feature_key not in special_texts:
@@ -1031,49 +979,36 @@ async def handle_chosen_inline(chosen):
         print(f"[DEBUG] خطا در ادیت مستقیم p_send: {e}", flush=True)
 
 def build_premium_emoji_view(owner_id, db):
+    emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
     status = db.get(str(owner_id), {}).get("premium_emoji_status", False)
 
     btn_text = "✔ روشن" if status else "✘ خاموش"
     btn_style = "success" if status else "danger"
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
-        [InlineKeyboardButton(text="📋 لیست ایموجی پریمیوم", callback_data=f"premium_emoji_list|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="🗑 پاکسازی لیست", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🗑 حذف همه ایموجی‌ها", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
 
-    text = (
-        "✨ <b>ایموجی پریمیوم</b>\n\n"
-        "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
-        "برای ثبت:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
-        "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
-        "برای حذف یکی:\n<code>.حذف ایموجی (ایموجی عادی یا پریمیوم)</code>"
-    )
-    return text, InlineKeyboardMarkup(inline_keyboard=kb)
-
-
-def build_premium_emoji_list_view(owner_id, db):
-    emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
     if emap:
         lines_list = []
-        for trg, info in list(emap.items())[:40]:
+        for trg, info in list(emap.items())[:15]:
             eid = info.get("id")
             fb = html_lib.escape(info.get("fallback") or trg)
             rendered = f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' if eid else fb
             lines_list.append(f"🔸 {rendered}  ➜  {html_lib.escape(trg)}")
-        extra = f"\n… و {len(emap) - 40} مورد دیگر" if len(emap) > 40 else ""
-        lines = "\n".join(lines_list) + extra
-        body = f"📋 <b>لیست ایموجی پریمیوم ({len(emap)}):</b>\n{lines}"
+        lines = "\n".join(lines_list)
     else:
-        body = "هنوز چیزی ثبت نشده."
+        lines = "هنوز چیزی ثبت نشده."
+
     text = (
-        f"{body}\n\nبرای ثبت:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
-        "برای حذف یکی:\n<code>.حذف ایموجی (ایموجی عادی یا پریمیوم)</code>"
+        "✨ <b>ایموجی پریمیوم</b>\n\n"
+        "هر ایموجی ساده‌ای که ثبت کنی، از این به بعد وقتی توی چت بفرستیش خودکار به ایموجی پریمیوم واقعی تبدیل می‌شه — حتی اگه اکانتت پرمیوم نباشه.\n\n"
+        f"📋 <b>جفت‌های ثبت‌شده ({len(emap)}):</b>\n{lines}\n\n"
+        "برای ثبت جدید:\n<code>.ثبت ایموجی (پریمیوم) (ساده)</code>\n"
+        "(ایموجی پریمیوم رو پیست کن، نه تایپ)\n\n"
+        "برای پاک‌کردن همه:\n<code>.ثبت ایموجی پاکسازی</code>"
     )
-    kb = [
-        [InlineKeyboardButton(text="🗑 پاکسازی لیست", callback_data=f"premium_emoji_clear|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"p_premium_emoji|{owner_id}", style="danger")]
-    ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -1297,7 +1232,6 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "lock_exc_clear":
                 if str(owner_id) not in db: db[str(owner_id)] = {}
                 db[str(owner_id)]["locks_pv_exceptions"] = []
-                db[str(owner_id)]["locks_pv_exception_names"] = {}
                 save_db(db)
                 text, kb = get_lock_exceptions_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
@@ -1340,10 +1274,6 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["premium_emoji_status"] = not current
                 save_db(db)
                 text, kb = build_premium_emoji_view(owner_id, db)
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
-
-            elif action == "premium_emoji_list":
-                text, kb = build_premium_emoji_list_view(owner_id, db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
             elif action == "premium_emoji_clear":
