@@ -455,7 +455,21 @@ async def relay_via_helper(client, message, mode_code, link, txt):
     اگه موفق باشه پیام اصلی پاک می‌شه و True برمی‌گرده."""
     query = f"p_send|{mode_code}|{link}|{txt}"
     if len(query) > 250:
-        return False
+        # محدودیت تلگرام برای inline query حدود ۲۵۶ کاراکتره؛ متن بلند رو توی دیتابیس می‌ذاریم و فقط توکنش رو می‌فرستیم
+        try:
+            import uuid as _uuid
+            token = _uuid.uuid4().hex[:12]
+            _db = load_db()
+            _now = time.time()
+            payloads = _db.setdefault("relay_payloads", {})
+            for k in [k for k, v in payloads.items() if _now - float((v or {}).get("ts", 0)) > 600]:
+                payloads.pop(k, None)
+            payloads[token] = {"t": txt, "ts": _now}
+            save_db(_db)
+            query = f"p_send|{mode_code}|{link}|@@ref:{token}"
+        except Exception as e:
+            print(f"[DEBUG] ذخیره‌ی متن بلند برای رله ناموفق بود: {repr(e)}", flush=True)
+            return False
     try:
         results = await client.get_inline_bot_results(HELPER_BOT_USERNAME, query)
         if not results or not results.results:
@@ -648,6 +662,10 @@ async def background_tasks(app, uid):
                 settings["muted_users"] = {int(cid): {int(uid2): info for uid2, info in users.items()} for cid, users in db_u["muted_users"].items()}
             if "last_panel_msg" in db_u:
                 settings["last_panel_msg"] = db_u["last_panel_msg"]
+            if "first_comment_channels" in db_u:
+                settings["first_comment_channels"] = set(db_u["first_comment_channels"] or [])
+            if "first_comment_text" in db_u:
+                settings["first_comment_text"] = db_u["first_comment_text"]
 
             USER_SETTINGS[uid] = settings
 
@@ -2160,9 +2178,9 @@ def register_handlers(app, uid):
         parts, s = list(message.command), USER_SETTINGS[uid]
         if parts[0] == "متن":
             if len(parts) < 3 or parts[1] != "کامنت":
-                return await safe_edit(message, "📝 **کامنت اول**\\n\\n🔸 `.متن کامنت (متن)`\\n🔸 `.کامنت افزودن @channel`\\n🔸 `.کامنت حذف @channel`")
+                return await safe_edit(message, "📝 **کامنت اول**\n\n🔸 `.متن کامنت (متن)`\n🔸 `.کامنت افزودن @channel`\n🔸 `.کامنت حذف @channel`")
             parts = ["کامنت", "متن"] + parts[2:]
-        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\\n\\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\\n\\n🔸 `.متن کامنت (متن)`\\n🔸 `.کامنت افزودن @channel`\\n🔸 `.کامنت حذف @channel`")
+        if len(parts) < 3: return await safe_edit(message, "📝 **کامنت اول**\n\nهر پستی که توی کانال‌های لیستت منتشر بشه، خودکار اولین کامنت رو زیرش می‌ذاره.\n\n🔸 `.متن کامنت (متن)`\n🔸 `.کامنت افزودن @channel`\n🔸 `.کامنت حذف @channel`")
         act, target = parts[1], parts[2].replace("@", "")
 
         def persist_comment_settings():
@@ -2699,7 +2717,9 @@ def register_handlers(app, uid):
 
         # --- حالت تدریجی: حرف به حرف، با حفظ ایموجی پریمیوم ---
         if apply_mode and m == "تدریجی":
-            for i in range(1, len(txt2) + 1):
+            _n = len(txt2)
+            _step = max(1, -(-_n // 60))  # متن بلند هم حداکثر ~۶۰ ادیت می‌خوره تا فلود نشه
+            for i in list(range(_step, _n, _step)) + [_n]:
                 prefix = txt2[:i]
                 prefix_ents = entities_fully_in_prefix(premium_ents, utf16_len(prefix))
                 try:
