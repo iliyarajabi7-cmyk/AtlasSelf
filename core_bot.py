@@ -41,6 +41,39 @@ def blockquote_entity(text):
         return MessageEntity(type=entity_type, offset=0, length=length)
     raise RuntimeError("نسخه‌ی Pyrogram نصب‌شده از entity نقل‌قول پشتیبانی نمی‌کند")
 
+def build_quote_html(text, emoji_ents=None):
+    """متن رو با روش HTML (مثل ربات خبری: <blockquote>…</blockquote>) به نقل‌قول تبدیل می‌کنه.
+    emoji_ents: لیست (offset_u16, length_u16, custom_emoji_id) برای حفظ ایموجی پریمیوم داخل نقل‌قول."""
+    raw_u16 = str(text).encode("utf-16-le")
+    out, pos = [], 0  # pos بر حسب واحد UTF-16
+    for off, ln, eid in sorted(emoji_ents or []):
+        if off < pos or (off + ln) * 2 > len(raw_u16):
+            continue
+        out.append(html.escape(raw_u16[pos * 2:off * 2].decode("utf-16-le"), quote=False))
+        inner = html.escape(raw_u16[off * 2:(off + ln) * 2].decode("utf-16-le"), quote=False)
+        out.append(f'<emoji id="{int(eid)}">{inner}</emoji>')
+        pos = off + ln
+    out.append(html.escape(raw_u16[pos * 2:].decode("utf-16-le"), quote=False))
+    return "<blockquote>" + "".join(out) + "</blockquote>"
+
+
+_HTML_QUOTE_SUPPORT = {}
+
+async def html_quote_supported(client):
+    """چک می‌کنه پارسر HTML کتابخونه‌ی نصب‌شده تگ <blockquote> رو می‌شناسه یا نه (پایروفورک: بله؛ پایروگرام اصلی: نه)."""
+    key = id(client)
+    if key in _HTML_QUOTE_SUPPORT:
+        return _HTML_QUOTE_SUPPORT[key]
+    ok = False
+    try:
+        parsed = await client.parser.parse("<blockquote>x</blockquote>", enums.ParseMode.HTML)
+        ok = bool(parsed and parsed.get("entities"))
+    except Exception as e:
+        print(f"[DEBUG] تست پشتیبانی HTML از نقل‌قول ناموفق بود: {e!r}", flush=True)
+    _HTML_QUOTE_SUPPORT[key] = ok
+    return ok
+
+
 API_ID = 34706012
 API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
 
@@ -3614,8 +3647,24 @@ def register_handlers(app, uid):
             premium_ents = _pyro_ents(slice_ent_dicts(all_ents, base_u16, q_len))
 
             if m == "نقل‌قول":
-                # از همون روش سازگارِ blockquote_entity استفاده می‌کنیم (مثل بقیه‌ی بخش‌های سلف)؛
-                # enum داخلی BLOCKQUOTE در بعضی نسخه‌های Pyrogram درست کار نمی‌کنه.
+                # روش اصلی: دقیقاً مثل ربات خبری (bot.py) → متن به HTML با <blockquote> تبدیل میشه و با parse_mode=HTML ارسال میشه.
+                # ایموجی‌های پریمیوم هم با تگ <emoji id="..."> داخل نقل‌قول حفظ میشن.
+                try:
+                    if await html_quote_supported(client):
+                        _emo = [(pe_.offset, pe_.length, pe_.custom_emoji_id) for pe_ in premium_ents]
+                        await _out(
+                            build_quote_html(txt2, _emo),
+                            parse_mode=enums.ParseMode.HTML,
+                            disable_web_page_preview=True
+                        )
+                        return
+                except FloodWait as fw:
+                    await asyncio.sleep(fw.value)
+                    return await _render(txt2, base_u16, is_first)
+                except Exception as e:
+                    if "MESSAGE_NOT_MODIFIED" in str(e).upper(): return
+                    print(f"[DEBUG] روش HTML برای نقل‌قول شکست خورد، رفتن سراغ فال‌بک entity: {repr(e)}", flush=True)
+                # فال‌بک ۱: روش سازگارِ blockquote_entity (برای نسخه‌هایی که پارسر HTML نقل‌قول نداره)
                 try:
                     await _out(
                         txt2,
