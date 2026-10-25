@@ -107,6 +107,7 @@ LOGO_TEMPLATES = {
 
 def get_iran_time(): return datetime.now(IRAN_TZ)
 
+import panel_images
 from db_store import load_db, save_db, load_user, decrypt_session, core_wake_stamp  # دیتابیس فایل‌های مجزا (data/users/*.json) با ذخیره‌ی diff/merge
 
 # ====== پشتیبانی از متن بلند (حداکثر سقف تلگرام: ۴۰۹۶ کاراکتر در هر پیام) ======
@@ -412,6 +413,16 @@ def sign_panel_query(uid, query):
     return f"{query}@@{tok}"
 
 PANEL_MSGS = {}  # uid -> [(chat_id, msg_id)] پیام‌های پنل/گیت که همین سلف فرستاده
+AWAIT_INPUT = {}  # uid -> {"kind": "upload"|"coords", "img": id, "req": str, "exp": ts}  (منتظر عکس/مختصاتِ بعدیِ صاحب سلف برای بخش «عکس پنل»)
+PIMG_WAIT_SECONDS = 180
+
+def _ipc_result(req, data):
+    try:
+        fp = os.path.join(IPC_DIR, f"res_{req}.json")
+        with open(fp + ".tmp", "w", encoding="utf-8") as f: json.dump(data, f)
+        os.replace(fp + ".tmp", fp)
+    except Exception as e:
+        print(f"[IPC] result write failed: {e!r}", flush=True)
 
 def _msg_id_from_updates(upd):
     try:
@@ -480,6 +491,11 @@ async def ipc_worker(app, uid):
                                 break
                             except Exception:
                                 continue
+                    elif job.get("type") == "await_input":
+                        AWAIT_INPUT[uid] = {"kind": job.get("kind"), "img": job.get("img"), "req": job.get("req"),
+                                            "exp": time.time() + PIMG_WAIT_SECONDS}
+                    elif job.get("type") == "await_cancel":
+                        AWAIT_INPUT.pop(uid, None)
                     elif job.get("type") == "fj_check":
                         s = USER_SETTINGS.get(uid, {})
                         missing = await check_force_join_missing(app, s, int(job["user"]))
@@ -1207,6 +1223,64 @@ def register_handlers(app, uid):
             print(f"[PANEL-SHORTCUT] {matched}: {e!r}", flush=True)
             await safe_edit(message, "⚠️ بازکردن بخش موردنظر ناموفق بود.")
             raise StopPropagation
+
+    # ───────────── بخش «عکس پنل»: دریافت عکس و مختصات از صاحب سلف (بعد از زدن دکمه‌ی پنل) ─────────────
+    def _pimg_state(kind):
+        st = AWAIT_INPUT.get(uid)
+        if not st or st.get("kind") != kind: return None
+        if time.time() > st.get("exp", 0):
+            AWAIT_INPUT.pop(uid, None)
+            return None
+        return st
+
+    async def _pimg_flash(message, text):
+        """پیام خطا/تایید کوتاه که خودش پاک می‌شود."""
+        try: await message.edit_text(text)
+        except Exception: return
+        async def _later():
+            await asyncio.sleep(4)
+            try: await message.delete()
+            except Exception: pass
+        asyncio.create_task(_later())
+
+    @app.on_message(filters.me & (filters.photo | filters.document), group=-7)
+    async def pimg_upload_handler(client, message):
+        st = _pimg_state("upload")
+        if not st: return
+        if message.document and not (message.document.mime_type or "").startswith("image/"): return
+        AWAIT_INPUT.pop(uid, None)
+        try:
+            buf = await client.download_media(message, in_memory=True)
+            raw = buf.getvalue() if hasattr(buf, "getvalue") else open(buf, "rb").read()
+            iid, err = await asyncio.to_thread(panel_images.add_image, uid, raw)
+        except Exception as e:
+            print(f"[PANEL-IMG] upload error: {e!r}", flush=True)
+            iid, err = None, "ذخیره‌ی عکس ناموفق بود."
+        _ipc_result(st["req"], {"ok": bool(iid), "img": iid, "err": err})
+        try: await message.delete()
+        except Exception: pass
+        raise StopPropagation
+
+    @app.on_message(filters.me & filters.text, group=-7)
+    async def pimg_coords_handler(client, message):
+        st = _pimg_state("coords")
+        if not st: return
+        txt = (message.text or "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).strip()
+        if not re.fullmatch(r"[\s\d,،xX×:.\-]+", txt): return   # پیام معمولی؛ دست نمی‌زنیم
+        nums = re.findall(r"-?\d+", txt)
+        if len(nums) not in (2, 3):
+            await _pimg_flash(message, "⚠️ فرمت اشتباه است. مثال: `120 340 200` (x و y و اندازه)")
+            raise StopPropagation
+        x, y = int(nums[0]), int(nums[1])
+        fields = {"x": x, "y": y}
+        if len(nums) == 3:
+            fields["size"] = max(16, min(int(nums[2]), 4000))
+        AWAIT_INPUT.pop(uid, None)
+        ok = await asyncio.to_thread(lambda: panel_images.update_image(uid, st["img"], **fields))
+        _ipc_result(st["req"], {"ok": bool(ok), "img": st["img"], "err": None if ok else "عکس پیدا نشد."})
+        try: await message.delete()
+        except Exception: pass
+        raise StopPropagation
 
     @app.on_message(filters.me & filters.text & filters.regex(r"^(?:\.(?:پنل|panel|pnl)(?:\s[\s\S]*)?|(?:پنل|panel|pnl))\s*$", flags=re.IGNORECASE), group=-1)
     async def trigger_glass_panel(client, message):

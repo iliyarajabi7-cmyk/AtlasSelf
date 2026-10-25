@@ -3,7 +3,9 @@ import subprocess
 import sys
 import time
 import traceback
-from flask import Flask
+import os
+import re
+from flask import Flask, send_from_directory, abort
 
 app = Flask(__name__)
 
@@ -32,6 +34,13 @@ def run_panel():
 @app.route('/')
 def home():
     return "<h1>🚀 Iliya SaaS Bots are Running Successfully!</h1>"
+
+@app.route('/pimg/<name>')
+def panel_image(name):
+    """عکس‌های ساخته‌شده‌ی موقت پنل (تلگرام برای ارسال نتیجه‌ی اینلاین از اینجا می‌خواند)."""
+    if not re.fullmatch(r"[a-f0-9]{16}\.jpg", name):
+        abort(404)
+    return send_from_directory(os.path.abspath(os.path.join("data", "panelimg_tmp")), name, mimetype="image/jpeg")
 
 if __name__ == "__main__":
     print("✅ System Awake. Loading robust auto-healing bots...", flush=True)

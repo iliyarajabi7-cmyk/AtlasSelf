@@ -296,6 +296,11 @@ def _mark_dirty(path, deleted=False):
     _hf_wake.set()
 
 
+def mark_file_dirty(path, deleted=False):
+    """فایل‌های غیر JSON (مثل عکس‌های پنل) را هم در صف همگام‌سازی HuggingFace می‌گذارد."""
+    _mark_dirty(path, deleted=deleted)
+
+
 def _hf_worker():
     while True:
         _hf_wake.wait()
