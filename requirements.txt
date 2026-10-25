@@ -2,7 +2,7 @@ pyrogram
 tgcrypto
 requests
 curl_cffi
-yt-dlp
+yt-dlp[default]
 edge-tts
 flask
 gpytranslate

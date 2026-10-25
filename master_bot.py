@@ -705,6 +705,22 @@ async def admin_reply(callback_query, text, reply_markup=None):
         try: await bot.send_message(callback_query.from_user.id, text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
         except Exception: pass
 
+# ───────────── عنوان پیش‌نمایش پنل: ATLAS SELF با ایموجی پریمیوم ─────────────
+_ATLAS_EMOJI_ENTRY = {"A": "5460756900582797398", "T": "5461048550337034124", "L": "5461033792829407792",
+                      "S": "5461173770108549567", "E": "5460628197592806055", "F": "5460764618639032630"}
+_ATLAS_EMOJI_LIST = {"A": "5388653835726116435", "T": "5389044918268221677", "L": "5388936182581185576",
+                     "S": "5388615172430518539", "E": "5388863314166045046", "F": "5388576522019820460"}
+
+def _atlas_html(emoji_map, prefix=""):
+    return prefix + "".join(f'<tg-emoji emoji-id="{emoji_map[ch]}">{ch}</tg-emoji>' if ch in emoji_map else ch for ch in "ATLAS SELF")
+
+async def _edit_atlas(message, premium_html, plain_text, kb):
+    try:
+        await message.edit_text(premium_html, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        if "not modified" in str(e).lower(): return
+        await message.edit_text(plain_text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
 @dp.callback_query()
 async def query_handler(callback_query: types.CallbackQuery):
     try:
@@ -854,7 +870,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                  InlineKeyboardButton(text="بستن پنل", callback_data="menu_main", style=ButtonStyle.DANGER)],
                 [InlineKeyboardButton(text="🔋 شارژ من", callback_data="demo_alert", style=ButtonStyle.PRIMARY)]
             ])
-            await callback_query.message.edit_text("🤖 <b>داشبورد مدیریت سوپر سلف‌ربات VIP</b> 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇", reply_markup=entry_kb, parse_mode=ParseMode.HTML)
+            await _edit_atlas(callback_query.message, _atlas_html(_ATLAS_EMOJI_ENTRY), "ATLAS SELF", entry_kb)
 
         elif data == "menu_glass_enter":
             layout = PANEL_LAYOUT; names = PANEL_NAMES
@@ -866,12 +882,12 @@ async def query_handler(callback_query: types.CallbackQuery):
                     kb_row.append(InlineKeyboardButton(text=f"『 {base_name} 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY))
                 if kb_row: kb.append(kb_row)
             kb.append([InlineKeyboardButton(text="『 محتوا 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
+                       InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
                        InlineKeyboardButton(text="『 کپی پروفایل 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
-            kb.append([InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
             kb.append([InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
                        InlineKeyboardButton(text="🧮 ماشین حساب", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
             kb.append([InlineKeyboardButton(text="بازگشت", callback_data="menu_glass_panel", style=ButtonStyle.DANGER)])
-            await callback_query.message.edit_text("🗂 <b>لیست امکانات سلف‌ربات</b>", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+            await _edit_atlas(callback_query.message, _atlas_html(_ATLAS_EMOJI_LIST, "› "), "› ATLAS SELF", InlineKeyboardMarkup(inline_keyboard=kb))
 
         elif data == "demo_alert": await callback_query.answer("⚠️ این یک پیش‌نمایش است! برای استفاده باید سلف را روی اکانت خود فعال کنید.", show_alert=True)
 

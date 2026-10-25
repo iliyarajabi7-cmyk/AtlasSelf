@@ -197,6 +197,36 @@ def get_expire_keyboard(owner_id, db):
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
+# ───────────── عنوان پنل: ATLAS SELF با ایموجی پریمیوم (از طریق خودِ ربات) ─────────────
+_ATLAS_EMOJI_ENTRY = {"A": "5460756900582797398", "T": "5461048550337034124", "L": "5461033792829407792",
+                      "S": "5461173770108549567", "E": "5460628197592806055", "F": "5460764618639032630"}
+_ATLAS_EMOJI_LIST = {"A": "5388653835726116435", "T": "5389044918268221677", "L": "5388936182581185576",
+                     "S": "5388615172430518539", "E": "5388863314166045046", "F": "5388576522019820460"}
+
+def _atlas_html(emoji_map, prefix=""):
+    out = []
+    for ch in "ATLAS SELF":
+        cid = emoji_map.get(ch)
+        out.append(f'<tg-emoji emoji-id="{cid}">{ch}</tg-emoji>' if cid else ch)
+    return prefix + "".join(out)
+
+ENTRY_TEXT_PLAIN = "ATLAS SELF"
+LIST_TEXT_PLAIN = "› ATLAS SELF"
+def entry_text_premium(): return _atlas_html(_ATLAS_EMOJI_ENTRY)
+def list_text_premium(): return _atlas_html(_ATLAS_EMOJI_LIST, "› ")
+
+async def edit_atlas_message(inline_message_id, premium_html, plain_text, kb):
+    """اول با ایموجی پریمیوم ادیت می‌کنه؛ اگه تلگرام نپذیرفت، متن ساده می‌ذاره تا پنل هیچ‌وقت خراب نشه."""
+    try:
+        await bot.edit_message_text(inline_message_id=inline_message_id, text=premium_html, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        if "not modified" in str(e).lower(): return
+        print(f"[DEBUG] ادیت با ایموجی پریمیوم ناموفق، متن ساده: {e}", flush=True)
+        try:
+            await bot.edit_message_text(inline_message_id=inline_message_id, text=plain_text, reply_markup=kb, parse_mode=ParseMode.HTML)
+        except Exception as e2:
+            if "not modified" not in str(e2).lower(): raise
+
 def get_entry_keyboard(owner_id):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="ورود به پنل", callback_data=f"enter|{owner_id}", style="success"), 
@@ -230,8 +260,8 @@ def get_categories_keyboard(user_id):
                 kb.append(kb_row)
             
         kb.append([InlineKeyboardButton(text="『 محتوا 』", callback_data=f"p_content|{user_id}", style="primary"),
+                   InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data=f"p_roundvideo|{user_id}", style="primary"),
                    InlineKeyboardButton(text="『 کپی پروفایل 』", callback_data=f"p_copyprofile|{user_id}", style="primary")])
-        kb.append([InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data=f"p_roundvideo|{user_id}", style="primary")])
         kb.append([
             InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary"),
             InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=f"calc_main|{user_id}", style="primary")
@@ -707,12 +737,12 @@ def get_monshi_menu(owner_id, db):
 def get_readall_text(owner_id, db):
     aseen = db.get(str(owner_id), {}).get("auto_seen", {})
     lines = []
-    labels = [("contacts", "مخاطبین"), ("strangers", "غریبه‌ها"), ("groups", "گروه‌ها"), ("channels", "کانال‌ها"), ("bots", "ربات‌ها")]
+    labels = [("contacts", "مخاطبین"), ("strangers", "غریبه‌ها"), ("groups", "گروه‌ها"), ("channels", "کانال‌ها")]
     for key, name in labels:
         lines.append(f"{'✅' if aseen.get(key) else '❌'} {name}")
     return (
         "👁‍🗨 <b>سین‌زن خودکار</b>\n\n"
-        "هر دسته‌ای که فعال کنی، اول همه‌ی پیام‌های نخونده‌ی همون دسته سین می‌خورن، بعد هم هر پیام جدیدی که از همون دسته بیاد، خودکار سین می‌خوره.\n\n"
+        "هر دسته‌ای که فعال کنی، از همون لحظه فقط پیام‌های جدیدِ همون دسته خودکار سین می‌خورن (پیام‌های نخونده‌ی قبلی دست نمی‌خورن).\n\n"
         + "\n".join(lines)
     )
 
@@ -723,7 +753,6 @@ def get_readall_menu(owner_id, db):
     kb = [
         [btn("contacts", "مخاطبین"), btn("strangers", "غریبه‌ها")],
         [btn("groups", "گروه‌ها"), btn("channels", "کانال‌ها")],
-        [btn("bots", "ربات‌ها")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -1036,7 +1065,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             id="panel_main",
             title="پنل مدیریت سلف‌ربات", 
             input_message_content=InputTextMessageContent(
-                message_text="🤖 داشبورد مدیریت سوپر سلف‌ربات VIP 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇",
+                message_text=ENTRY_TEXT_PLAIN,
                 parse_mode=ParseMode.HTML
             ), 
             reply_markup=get_entry_keyboard(owner_id)
@@ -1243,6 +1272,13 @@ def substitute_premium_emoji(raw_text, emap):
 async def handle_chosen_inline(chosen):
     query_text = chosen.query
 
+    if getattr(chosen, "result_id", "") == "panel_main" and chosen.inline_message_id:
+        try:
+            await edit_atlas_message(chosen.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(chosen.from_user.id))
+        except Exception as e:
+            print(f"[DEBUG] خطا در ادیت پیام اول پنل: {e}", flush=True)
+        return
+
     if query_text.startswith("raw_ent|"):
         try:
             _, ent_str, raw_text = query_text.split("|", 2)
@@ -1435,9 +1471,9 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 if mid:
                     ipc_push(owner_id, {"type": "delete_panel", "msg_id": mid, "owner_peer": owner_peer})
             elif action == "enter": 
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🗂 <b>لیست امکانات سلف‌ربات</b>", reply_markup=get_categories_keyboard(owner_id), parse_mode=ParseMode.HTML)
+                await edit_atlas_message(callback_query.inline_message_id, list_text_premium(), LIST_TEXT_PLAIN, get_categories_keyboard(owner_id))
             elif action == "back": 
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🤖 <b>داشبورد مدیریت سوپر سلف‌ربات VIP</b> 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇", reply_markup=get_entry_keyboard(owner_id), parse_mode=ParseMode.HTML)
+                await edit_atlas_message(callback_query.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(owner_id))
             elif action == "calc_main":
                 calc_sessions[owner_id] = ""
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🧮 <b>ماشین حساب هوشمند:</b>\n\n<code>0</code>", reply_markup=get_calculator_keyboard(owner_id), parse_mode=ParseMode.HTML)
@@ -1715,7 +1751,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_expire_keyboard(owner_id, db), parse_mode=ParseMode.HTML)
 
             elif action == "back_entry":
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🤖 داشبورد مدیریت سوپر سلف‌ربات VIP 🤖\n\nبرای دسترسی به امکانات، روی دکمه زیر کلیک کنید 👇", reply_markup=get_entry_keyboard(owner_id), parse_mode=ParseMode.HTML)
+                await edit_atlas_message(callback_query.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(owner_id))
 
             elif action == "noop":
                 await callback_query.answer()
@@ -1747,8 +1783,9 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "seen_tog":
                 key = parts[2]
                 if str(owner_id) not in db: db[str(owner_id)] = {}
-                aseen = db[str(owner_id)].get("auto_seen", {})
-                aseen[key] = not aseen.get(key, False)
+                aseen = {k: v for k, v in db[str(owner_id)].get("auto_seen", {}).items() if k != "bots"}
+                if key in ("contacts", "strangers", "groups", "channels"):
+                    aseen[key] = not aseen.get(key, False)
                 db[str(owner_id)]["auto_seen"] = aseen
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_readall_text(owner_id, db), reply_markup=get_readall_menu(owner_id, db), parse_mode=ParseMode.HTML)

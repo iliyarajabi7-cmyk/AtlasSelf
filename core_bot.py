@@ -8,6 +8,9 @@ import urllib.parse
 import re
 import requests
 import html
+import shutil
+import subprocess
+import tempfile
 from datetime import datetime, timezone, timedelta
 from pyrogram import Client, filters, raw, enums, StopPropagation
 from pyrogram.types import MessageEntity
@@ -397,28 +400,6 @@ def compose_with_entities(segments):
     ents.sort(key=lambda e: e.offset)
     return "".join(out), ents
 
-async def sweep_read_category(app, cat):
-    count = 0
-    try:
-        async for dialog in app.get_dialogs():
-            if dialog.unread_messages_count > 0:
-                ct = dialog.chat.type; should_read = False
-                if cat == "contacts" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and dialog.chat.is_contact: should_read = True
-                elif cat == "strangers" and ct == enums.ChatType.PRIVATE and not dialog.chat.is_bot and not dialog.chat.is_contact: should_read = True
-                elif cat == "groups" and ct in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]: should_read = True
-                elif cat == "channels" and ct == enums.ChatType.CHANNEL: should_read = True
-                elif cat == "bots" and ct == enums.ChatType.PRIVATE and dialog.chat.is_bot: should_read = True
-                if should_read:
-                    for attempt in range(2):
-                        try: await app.read_chat_history(dialog.chat.id); count += 1; break
-                        except FloodWait as e: await asyncio.sleep(e.value)
-                        except Exception: break
-                    await asyncio.sleep(0.5)
-    except Exception as e:
-        print(f"[DEBUG] خطا در sweep_read_category({cat}): {e}", flush=True)
-    return count
-
-
 # ───────────── ارتباط بین ربات پنل و سلف‌ربات (صف فایلی) ─────────────
 IPC_DIR = "ipc_queue"
 PANEL_SECRET = os.environ.get("PANEL_SECRET", "AtlasSelf::panel::k9X2vQ7mLp4Rz8Wd")
@@ -614,12 +595,8 @@ async def background_tasks(app, uid):
                 settings["content_words"] = dict(db_u["content_words"])
                 settings["content_ents"] = dict(db_u.get("content_ents", {}))
             if "auto_seen" in db_u:
-                old_seen = settings.get("auto_seen", {})
-                new_seen = db_u["auto_seen"]
-                for cat_key, val in new_seen.items():
-                    if val and not old_seen.get(cat_key):
-                        asyncio.create_task(sweep_read_category(app, cat_key))
-                settings["auto_seen"] = new_seen
+                # فقط پیام‌های جدید سین می‌خورن؛ با روشن‌شدن یک دسته پیام‌های نخونده‌ی قبلی دست نمی‌خورن
+                settings["auto_seen"] = {k: v for k, v in db_u["auto_seen"].items() if k != "bots"}
             if "first_comment_channels" in db_u:
                 settings["first_comment_channels"] = set(db_u["first_comment_channels"])
             if "force_join_channels" in db_u:
@@ -716,6 +693,209 @@ async def background_tasks(app, uid):
         except Exception: pass
         await asyncio.sleep(1)
 
+# ───────────── دانلودر اینستاگرام / یوتیوب / تیک‌تاک (yt-dlp؛ بدون ربات تلگرامی) ─────────────
+SOCIAL_URL_RE = re.compile(r'(?<![\w.@-])(?:https?://)?(?:[\w-]+\.)?(?:tiktok\.com|instagram\.com|instagr\.am|youtube\.com|youtu\.be)/[^\s<>"\']+', re.I)
+_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v")
+_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+_AUDIO_EXTS = (".m4a", ".mp3", ".ogg", ".opus", ".aac")
+DL_MAX_BYTES = 1900 * 1024 * 1024  # سقف آپلود تلگرام برای اکانت عادی ۲ گیگ است
+_ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
+_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+
+
+def _social_platform(url):
+    u = (url or "").lower()
+    if "tiktok.com" in u: return "TikTok"
+    if "instagram.com" in u or "instagr.am" in u: return "Instagram"
+    if "youtube.com" in u or "youtu.be" in u: return "YouTube"
+    return None
+
+
+def _social_extract_url(message):
+    """لینک رو از آرگومان دستور یا متن/کپشن/لینک‌های پیام ریپلای‌شده پیدا می‌کنه."""
+    cands = []
+    if len(message.command) >= 2:
+        cands.append(" ".join(message.command[1:]))
+    rep = message.reply_to_message
+    if rep:
+        cands.append(rep.text or rep.caption or "")
+        for e in (rep.entities or rep.caption_entities or []):
+            if getattr(e, "url", None): cands.append(e.url)
+    for c in cands:
+        m = SOCIAL_URL_RE.search(c or "")
+        if m:
+            url = m.group(0).rstrip(".,;:!?)»”'\"")
+            return url if url.lower().startswith("http") else "https://" + url
+    return None
+
+
+def _ig_cookie_source():
+    """کوکی اینستاگرام (فرمت Netscape / cookies.txt) از اکانت دوم. اولویت:
+    ۱) IG_COOKIES_FILE = مسیر فایل   ۲) IG_COOKIES_B64 = محتوای فایل به‌صورت base64   ۳) ig_cookies.txt کنار core_bot.py"""
+    p = os.environ.get("IG_COOKIES_FILE", "").strip()
+    if p and os.path.isfile(p): return ("file", p)
+    b64 = "".join(os.environ.get("IG_COOKIES_B64", "").split())
+    if b64: return ("b64", b64)
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ig_cookies.txt")
+    if os.path.isfile(local): return ("file", local)
+    return None
+
+
+def _prepare_ig_cookies(workdir):
+    """yt-dlp موقع بستن فایل کوکی رو دوباره می‌نویسه؛ پس هر دانلود یه کپی جدا می‌گیره تا دانلودهای هم‌زمان قاطی نشن."""
+    src = _ig_cookie_source()
+    if not src: return None
+    dst = os.path.join(workdir, "ig_cookies.txt")
+    try:
+        if src[0] == "file":
+            shutil.copyfile(src[1], dst)
+        else:
+            import base64
+            with open(dst, "wb") as f: f.write(base64.b64decode(src[1]))
+        try: os.chmod(dst, 0o600)
+        except Exception: pass
+        return dst
+    except Exception as e:
+        print(f"[DL] خواندن کوکی اینستاگرام ناموفق بود: {e}", flush=True)
+        return None
+
+
+def _ytdlp_base_opts(platform, workdir):
+    has_ffmpeg = bool(shutil.which("ffmpeg"))
+    if platform == "YouTube":
+        fmt = ("bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b"
+               if has_ffmpeg else "b[height<=720][ext=mp4]/b[ext=mp4]/b")
+    else:
+        fmt = "bv*+ba/b" if has_ffmpeg else "b[ext=mp4]/b"
+    opts = {
+        "format": fmt,
+        "outtmpl": os.path.join(workdir, "%(autonumber)03d_%(id)s.%(ext)s"),
+        "noplaylist": True, "playlistend": 10, "restrictfilenames": True,
+        "quiet": True, "no_warnings": True, "noprogress": True,
+        "socket_timeout": 25, "retries": 3, "fragment_retries": 3, "extractor_retries": 2,
+        "concurrent_fragment_downloads": 4, "max_filesize": DL_MAX_BYTES,
+    }
+    if has_ffmpeg: opts["merge_output_format"] = "mp4"
+    proxy = os.environ.get("DL_PROXY", "").strip()  # مثلاً http://user:pass@host:port  (پروکسی با IP خانگی)
+    if proxy: opts["proxy"] = proxy
+    if platform == "YouTube":
+        # حل چالش‌های جاوااسکریپتی یوتیوب به یک JS runtime روی سرور نیاز داره (deno / node / quickjs / bun)
+        rts = {n: {} for n in ("deno", "node", "quickjs", "bun") if shutil.which(n)}
+        if rts: opts["js_runtimes"] = rts
+    return opts
+
+
+def _collect_files(workdir):
+    out = []
+    for name in sorted(os.listdir(workdir)):
+        low = name.lower()
+        if low.endswith(_VIDEO_EXTS + _IMAGE_EXTS + _AUDIO_EXTS) and os.path.getsize(os.path.join(workdir, name)) > 0:
+            out.append(os.path.join(workdir, name))
+    return out
+
+
+def _tikwm_download(url, workdir):
+    """راه پشتیبان تیک‌تاک وقتی yt-dlp از IP سرور بلاک شده (سرویس غیررسمی؛ ممکنه هر زمان تغییر کنه)."""
+    h = {"User-Agent": _BROWSER_UA}
+    j = requests.get("https://www.tikwm.com/api/", params={"url": url, "hd": 1}, headers=h, timeout=20).json()
+    if j.get("code") != 0: raise RuntimeError(j.get("msg") or "tikwm failed")
+    d = j.get("data") or {}
+    media = d.get("hdplay") or d.get("play")
+    if not media: raise RuntimeError("این پست ویدیو ندارد (اسلاید عکس پشتیبانی نمی‌شود).")
+    if media.startswith("/"): media = "https://www.tikwm.com" + media
+    path = os.path.join(workdir, f"001_{d.get('id') or 'tiktok'}.mp4")
+    total = 0
+    with requests.get(media, headers=h, stream=True, timeout=60) as r:
+        r.raise_for_status()
+        with open(path, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                total += len(chunk)
+                if total > DL_MAX_BYTES: raise RuntimeError("حجم فایل بیشتر از حد مجاز است.")
+                f.write(chunk)
+    return {"title": d.get("title")}, [path]
+
+
+def _download_social(url, platform, workdir):
+    """(blocking) دانلود با yt-dlp و چند راه پشتیبان. خروجی: (info, [مسیر فایل‌ها])"""
+    import yt_dlp
+    attempts = []
+    if platform == "YouTube":
+        attempts = [{}, {"extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}}]
+    elif platform == "Instagram":
+        ck = _prepare_ig_cookies(workdir)
+        if ck: attempts.append({"cookiefile": ck})
+        attempts.append({"http_headers": {"User-Agent": "facebookexternalhit/1.1"}})  # آخرین راه بدون لاگین
+    else:
+        attempts = [{}]
+    last_err = None
+    for extra in attempts:
+        opts = _ytdlp_base_opts(platform, workdir); opts.update(extra)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            files = _collect_files(workdir)
+            if files:
+                if info and info.get("entries"):
+                    ents = [e for e in info["entries"] if e]
+                    info = ents[0] if ents else info
+                return info or {}, files
+            last_err = RuntimeError("فایلی دانلود نشد (احتمالاً حجمش بیشتر از حد مجازه).")
+        except Exception as e:
+            last_err = e
+            print(f"[DL] {platform} attempt شکست خورد: {_ANSI_RE.sub('', str(e))[:300]}", flush=True)
+    if platform == "TikTok":
+        try: return _tikwm_download(url, workdir)
+        except Exception as e:
+            print(f"[DL] TikWM هم شکست خورد: {e}", flush=True)
+    raise last_err or RuntimeError("دانلود ناموفق بود.")
+
+
+def _dl_error_text(platform, err):
+    raw = _ANSI_RE.sub("", str(err)).strip()
+    t = raw.lower()
+    if platform == "Instagram" and any(k in t for k in ("login", "log in", "cookie", "rate-limit", "empty media", "checkpoint", "private", "restricted")):
+        return "اینستاگرام این پست رو بدون لاگین نمی‌ده؛ کوکی اکانت دوم تنظیم نشده یا منقضی شده (یا پست خصوصیه)."
+    if "not a bot" in t or "sign in to confirm" in t:
+        return "یوتیوب IP سرور رو مشکوک دونسته؛ برای رفعش پروکسی (DL_PROXY) لازمه."
+    if "requested format is not available" in t or "n challenge" in t:
+        return "فرمت مناسب پیدا نشد؛ yt-dlp رو آپدیت کن و روی سرور JS runtime (deno/node) نصب باشه."
+    if "429" in t or "too many requests" in t or "rate" in t and "limit" in t:
+        return "محدودیت تعداد درخواست؛ چند دقیقه بعد دوباره تلاش کن."
+    if "private" in t: return "این ویدیو خصوصیه."
+    if any(k in t for k in ("unavailable", "removed", "not available", "does not exist", "deleted")):
+        return "ویدیو در دسترس نیست یا حذف شده."
+    if "unsupported url" in t: return "این لینک پشتیبانی نمی‌شود."
+    if "ip address is blocked" in t or "blocked" in t: return "IP سرور توسط پلتفرم بلاک شده؛ پروکسی (DL_PROXY) لازمه."
+    return raw[:180] or "دانلود ناموفق بود."
+
+
+def _video_meta(path, info=None):
+    """ابعاد/مدت/تامبنیل ویدیو با ffprobe و ffmpeg (اگه نصب باشن)؛ وگرنه از اطلاعات yt-dlp."""
+    info = info or {}
+    meta = {"width": int(info.get("width") or 0), "height": int(info.get("height") or 0),
+            "duration": int(info.get("duration") or 0), "thumb": None}
+    if shutil.which("ffprobe"):
+        try:
+            r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=width,height:format=duration", "-of", "json", path],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            j = json.loads(r.stdout or "{}")
+            st = (j.get("streams") or [{}])[0]
+            meta["width"] = int(st.get("width") or meta["width"]); meta["height"] = int(st.get("height") or meta["height"])
+            meta["duration"] = int(float((j.get("format") or {}).get("duration") or meta["duration"]))
+        except Exception: pass
+    if shutil.which("ffmpeg"):
+        out = path + ".thumb.jpg"
+        for ss in ("1", "0"):
+            try:
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", ss, "-i", path, "-frames:v", "1",
+                                "-vf", "scale=320:-2", out], timeout=30, check=True, stdin=subprocess.DEVNULL)
+                if os.path.exists(out) and os.path.getsize(out) > 0:
+                    meta["thumb"] = out; break
+            except Exception: pass
+    return meta
+
+
 def register_handlers(app, uid):
     db_initial = load_db().get(str(uid), {})
     if uid not in USER_SETTINGS:
@@ -731,7 +911,7 @@ def register_handlers(app, uid):
             "guardian_targets": set(db_initial.get("guardian_targets", [])), "message_cache": {},
             "locks": {"pv": db_initial.get("locks_pv", False), "groups": {}, "pv_exceptions": set(db_initial.get("locks_pv_exceptions", [])), "pv_types": db_initial.get("locks_pv_types", {})}, "filters": {}, "force_join": {}, "auto_reply": {}, "auto_reply_words": dict(db_initial.get("auto_reply_words", {})), "content_words": dict(db_initial.get("content_words", {})), "content_ents": dict(db_initial.get("content_ents", {})), "auto_reply_status": db_initial.get("auto_reply_status", False), "auto_react": db_initial.get("auto_react", {}), "auto_react_status": db_initial.get("auto_react_status", False),
             "global_filter_words": set(db_initial.get("global_filter_words", [])), "filter_status": db_initial.get("filter_status", False),
-            "auto_seen": db_initial.get("auto_seen", {}),
+            "auto_seen": {k: v for k, v in db_initial.get("auto_seen", {}).items() if k != "bots"},
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
             "monshi_status": False, "monshi_text": db_initial.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹"), "monshi_delay": db_initial.get("monshi_delay", 60), "monshi_entities": db_initial.get("monshi_entities") or None, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
@@ -1149,12 +1329,13 @@ def register_handlers(app, uid):
         except Exception as e:
             await safe_edit(message, f"❌ خطا: {e}")
 
-    @app.on_message(filters.me & filters.command(["سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات"], prefixes="."))
+    @app.on_message(filters.me & filters.command(["سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال"], prefixes="."))
     async def read_all_cmd(client, message):
         if not has_perm(uid, "p_readall"): return await locked_msg(message)
         cmd = message.command[0]
-        cat_map = {"سین مخاطبین": "contacts", "سین غریبه": "strangers", "سین گروه": "groups", "سین کانال": "channels", "سین ربات": "bots"}
+        cat_map = {"سین مخاطبین": "contacts", "سین غریبه": "strangers", "سین گروه": "groups", "سین کانال": "channels"}
         cat = cat_map.get(cmd)
+        if not cat: return
         s = USER_SETTINGS[uid]
         s.setdefault("auto_seen", {})
         s["auto_seen"][cat] = True
@@ -1163,9 +1344,7 @@ def register_handlers(app, uid):
         db[str(uid)]["auto_seen"] = s["auto_seen"]
         save_db(db)
 
-        await safe_edit(message, "⏳ در حال پاکسازی تیک‌های نخوانده...")
-        count = await sweep_read_category(app, cat)
-        await safe_edit(message, f"✅ تعداد `{count}` گفتگو خونده شد و از این به بعد پیام‌های جدید این دسته هم خودکار سین می‌خورن.")
+        await safe_edit(message, "✅ سین‌زن خودکار این دسته روشن شد؛ از این لحظه فقط پیام‌های جدید سین می‌خورن.")
 
     @app.on_message(filters.me & filters.command("کیوار", prefixes="."))
     async def qr_manager_cmd(client, message):
@@ -1486,84 +1665,287 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("دانلود", prefixes="."))
     async def dl_cmd(client, message):
         if not has_perm(uid, "p_dl"): return await locked_msg(message)
-        link = message.command[1] if len(message.command) >= 2 else None
-        if not link and message.reply_to_message and message.reply_to_message.text:
-            link = message.reply_to_message.text.strip()
-        if not link:
-            return await safe_edit(message, "📥 **دانلودر اینستا، یوتیوب، تیک‌تاک**\n\nلینک هر ویدیویی از این سه پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n🔸 `.دانلود [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.دانلود` رو بزن هم کار می‌کنه.")
-
-        if not any(x in link for x in ["tiktok", "instagram", "youtube", "youtu.be"]):
+        if len(message.command) < 2 and not message.reply_to_message:
+            return await safe_edit(
+                message,
+                "📥 **دانلودر اینستا، یوتیوب، تیک‌تاک**\n\n"
+                "لینک هر ویدیویی از این سه پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n"
+                "🔸 `.دانلود [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.دانلود` رو بزن هم کار می‌کنه."
+            )
+        url = _social_extract_url(message)
+        platform = _social_platform(url) if url else None
+        if not platform:
             return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.")
-            
-        await safe_edit(message, "⏳ در حال پردازش و دریافت فایل...")
+
+        chat_id = message.chat.id
+        opt = {}
+        if getattr(message, "message_thread_id", None):
+            opt["message_thread_id"] = message.message_thread_id
+        from pyrogram.types import InputMediaPhoto, InputMediaVideo
+
+        await safe_edit(message, f"⏳ در حال دانلود از {platform}...")
+        workdir = tempfile.mkdtemp(prefix="sdl_")
         try:
-            bot_id = "HK_tictok_BOT"
-            sent_msg = await app.send_message(bot_id, link)
-            downloaded = False
-            for _ in range(30):
-                await asyncio.sleep(2)
-                async for bot_msg in app.get_chat_history(bot_id, limit=3):
-                    if bot_msg.id > sent_msg.id:
-                        if bot_msg.media:
-                            await safe_edit(message, "⬇️ دانلود تکمیل شد؛ در حال آپلود...")
-                            dl_path = await bot_msg.download()
-                            
-                            platform = "TikTok" if "tiktok" in link else "Instagram" if "instagram" in link else "YouTube"
-                            cap = f"📥 دانلود شده از {platform}"
-                            
-                            if bot_msg.video: await app.send_video(message.chat.id, dl_path, caption=cap)
-                            elif bot_msg.photo: await app.send_photo(message.chat.id, dl_path, caption=cap)
-                            elif bot_msg.document: await app.send_document(message.chat.id, dl_path, caption=cap)
-                            elif bot_msg.audio: await app.send_audio(message.chat.id, dl_path, caption=cap)
-                            
-                            os.remove(dl_path); await message.delete()
-                            try: await app.delete_history(bot_id)
-                            except Exception: pass
-                            downloaded = True; break
-                        elif bot_msg.text and "error" in bot_msg.text.lower():
-                            await safe_edit(message, "❌ دانلود فایل با خطا مواجه شد یا لینک نادرست است.")
-                            downloaded = True; break
-                if downloaded: break
-            if not downloaded: await safe_edit(message, "❌ سرور دانلود در حال حاضر پاسخگو نیست.")
-        except Exception as e: await safe_edit(message, f"❌ خطا در دانلودر:\n`{e}`")
+            info, files = await asyncio.to_thread(_download_social, url, platform, workdir)
+            await safe_edit(message, "⏳ در حال آپلود...")
+            title = str(info.get("title") or "").strip()
+            cap = f"📥 دانلود شده از {platform}" + (f"\n{title[:180]}" if title else "")
+
+            def kind_of(path):
+                low = path.lower()
+                if low.endswith(_VIDEO_EXTS): return "video"
+                if low.endswith(_IMAGE_EXTS): return "photo"
+                if low.endswith(_AUDIO_EXTS): return "audio"
+                return "document"
+
+            visual = [f for f in files if kind_of(f) in ("video", "photo")]
+            if len(files) > 1 and len(visual) == len(files) and len(files) <= 10:
+                items = []
+                for i, f in enumerate(files):
+                    c = cap if i == 0 else ""
+                    if kind_of(f) == "video":
+                        mt = await asyncio.to_thread(_video_meta, f, None)
+                        items.append(InputMediaVideo(f, caption=c, thumb=mt["thumb"], width=mt["width"], height=mt["height"],
+                                                     duration=mt["duration"], supports_streaming=True))
+                    else:
+                        items.append(InputMediaPhoto(f, caption=c))
+                await _tg_call(app.send_media_group, chat_id, items, opt=opt)
+            else:
+                for i, f in enumerate(files[:10]):
+                    c = cap if i == 0 else ""
+                    k = kind_of(f)
+                    if k == "video":
+                        mt = await asyncio.to_thread(_video_meta, f, info if len(files) == 1 else None)
+                        await _tg_call(app.send_video, chat_id, f, caption=c, duration=mt["duration"], width=mt["width"],
+                                       height=mt["height"], thumb=mt["thumb"], supports_streaming=True, opt=opt)
+                    elif k == "photo": await _tg_call(app.send_photo, chat_id, f, caption=c, opt=opt)
+                    elif k == "audio": await _tg_call(app.send_audio, chat_id, f, caption=c, opt=opt)
+                    else: await _tg_call(app.send_document, chat_id, f, caption=c, opt=opt)
+            try: await message.delete()
+            except Exception: pass
+        except Exception as e:
+            print(f"[DL] {platform} {url}\n{traceback.format_exc()}", flush=True)
+            await safe_edit(message, f"❌ {_dl_error_text(platform, e)}")
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    # ───────────────────── دانلودر تلگرام (کپی دقیق پیام از چت‌های محدود) ─────────────────────
+    TG_LINK_RE = re.compile(r'(?:https?://)?(?:t|telegram)\.me/(c/)?([A-Za-z0-9_]+)(?:/\d+)?/(\d+)', re.I)
+    TG_MEDIA_KINDS = ("photo", "video", "animation", "audio", "voice", "video_note", "sticker", "document")
+
+    def _tg_extract_link(message):
+        """لینک رو از آرگومان دستور یا از متن/کپشن/لینک‌های پیام ریپلای‌شده پیدا می‌کنه."""
+        cands = []
+        if len(message.command) >= 2:
+            cands.append(" ".join(message.command[1:]))
+        rep = message.reply_to_message
+        if rep:
+            cands.append(rep.text or rep.caption or "")
+            for e in (rep.entities or rep.caption_entities or []):
+                if getattr(e, "url", None):
+                    cands.append(e.url)
+        for c in cands:
+            m = TG_LINK_RE.search(c or "")
+            if m:
+                return m
+        return None
+
+    async def _tg_call(fn, *args, opt=None, **kw):
+        """ارسال با مدیریت FloodWait؛ پارامترهای اختیاری (تاپیک/اسپویلر) اگه نسخه‌ی پایروگرام پشتیبانی نکنه حذف می‌شن."""
+        opt = dict(opt or {})
+        flood_tries = 0
+        while True:
+            try:
+                return await fn(*args, **kw, **opt)
+            except FloodWait as e:
+                flood_tries += 1
+                if flood_tries > 2: raise
+                await asyncio.sleep(min(e.value + 1, 60))
+            except TypeError as e:
+                bad = next((k for k in opt if k in str(e)), None)
+                if not bad: raise
+                opt.pop(bad)
+
+    async def _tg_warm_peer(chat_ref):
+        """نشست in_memory هست، پس بعد از ری‌استارت چت‌ها شناخته‌شده نیستن؛ با خوندن دیالوگ‌ها کش پیر ساخته می‌شه."""
+        try:
+            if isinstance(chat_ref, int):
+                async for d in app.get_dialogs():
+                    if d.chat and d.chat.id == chat_ref:
+                        return True
+                return False
+            await app.get_chat(chat_ref)
+            return True
+        except Exception:
+            return False
+
+    async def _tg_get_messages(chat_ref, msg_id):
+        from pyrogram.errors import PeerIdInvalid
+        try:
+            return await app.get_messages(chat_ref, msg_id)
+        except (PeerIdInvalid, KeyError, ValueError):
+            if not await _tg_warm_peer(chat_ref):
+                raise PeerIdInvalid()
+            return await app.get_messages(chat_ref, msg_id)
+
+    def _tg_default_name(kind, obj, msg_id):
+        import mimetypes
+        mime = (getattr(obj, "mime_type", None) or "").lower()
+        ext = {"photo": ".jpg", "voice": ".ogg", "video_note": ".mp4"}.get(kind)
+        if not ext:
+            ext = ({"application/x-tgsticker": ".tgs", "image/webp": ".webp", "video/webm": ".webm",
+                    "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "video/mp4": ".mp4"}.get(mime)
+                   or mimetypes.guess_extension(mime) or ".bin")
+        return f"{kind}_{msg_id}{ext}"
+
+    async def _tg_download(src, tmp, prog):
+        """رسانه‌ی یک پیام رو با اسم اصلی دانلود می‌کنه. خروجی: (kind, obj, path, thumb_path)"""
+        kind = next((k for k in TG_MEDIA_KINDS if getattr(src, k, None)), None)
+        if not kind:
+            return None
+        obj = getattr(src, kind)
+        folder = os.path.join(tmp, str(src.id))
+        os.makedirs(folder, exist_ok=True)
+        name = os.path.basename(getattr(obj, "file_name", None) or "") or _tg_default_name(kind, obj, src.id)
+        path = await app.download_media(src, file_name=os.path.join(folder, name), progress=prog)
+        if not path:
+            raise RuntimeError("دانلود فایل ناموفق بود")
+        thumb = None
+        thumbs = getattr(obj, "thumbs", None)
+        if thumbs and kind in ("video", "animation", "audio", "document", "video_note"):
+            try:
+                thumb = await app.download_media(thumbs[0].file_id, file_name=os.path.join(folder, "thumb.jpg"))
+            except Exception:
+                thumb = None
+        return kind, obj, path, thumb
+
+    def _tg_media_kwargs(kind, obj, thumb, src):
+        kw = {}
+        if kind not in ("sticker", "video_note"):
+            kw["caption"] = str(src.caption or "")
+            kw["parse_mode"] = enums.ParseMode.DISABLED
+            if src.caption_entities:
+                kw["caption_entities"] = src.caption_entities
+        g = lambda a: getattr(obj, a, None)
+        if kind in ("video", "animation"):
+            kw.update(duration=g("duration") or 0, width=g("width") or 0, height=g("height") or 0)
+        if kind == "video":
+            kw["supports_streaming"] = True if g("supports_streaming") is None else bool(g("supports_streaming"))
+        if kind == "audio":
+            kw.update(duration=g("duration") or 0, performer=g("performer"), title=g("title"))
+        if kind == "voice":
+            kw["duration"] = g("duration") or 0
+        if kind == "video_note":
+            kw.update(duration=g("duration") or 0, length=g("length") or 240)
+        if thumb and kind in ("video", "animation", "audio", "document", "video_note"):
+            kw["thumb"] = thumb
+        return kw
 
     @app.on_message(filters.me & filters.command("تلگرام", prefixes="."))
     async def telegram_dl_cmd(client, message):
         if not has_perm(uid, "p_dl"): return await locked_msg(message)
-        link = message.command[1] if len(message.command) >= 2 else None
-        if not link and message.reply_to_message and message.reply_to_message.text:
-            link = message.reply_to_message.text.strip()
-        if not link:
+        if len(message.command) < 2 and not message.reply_to_message:
             return await safe_edit(
                 message,
                 "📥 **دانلودر تلگرام**\n\n"
-                "لینک هر پیام (عکس/ویدیو/فایل) از گروه یا کانالی که خودت توشی رو بده؛ حتی اگه فوروارد/دانلود بسته باشه، برات دانلود و تحویل می‌ده.\n\n"
+                "لینک هر پیام (متن/عکس/ویدیو/فایل/آلبوم) از گروه یا کانالی که خودت توشی رو بده؛ حتی اگه فوروارد/ذخیره بسته باشه، "
+                "دقیقاً همون پیام با همون مدیا و کپشن توی همین چت ارسال می‌شه.\n\n"
                 "🔸 `.تلگرام [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.تلگرام` رو بزن هم کار می‌کنه."
             )
-        m = re.match(r'https?://t\.me/(c/)?([\w\d_]+)/(\d+)', link)
-        if not m:
+        m = _tg_extract_link(message)
+        if not m or (m.group(1) and not m.group(2).isdigit()):
             return await safe_edit(message, "❌ لینک تلگرام واردشده معتبر نیست.")
         is_private, chat_part, msg_id = m.group(1), m.group(2), int(m.group(3))
         chat_ref = int(f"-100{chat_part}") if is_private else chat_part
+        chat_id = message.chat.id
+        opt = {}
+        if getattr(message, "message_thread_id", None):
+            opt["message_thread_id"] = message.message_thread_id
 
-        await safe_edit(message, "⏳ در حال دانلود...")
+        import shutil, tempfile
+        from pyrogram.errors import PeerIdInvalid, ChannelPrivate, ChannelInvalid, MessageIdInvalid
+        from pyrogram.types import InputMediaPhoto, InputMediaVideo, InputMediaDocument, InputMediaAudio
+
+        tmp = tempfile.mkdtemp(prefix="tgdl_")
+        state = {"t": 0.0}
+
+        async def prog(cur, total):
+            now = time.time()
+            if not total or now - state["t"] < 3: return
+            state["t"] = now
+            await safe_edit(message, f"⏳ در حال دانلود... {cur * 100 // total}٪ ({cur // 1048576}/{total // 1048576} MB)")
+
+        await safe_edit(message, "⏳ در حال دریافت پیام...")
         try:
-            src_msg = await app.get_messages(chat_ref, msg_id)
-            if not src_msg or not src_msg.media:
-                return await safe_edit(message, "❌ پیام موردنظر یافت نشد یا حاوی رسانه نیست.")
-            dl_path = await src_msg.download()
-            cap = "📥 دانلود شده از تلگرام"
-            if src_msg.video: await app.send_video(message.chat.id, dl_path, caption=cap)
-            elif src_msg.photo: await app.send_photo(message.chat.id, dl_path, caption=cap)
-            elif src_msg.document: await app.send_document(message.chat.id, dl_path, caption=cap)
-            elif src_msg.audio: await app.send_audio(message.chat.id, dl_path, caption=cap)
+            src = await _tg_get_messages(chat_ref, msg_id)
+            if not src or getattr(src, "empty", False):
+                return await safe_edit(message, "❌ پیام پیدا نشد (لینک اشتباهه یا پیام حذف شده).")
+
+            # ── آلبوم (چند رسانه‌ای) ──
+            if src.media_group_id:
+                group = await app.get_media_group(chat_ref, msg_id)
+                items = []
+                for gm in group:
+                    res = await _tg_download(gm, tmp, prog)
+                    if not res: continue
+                    kind, obj, path, thumb = res
+                    g = lambda a: getattr(obj, a, None)
+                    cap = dict(caption=str(gm.caption or ""), parse_mode=enums.ParseMode.DISABLED)
+                    if gm.caption_entities: cap["caption_entities"] = gm.caption_entities
+                    if kind == "photo":
+                        items.append(InputMediaPhoto(path, **cap))
+                    elif kind == "video":
+                        items.append(InputMediaVideo(path, thumb=thumb, width=g("width") or 0, height=g("height") or 0,
+                                                     duration=g("duration") or 0, supports_streaming=True, **cap))
+                    elif kind == "audio":
+                        items.append(InputMediaAudio(path, thumb=thumb, duration=g("duration") or 0,
+                                                     performer=g("performer"), title=g("title"), **cap))
+                    else:
+                        items.append(InputMediaDocument(path, thumb=thumb, **cap))
+                if not items:
+                    return await safe_edit(message, "❌ فرمت این آلبوم پشتیبانی نمی‌شود.")
+                await safe_edit(message, "⏳ در حال آپلود...")
+                await _tg_call(app.send_media_group, chat_id, items, opt=opt)
+
+            # ── پیام‌های دارای رسانه ──
+            elif any(getattr(src, k, None) for k in TG_MEDIA_KINDS):
+                kind, obj, path, thumb = await _tg_download(src, tmp, prog)
+                await safe_edit(message, "⏳ در حال آپلود...")
+                kw = _tg_media_kwargs(kind, obj, thumb, src)
+                o = dict(opt)
+                if getattr(src, "has_media_spoiler", False) and kind in ("photo", "video", "animation"):
+                    o["has_spoiler"] = True
+                await _tg_call(getattr(app, f"send_{kind}"), chat_id, path, opt=o, **kw)
+
+            # ── متن ساده ──
+            elif src.text:
+                kw = {"parse_mode": enums.ParseMode.DISABLED}
+                if src.entities: kw["entities"] = src.entities
+                await _tg_call(app.send_message, chat_id, str(src.text), opt=opt, **kw)
+
+            # ── لوکیشن / مخاطب ──
+            elif src.venue:
+                v = src.venue
+                await _tg_call(app.send_venue, chat_id, v.location.latitude, v.location.longitude, v.title, v.address, opt=opt)
+            elif src.location:
+                await _tg_call(app.send_location, chat_id, src.location.latitude, src.location.longitude, opt=opt)
+            elif src.contact:
+                c = src.contact
+                await _tg_call(app.send_contact, chat_id, c.phone_number, c.first_name, last_name=c.last_name or "", opt=opt)
             else:
-                os.remove(dl_path)
-                return await safe_edit(message, "❌ فرمت این فایل پشتیبانی نمی‌شود.")
-            os.remove(dl_path)
-            await message.delete()
+                return await safe_edit(message, "❌ نوع این پیام (نظرسنجی/بازی/...) پشتیبانی نمی‌شود.")
+
+            try: await message.delete()
+            except Exception: pass
+        except (ChannelPrivate, ChannelInvalid, PeerIdInvalid):
+            await safe_edit(message, "❌ به این چت دسترسی ندارم؛ مطمئن شو اکانتت عضو همون گروه/کانال هست.")
+        except MessageIdInvalid:
+            await safe_edit(message, "❌ پیام پیدا نشد (شماره‌ی پیام در لینک نامعتبره).")
         except Exception as e:
+            print(f"[TG-DL] {traceback.format_exc()}", flush=True)
             await safe_edit(message, f"❌ خطا: {e}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     @app.on_message(filters.me & filters.command("هوش", prefixes="."))
     async def ai_cmd(client, message):
@@ -2352,11 +2734,10 @@ def register_handlers(app, uid):
                 if mtype == enums.ChatType.PRIVATE and message.from_user and not message.from_user.is_bot:
                     if message.from_user.is_contact and aseen.get("contacts"): should_seen = True
                     elif not message.from_user.is_contact and aseen.get("strangers"): should_seen = True
-                elif mtype == enums.ChatType.PRIVATE and message.from_user and message.from_user.is_bot and aseen.get("bots"): should_seen = True
                 elif mtype in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP] and aseen.get("groups"): should_seen = True
                 elif mtype == enums.ChatType.CHANNEL and aseen.get("channels"): should_seen = True
                 if should_seen:
-                    try: await app.read_chat_history(cid)
+                    try: await app.read_chat_history(cid, max_id=message.id)
                     except Exception: pass
 
             if (has_perm(uid, "p_forcejoin") and mtype == enums.ChatType.PRIVATE and sender
@@ -2829,7 +3210,7 @@ def register_handlers(app, uid):
             print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "سین ربات", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
