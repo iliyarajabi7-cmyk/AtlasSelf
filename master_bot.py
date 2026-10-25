@@ -104,7 +104,7 @@ _db["config"]["module_prices"] = {
     "p_dl": 2, "p_music": 2, "p_v2ray": 2, "p_translate": 2, "p_forcejoin": 2,
     "p_locks": 2, "p_tag": 2, "p_purge": 2, "p_comment": 2, "p_cheat": 1,
     "p_action": 1, "p_textmode": 1, "p_monshi": 1, "p_filter": 1, "p_autoreply": 1,
-    "p_react": 1, "p_spam": 1, "p_mute": 1, "p_tts": 1, "p_crypto": 1,
+    "p_react": 1, "p_spam": 1, "p_mute": 1, "p_tts": 1, "p_stt": 1, "p_crypto": 1,
     "p_readall": 1, "p_qr": 1, "p_profile": 1, "p_logo": 1, "p_anim": 1,
     "p_schedule": 2, "p_screen": 1, "p_ping": 0, "p_info": 0
 }

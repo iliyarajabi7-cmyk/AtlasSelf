@@ -73,7 +73,7 @@ PANEL_LAYOUT = [
     ["p_mute", "p_info", "p_tag", "p_purge"],
     ["p_ai", "p_qr", "p_profile"],
     ["p_translate", "p_anim", "p_cheat"],
-    ["p_tts", "p_music", "p_tabchi"],
+    ["p_tts", "p_stt", "p_music", "p_tabchi"],
     ["p_comment", "p_crypto", "p_schedule", "p_screen"],
 ]
 
@@ -101,6 +101,7 @@ PANEL_NAMES = {
     "p_anim": "انیمیشن",
     "p_cheat": "تقلب",
     "p_tts": "متن به ویس",
+    "p_stt": "ویس به متن",
     "p_music": "سرچ آهنگ",
     "p_tabchi": "تبچی",
     "p_comment": "کامنت اول",
@@ -250,6 +251,20 @@ def _atlas_html(emoji_map, prefix=""):
     return prefix + "".join(out)
 
 ENTRY_TEXT_PLAIN = "ATLAS SELF"
+# فریم اول پنل (قبل از ادیت پریمیوم): نویسه‌ی نامرئی، تا «متن ساده‌ی ATLAS SELF» هیچ‌وقت دیده نشه و عنوان مستقیم به‌شکل پریمیوم ظاهر بشه.
+# اگه ادیت پریمیوم شکست بخوره، edit_atlas_message خودش ENTRY_TEXT_PLAIN رو می‌ذاره.
+ENTRY_TEXT_INITIAL = "\u2800"
+PANEL_NONCE = {}   # inline_message_id -> nonce یکتایی که سلف موقع ارسال پنل ساخته (برای «بستن پنل»)
+
+def _parse_nonce(query):
+    """از کوئری‌ای مثل  panel#ab12cd34@@token  مقدار nonce رو درمیاره."""
+    try:
+        base = query.rpartition("@@")[0] if "@@" in query else query
+        head, _, nonce = base.partition("#")
+        if not (head.lower() == "panel" or head.startswith("feature|")): return None
+        return nonce or None
+    except Exception:
+        return None
 LIST_TEXT_PLAIN = "› ATLAS SELF"
 def entry_text_premium(): return _atlas_html(_ATLAS_EMOJI_ENTRY)
 def list_text_premium(): return _atlas_html(_ATLAS_EMOJI_LIST, "› ")
@@ -1076,7 +1091,7 @@ async def build_panel_photo_result(owner_id):
     kb = get_entry_keyboard(owner_id)
 
     def _result(fid):
-        return InlineQueryResultCachedPhoto(id="panel_photo", photo_file_id=fid, caption=ENTRY_TEXT_PLAIN,
+        return InlineQueryResultCachedPhoto(id="panel_photo", photo_file_id=fid, caption=ENTRY_TEXT_INITIAL,
                                             parse_mode=ParseMode.HTML, reply_markup=kb)
 
     src_path = panel_images.img_file(iid)
@@ -1104,7 +1119,7 @@ async def build_panel_photo_result(owner_id):
     base = _public_base()
     if base:   # روش جایگزین: آدرس عمومی سرور (Flask → /pimg/<name>)
         url = f"{base}/pimg/{name}"
-        return InlineQueryResultPhoto(id="panel_photo", photo_url=url, thumbnail_url=url, caption=ENTRY_TEXT_PLAIN,
+        return InlineQueryResultPhoto(id="panel_photo", photo_url=url, thumbnail_url=url, caption=ENTRY_TEXT_INITIAL,
                                       parse_mode=ParseMode.HTML, reply_markup=kb)
     return None
 
@@ -1132,6 +1147,7 @@ PANEL_TEXTS = {
     "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\n🔸 <code>.قلب</code>",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
     "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
+    "p_stt": "🎙 <b>ویس به متن</b>\n\nهر ویس، فایل صوتی یا ویدیو مسیجی رو به متن تبدیل می‌کنه و همون‌جا جواب می‌ده. روی ویس ریپلای کن و دستور زیر رو بفرست.\n\n🔸 <code>.متن</code> (ریپلای روی ویس)",
     "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
     "p_tabchi": "📢 <b>تبچی</b>",
     "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای دلار، طلا، سکه و بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.دلار</code>\n🔸 <code>.طلا</code> (۱۸ عیار، ۲۴ عیار، مثقال، اونس)\n🔸 <code>.سکه</code> (امامی، بهار آزادی، نیم، ربع، گرمی)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)\n🔸 تکی: <code>.طلا۱۸</code> <code>.طلا۲۴</code> <code>.مثقال</code> <code>.اونس</code> <code>.امامی</code> <code>.بهار</code> <code>.نیم</code> <code>.ربع</code> <code>.گرمی</code>",
@@ -1156,6 +1172,7 @@ async def inline_helper_query(inline_query: InlineQuery):
 
     # فقط درخواست‌های امضاشدهٔ خودِ سلف پنل را باز می‌کنند؛ تایپ دستی @AtlasInlineBot panel جواب نمی‌دهد
     _base, _sep, _tok = query_text.rpartition("@@")
+    _base = _base.partition("#")[0] if _sep else _base   # nonce (#xxxx) فقط برای ردیابی پیامه، جزو دستور نیست
     if _sep and (_base.lower() == "panel" or _base.startswith("feature|")):
         if not verify_panel_token(inline_query.from_user.id, _tok):
             return await inline_query.answer([], cache_time=0, is_personal=True)
@@ -1176,7 +1193,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             id="panel_main",
             title="پنل مدیریت سلف‌ربات", 
             input_message_content=InputTextMessageContent(
-                message_text=ENTRY_TEXT_PLAIN,
+                message_text=ENTRY_TEXT_INITIAL,
                 parse_mode=ParseMode.HTML
             ), 
             reply_markup=get_entry_keyboard(owner_id)
@@ -1382,6 +1399,12 @@ def substitute_premium_emoji(raw_text, emap):
 @dp.chosen_inline_result()
 async def handle_chosen_inline(chosen):
     query_text = chosen.query
+    # ثبت nonce پنل (قبل از هر کار دیگه، تا دکمه‌ی «بستن پنل» همیشه بتونه پیام درست رو پیدا کنه)
+    if chosen.inline_message_id and "@@" in query_text:
+        _n = _parse_nonce(query_text)
+        if _n:
+            if len(PANEL_NONCE) > 3000: PANEL_NONCE.clear()
+            PANEL_NONCE[chosen.inline_message_id] = _n
 
     if getattr(chosen, "result_id", "") in ("panel_main", "panel_photo") and chosen.inline_message_id:
         # تلگرام ایموجی پریمیومِ پیامی که «اکانت کاربر» می‌فرستد را حذف می‌کند (مخصوصاً اگر اکانت پریمیوم نباشد)،
@@ -1580,10 +1603,12 @@ async def helper_callback_handler(callback_query: CallbackQuery):
         if callback_query.inline_message_id:
             db = load_db()
             if action == "close": 
-                await callback_query.answer()
                 owner_peer, mid = decode_inline_id(callback_query.inline_message_id)
-                if mid:
-                    ipc_push(owner_id, {"type": "delete_panel", "msg_id": mid, "owner_peer": owner_peer})
+                nonce = PANEL_NONCE.pop(callback_query.inline_message_id, None)
+                print(f"[PANEL-CLOSE] درخواست بستن: owner={owner_id} nonce={nonce} mid={mid} peer={owner_peer}", flush=True)
+                if mid or nonce:
+                    ipc_push(owner_id, {"type": "delete_panel", "msg_id": mid or 0, "owner_peer": owner_peer, "nonce": nonce})
+                return await callback_query.answer()
             elif action == "enter": 
                 await edit_atlas_message(callback_query.inline_message_id, list_text_premium(), LIST_TEXT_PLAIN, get_categories_keyboard(owner_id))
             elif action == "back": 
@@ -1619,9 +1644,13 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 if str(owner_id) not in db: db[str(owner_id)] = {}
                 if target == "name":
                     db[str(owner_id)]["font"] = f_id
+                    if not db[str(owner_id)].get("clock_status"):   # تازه روشن می‌شود → سلف آخرین اسم/فامیل را از نو می‌گیرد
+                        db[str(owner_id)]["clock_session"] = os.urandom(4).hex()
                     db[str(owner_id)]["clock_status"] = True
                 else:
                     db[str(owner_id)]["bio_font"] = f_id
+                    if not db[str(owner_id)].get("bio_clock_status"):
+                        db[str(owner_id)]["bio_clock_session"] = os.urandom(4).hex()
                     db[str(owner_id)]["bio_clock_status"] = True
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_clock"], reply_markup=get_clock_menu(owner_id, db), parse_mode=ParseMode.HTML)
