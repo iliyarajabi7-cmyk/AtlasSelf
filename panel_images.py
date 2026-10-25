@@ -1,11 +1,11 @@
 """
-عکس‌های پنل: ذخیره، لیست، حذف، و ساخت عکس نهایی (با جایگذاری پروفایل کاربر).
-بین panel_bot و core_bot مشترک است.
+عکس‌های پنل (سراسری؛ مدیر ربات فروش تعیین می‌کند و برای همه‌ی کاربران است):
+ذخیره، لیست، حذف، و ساخت عکس نهایی (با جایگذاری پروفایل کاربر). بین master_bot و panel_bot مشترک است.
 
-ساختار دیتابیس (داخل فایل کاربر):
+ساختار دیتابیس (داخل db["config"]):
     panel_imgs = { "<id>": {"ts": 1700000000.0, "w": 1080, "h": 1350,
                             "no_profile": False, "x": None, "y": None, "size": 200} }
-فایل عکس‌ها: data/panelimg/<uid>/<id>.jpg   (با HuggingFace هم sync می‌شوند)
+فایل عکس‌ها: data/panelimg/<id>.jpg   (با HuggingFace هم sync می‌شوند)
 عکس‌های ساخته‌شده‌ی موقت: data/panelimg_tmp/<random>.jpg
 """
 import io
@@ -24,19 +24,26 @@ MAX_SIDE = 1280
 DEFAULT_SIZE = 200
 
 
-def img_file(uid, iid):
-    return os.path.join(IMG_DIR, str(uid), f"{iid}.jpg")
+def img_file(iid):
+    return os.path.join(IMG_DIR, f"{iid}.jpg")
 
 
-def list_imgs(db, uid):
+def _cfg(db):
+    c = db.get("config")
+    if not isinstance(c, dict):
+        c = db["config"] = {}
+    return c
+
+
+def list_imgs(db):
     """[(id, entry)] به ترتیب آپلود (شماره‌ی ۱، ۲، ۳ ...)."""
-    d = (db.get(str(uid)) or {}).get("panel_imgs") or {}
+    d = (db.get("config") or {}).get("panel_imgs") or {}
     if not isinstance(d, dict):
         return []
     return sorted(d.items(), key=lambda kv: (kv[1].get("ts", 0), kv[0]))
 
 
-def add_image(uid, raw):
+def add_image(raw):
     """عکس را کوچک/تبدیل به JPEG می‌کند، ذخیره می‌کند. (iid, None) یا (None, پیام_خطا)"""
     try:
         im = Image.open(io.BytesIO(raw))
@@ -45,48 +52,46 @@ def add_image(uid, raw):
         return None, "فایل ارسالی عکس معتبری نیست."
     im.thumbnail((MAX_SIDE, MAX_SIDE))
     db = load_db()
-    if str(uid) not in db:
-        return None, "حساب پیدا نشد."
-    cur = db[str(uid)].get("panel_imgs") or {}
+    cur = _cfg(db).get("panel_imgs") or {}
     if len(cur) >= MAX_IMGS:
         return None, f"حداکثر {MAX_IMGS} عکس می‌توانی داشته باشی؛ اول یکی را حذف کن."
     iid = uuid.uuid4().hex[:8]
-    path = img_file(uid, iid)
+    path = img_file(iid)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     im.save(path, "JPEG", quality=88, optimize=True)
     mark_file_dirty(path)
     cur = dict(cur)
     cur[iid] = {"ts": time.time(), "w": im.width, "h": im.height, "no_profile": False,
                 "x": None, "y": None, "size": DEFAULT_SIZE}
-    db[str(uid)]["panel_imgs"] = cur
+    _cfg(db)["panel_imgs"] = cur
     save_db(db)
     return iid, None
 
 
-def update_image(uid, iid, **fields):
+def update_image(iid, **fields):
     db = load_db()
-    cur = (db.get(str(uid)) or {}).get("panel_imgs") or {}
+    cur = _cfg(db).get("panel_imgs") or {}
     if iid not in cur:
         return False
     e = dict(cur[iid])
     e.update(fields)
     cur = dict(cur)
     cur[iid] = e
-    db[str(uid)]["panel_imgs"] = cur
+    _cfg(db)["panel_imgs"] = cur
     save_db(db)
     return True
 
 
-def delete_image(uid, iid):
+def delete_image(iid):
     db = load_db()
-    cur = (db.get(str(uid)) or {}).get("panel_imgs") or {}
+    cur = _cfg(db).get("panel_imgs") or {}
     if iid not in cur:
         return False
     cur = dict(cur)
     cur.pop(iid)
-    db[str(uid)]["panel_imgs"] = cur
+    _cfg(db)["panel_imgs"] = cur
     save_db(db)
-    path = img_file(uid, iid)
+    path = img_file(iid)
     try:
         os.remove(path)
     except OSError:
@@ -104,9 +109,9 @@ def _circle(profile_bytes, size):
     return p, mask
 
 
-def compose(uid, iid, entry, profile_bytes=None):
+def compose(iid, entry, profile_bytes=None):
     """عکس نهایی را در TMP_DIR می‌سازد و نام فایل را برمی‌گرداند (None اگر عکس اصلی نبود)."""
-    src = img_file(uid, iid)
+    src = img_file(iid)
     if not os.path.exists(src):
         return None
     im = Image.open(src).convert("RGB")

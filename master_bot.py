@@ -1,5 +1,7 @@
 import asyncio
+import io
 import re
+import panel_images
 from panel_bot import PANEL_LAYOUT, PANEL_NAMES
 import json
 import os
@@ -18,7 +20,8 @@ from aiogram.types import (
     InlineKeyboardButton,
     ReplyKeyboardMarkup,
     KeyboardButton,
-    ReplyKeyboardRemove
+    ReplyKeyboardRemove,
+    FSInputFile
 )
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode, ButtonStyle
@@ -219,6 +222,7 @@ def admin_inline_keyboard(db):
          InlineKeyboardButton(text="🚫 بلاک کاربر", callback_data="adm_block_menu", style=ButtonStyle.DANGER)],
         [InlineKeyboardButton(text=gateway_btn, callback_data="adm_toggle_gateway", style=ButtonStyle.PRIMARY),
          InlineKeyboardButton(text="تنظیم درگاه پرداخت", callback_data="adm_set_gateway", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text="🖼 عکس پنل", callback_data="adm_pimg", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="🔄 بازخوانی دیتابیس", callback_data="adm_reload_db", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="🔙 بازگشت به منوی کاربری", callback_data="menu_main", style=ButtonStyle.DANGER)]
     ]
@@ -381,6 +385,91 @@ async def send_manage_self_menu(db, user_id, callback_query=None):
     else:
         await bot.send_message(user_id, text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
+# ───────────── مدیریت «عکس پنل» (سراسری؛ برای همه‌ی کاربران) ─────────────
+def pimg_menu_view(db, note=""):
+    imgs = panel_images.list_imgs(db)
+    text = ("🖼 <b>عکس پنل</b>\n\nعکس‌هایی که اینجا آپلود کنی بالای پیام پنل <b>همه‌ی کاربران</b> نمایش داده می‌شود؛ "
+            "اگر چند عکس داشته باشی، هر بار که کسی پنل را باز می‌کند یکی از آن‌ها تصادفی می‌آید.\n\n"
+            f"📂 تعداد عکس‌ها: <b>{len(imgs)}</b> از {panel_images.MAX_IMGS}")
+    if imgs: text += "\n\nروی شماره‌ی هر عکس بزن تا عکس و تنظیماتش باز شود."
+    if note: text += f"\n\n{note}"
+    kb = [[InlineKeyboardButton(text="📤 آپلود عکس", callback_data="adm_pimg_up", style=ButtonStyle.SUCCESS)]]
+    row = []
+    for n, (iid, _e) in enumerate(imgs, 1):
+        row.append(InlineKeyboardButton(text=str(n), callback_data=f"adm_pimg_open_{iid}", style=ButtonStyle.PRIMARY))
+        if len(row) == 5: kb.append(row); row = []
+    if row: kb.append(row)
+    kb.append([InlineKeyboardButton(text="🔙 بازگشت به پنل مدیریت", callback_data="menu_admin", style=ButtonStyle.DANGER)])
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+def pimg_detail_view(db, iid, note=""):
+    imgs = panel_images.list_imgs(db)
+    pos = next((n for n, (i, _e) in enumerate(imgs, 1) if i == iid), None)
+    if pos is None: return None
+    e = imgs[pos - 1][1]
+    no_prof = bool(e.get("no_profile"))
+    has_xy = e.get("x") is not None and e.get("y") is not None
+    text = f"🖼 <b>تنظیمات عکس شماره {pos}</b>\n\n📐 ابعاد عکس: <code>{e.get('w','?')}×{e.get('h','?')}</code>\n"
+    if no_prof:
+        text += "👤 جایگذاری پروفایل: <b>خاموش</b> (این عکس بدون پروفایل نمایش داده می‌شود)"
+    elif has_xy:
+        text += f"👤 مکان پروفایل: x=<code>{e['x']}</code> ، y=<code>{e['y']}</code> ، اندازه=<code>{e.get('size', panel_images.DEFAULT_SIZE)}</code>\n(در پیش‌نمایش بالا، پروفایل خودت جایگذاری شده)"
+    else:
+        text += "👤 مکان پروفایل هنوز تنظیم نشده؛ تا تنظیم نکنی پروفایلی جایگذاری نمی‌شود."
+    if note: text += f"\n\n{note}"
+    kb = [
+        [InlineKeyboardButton(text="🗑 حذف عکس", callback_data=f"adm_pimg_del_{iid}", style=ButtonStyle.DANGER)],
+        [InlineKeyboardButton(text="📍 تنظیم مکان پروفایل", callback_data=f"adm_pimg_pos_{iid}", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text=f"بدون نیاز به پروفایل: {'روشن ✅' if no_prof else 'خاموش'}", callback_data=f"adm_pimg_tog_{iid}", style=ButtonStyle.SUCCESS if no_prof else ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text="🔙 بازگشت به لیست عکس‌ها", callback_data="adm_pimg", style=ButtonStyle.DANGER)],
+    ]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+async def _admin_profile_bytes():
+    try:
+        ph = await bot.get_user_profile_photos(ADMIN_ID, limit=1)
+        if not ph.total_count: return None
+        f = await bot.get_file(ph.photos[0][-1].file_id)
+        buf = io.BytesIO(); await bot.download_file(f.file_path, buf)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[PANEL-IMG] profile: {e!r}", flush=True)
+        return None
+
+async def pimg_send_menu(chat_id, old_msg=None, note=""):
+    if old_msg is not None:
+        try: await old_msg.delete()
+        except Exception: pass
+    text, kb = pimg_menu_view(load_db(), note)
+    await bot.send_message(chat_id, text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+async def pimg_send_detail(chat_id, iid, old_msg=None, note=""):
+    """پیام تنظیمات یک عکس: خودِ عکس (با پروفایل مدیر، برای پیش‌نمایش) بالای پیام."""
+    if old_msg is not None:
+        try: await old_msg.delete()
+        except Exception: pass
+    db = load_db()
+    view = pimg_detail_view(db, iid, note)
+    if view is None:
+        return await pimg_send_menu(chat_id, None, "⚠️ این عکس پیدا نشد.")
+    text, kb = view
+    entry = dict(panel_images.list_imgs(db)).get(iid) or {}
+    profile = None
+    if (not entry.get("no_profile")) and entry.get("x") is not None and entry.get("y") is not None:
+        profile = await _admin_profile_bytes()
+    name = await asyncio.to_thread(panel_images.compose, iid, entry, profile)
+    path = os.path.join(panel_images.TMP_DIR, name) if name else None
+    try:
+        if path: return await bot.send_photo(chat_id, FSInputFile(path), caption=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        print(f"[PANEL-IMG] send_photo: {e!r}", flush=True)
+    finally:
+        await asyncio.to_thread(panel_images.cleanup_tmp)
+    await bot.send_message(chat_id, text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+def pimg_cancel_kb(back="adm_pimg"):
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو", callback_data=back, style=ButtonStyle.DANGER)]])
+
 @dp.message()
 async def message_handler(message: types.Message):
     try:
@@ -445,6 +534,30 @@ async def message_handler(message: types.Message):
             if txt == "/admin":
                 if user_id in user_states: del user_states[user_id]
                 return await message.answer(f"👨‍💻 <b>ورود به پنل مدیریت</b>", reply_markup=admin_inline_keyboard(db))
+
+            if state == "adm_wait_pimg_photo":
+                _is_img = bool(message.photo) or bool(message.document and (message.document.mime_type or "").startswith("image/"))
+                if not _is_img:
+                    return await message.answer("⚠️ لطفاً یک <b>عکس</b> بفرست (یا ❌ لغو بزن).", reply_markup=pimg_cancel_kb(), parse_mode=ParseMode.HTML)
+                buf = io.BytesIO()
+                await bot.download(message.photo[-1] if message.photo else message.document, destination=buf)
+                iid, err = await asyncio.to_thread(panel_images.add_image, buf.getvalue())
+                user_states.pop(user_id, None)
+                if err: return await pimg_send_menu(user_id, None, f"⚠️ {err}")
+                return await pimg_send_detail(user_id, iid, None, "✅ عکس ذخیره شد. حالا می‌توانی مکان پروفایل را تنظیم کنی.")
+
+            if state.startswith("adm_wait_pimg_pos_"):
+                _iid = state[len("adm_wait_pimg_pos_"):]
+                _t = txt.translate(_DIGIT_MAP).strip()
+                _nums = re.findall(r"-?\d+", _t) if re.fullmatch(r"[\s\d,،xX×:.\-]+", _t or "x") else []
+                if len(_nums) not in (2, 3):
+                    return await message.answer("⚠️ فرمت اشتباه است. به این شکل بفرست: <code>x y اندازه</code>\nمثال: <code>120 340 200</code>", reply_markup=pimg_cancel_kb(f"adm_pimg_open_{_iid}"), parse_mode=ParseMode.HTML)
+                _f = {"x": int(_nums[0]), "y": int(_nums[1])}
+                if len(_nums) == 3: _f["size"] = max(16, min(int(_nums[2]), 4000))
+                _ok = await asyncio.to_thread(lambda: panel_images.update_image(_iid, **_f))
+                user_states.pop(user_id, None)
+                if not _ok: return await pimg_send_menu(user_id, None, "⚠️ این عکس پیدا نشد.")
+                return await pimg_send_detail(user_id, _iid, None, "✅ مکان پروفایل ذخیره شد.")
 
             if state == "admin_wait_mah_price":
                 _v = parse_int(message.text, 1, 10**7)
@@ -895,6 +1008,46 @@ async def query_handler(callback_query: types.CallbackQuery):
             if user_id != ADMIN_ID: return
             await callback_query.message.edit_text("👨‍💻 <b>پنل مدیریت</b>", reply_markup=admin_inline_keyboard(db), parse_mode=ParseMode.HTML)
 
+        elif data == "adm_pimg" or data.startswith("adm_pimg_"):
+            if user_id != ADMIN_ID: return
+            user_states.pop(user_id, None)
+            _cid = callback_query.message.chat.id; _old = callback_query.message
+            if data == "adm_pimg":
+                await callback_query.answer()
+                return await pimg_send_menu(_cid, _old)
+            if data == "adm_pimg_up":
+                if len(panel_images.list_imgs(db)) >= panel_images.MAX_IMGS:
+                    return await callback_query.answer(f"حداکثر {panel_images.MAX_IMGS} عکس مجاز است؛ اول یکی را حذف کن.", show_alert=True)
+                user_states[user_id] = "adm_wait_pimg_photo"
+                await callback_query.answer()
+                try: await _old.delete()
+                except Exception: pass
+                return await bot.send_message(_cid, "📤 <b>آپلود عکس پنل</b>\n\nعکس مورد نظرت را همین‌جا بفرست.", reply_markup=pimg_cancel_kb(), parse_mode=ParseMode.HTML)
+            _rest = data[len("adm_pimg_"):]
+            _act, _, _iid = _rest.partition("_")
+            await callback_query.answer()
+            if _act == "open":
+                return await pimg_send_detail(_cid, _iid, _old)
+            if _act == "del":
+                _ok = await asyncio.to_thread(panel_images.delete_image, _iid)
+                return await pimg_send_menu(_cid, _old, "🗑 عکس حذف شد." if _ok else "⚠️ این عکس پیدا نشد.")
+            if _act == "tog":
+                _cur = dict(panel_images.list_imgs(db)).get(_iid)
+                if _cur is None: return await pimg_send_menu(_cid, _old, "⚠️ این عکس پیدا نشد.")
+                await asyncio.to_thread(lambda: panel_images.update_image(_iid, no_profile=not bool(_cur.get("no_profile"))))
+                return await pimg_send_detail(_cid, _iid, _old)
+            if _act == "pos":
+                _cur = dict(panel_images.list_imgs(db)).get(_iid)
+                if _cur is None: return await pimg_send_menu(_cid, _old, "⚠️ این عکس پیدا نشد.")
+                user_states[user_id] = f"adm_wait_pimg_pos_{_iid}"
+                try: await _old.delete()
+                except Exception: pass
+                return await bot.send_message(_cid, (
+                    f"📍 <b>تنظیم مکان پروفایل</b>\n\nابعاد عکس: <code>{_cur.get('w','?')}×{_cur.get('h','?')}</code> پیکسل\n\n"
+                    "مختصات را به این شکل بفرست:\n<code>x y اندازه</code>\n\n"
+                    "• <b>x و y</b>: فاصله‌ی گوشه‌ی بالا-چپِ پروفایل از گوشه‌ی بالا-چپِ عکس (پیکسل)\n"
+                    f"• <b>اندازه</b>: قطر دایره‌ی پروفایل (اختیاری، پیش‌فرض {panel_images.DEFAULT_SIZE})\n\n"
+                    "مثال: <code>120 340 200</code>"), reply_markup=pimg_cancel_kb(f"adm_pimg_open_{_iid}"), parse_mode=ParseMode.HTML)
         elif data == "adm_reload_db":
             if user_id != ADMIN_ID: return
             await callback_query.answer("⏳ در حال دریافت فایل...", show_alert=False)

@@ -305,7 +305,6 @@ def get_categories_keyboard(user_id):
             InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary"),
             InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=f"calc_main|{user_id}", style="primary")
         ])
-        kb.append([InlineKeyboardButton(text="🖼 عکس پنل", callback_data=f"pimg_menu|{user_id}", style="primary")])
         kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"back|{user_id}", style="danger")])
         return InlineKeyboardMarkup(inline_keyboard=kb)
     except Exception as e: 
@@ -1045,9 +1044,9 @@ def get_spam_detail_view(owner_id, db, num):
 
 
 
-# ───────────── بخش «عکس پنل»: عکس بالای پیام پنل (هر بار یکی از عکس‌ها، تصادفی) ─────────────
-PIMG_WAIT_SECONDS = 180
-_pimg_wait = {}   # owner_id -> req فعال (برای لغو/جایگزینی انتظار)
+# ───────────── عکس بالای پیام پنل (تنظیم‌شده توسط مدیر در ربات فروش؛ برای همه‌ی کاربران) ─────────────
+PANEL_IMG_CHAT = os.environ.get("PANEL_IMG_CHAT", "").strip() or "2025464333"   # چتی که ربات عکس را در آن آپلود (و بلافاصله پاک) می‌کند تا file_id بگیرد؛ پیش‌فرض: چت مدیر (مدیر باید یک‌بار این ربات را /start کرده باشد)
+_pimg_fid_cache = {}   # (iid, mtime) -> file_id  (برای عکس‌هایی که پروفایل روی‌شان نمی‌نشیند)
 
 def _public_base():
     base = os.environ.get("PANEL_IMG_BASE", "").strip().rstrip("/")
@@ -1068,152 +1067,46 @@ async def _owner_profile_bytes(owner_id):
         return None
 
 async def build_panel_photo_result(owner_id):
-    """یکی از عکس‌های کاربر را تصادفی انتخاب می‌کند (با پروفایل جایگذاری‌شده) و نتیجه‌ی اینلاین عکس‌دار می‌سازد؛ بدون عکس → None."""
+    """یکی از عکس‌های مدیر را تصادفی انتخاب می‌کند (با پروفایل کاربر جایگذاری‌شده، اگر تنظیم شده) → نتیجه‌ی اینلاین عکس‌دار. بدون عکس → None."""
     db = load_db()
-    imgs = [(i, e) for i, e in panel_images.list_imgs(db, owner_id) if os.path.exists(panel_images.img_file(owner_id, i))]
+    imgs = [(i, e) for i, e in panel_images.list_imgs(db) if os.path.exists(panel_images.img_file(i))]
     if not imgs: return None
     iid, entry = random.choice(imgs)
-    profile = None
-    if (not entry.get("no_profile")) and entry.get("x") is not None and entry.get("y") is not None:
-        profile = await _owner_profile_bytes(owner_id)
-    name = await asyncio.to_thread(panel_images.compose, owner_id, iid, entry, profile)
+    needs_profile = (not entry.get("no_profile")) and entry.get("x") is not None and entry.get("y") is not None
+    kb = get_entry_keyboard(owner_id)
+
+    def _result(fid):
+        return InlineQueryResultCachedPhoto(id="panel_photo", photo_file_id=fid, caption=ENTRY_TEXT_PLAIN,
+                                            parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    src_path = panel_images.img_file(iid)
+    ckey = (iid, int(os.path.getmtime(src_path)))
+    if not needs_profile and ckey in _pimg_fid_cache:
+        return _result(_pimg_fid_cache[ckey])
+
+    profile = await _owner_profile_bytes(owner_id) if needs_profile else None
+    name = await asyncio.to_thread(panel_images.compose, iid, entry, profile)
     if not name: return None
     await asyncio.to_thread(panel_images.cleanup_tmp)
     path = os.path.join(panel_images.TMP_DIR, name)
-    kb = get_entry_keyboard(owner_id)
-    storage = os.environ.get("PANEL_IMG_CHAT", "").strip()
-    if storage:   # روش دوم: آپلود در یک چت ذخیره‌سازی و استفاده از file_id (نیازی به آدرس عمومی نیست)
-        sent = await bot.send_photo(int(storage) if storage.lstrip("-").isdigit() else storage, FSInputFile(path))
+    try:
+        chat = int(PANEL_IMG_CHAT) if PANEL_IMG_CHAT.lstrip("-").isdigit() else PANEL_IMG_CHAT
+        sent = await bot.send_photo(chat, FSInputFile(path), disable_notification=True)
         fid = sent.photo[-1].file_id
         try: await bot.delete_message(sent.chat.id, sent.message_id)
         except Exception: pass
-        return InlineQueryResultCachedPhoto(id="panel_photo", photo_file_id=fid, caption=ENTRY_TEXT_PLAIN,
-                                            parse_mode=ParseMode.HTML, reply_markup=kb)
-    base = _public_base()
-    if not base:
-        print("[PANEL-IMG] نه PANEL_IMG_BASE/SPACE_HOST و نه PANEL_IMG_CHAT تنظیم شده؛ پنل بدون عکس باز می‌شود.", flush=True)
-        return None
-    url = f"{base}/pimg/{name}"
-    return InlineQueryResultPhoto(id="panel_photo", photo_url=url, thumbnail_url=url,
-                                  photo_width=entry.get("w"), photo_height=entry.get("h"),
-                                  caption=ENTRY_TEXT_PLAIN, parse_mode=ParseMode.HTML, reply_markup=kb)
-
-def get_pimg_menu(owner_id, db, note=""):
-    imgs = panel_images.list_imgs(db, owner_id)
-    text = ("🖼 <b>عکس پنل</b>\n\n"
-            "عکس‌هایی که اینجا آپلود کنی، بالای پیام پنل نمایش داده می‌شوند؛ اگر چند عکس داشته باشی، هر بار که پنل باز می‌شود یکی از آن‌ها تصادفی می‌آید.\n\n"
-            f"📂 تعداد عکس‌ها: <b>{len(imgs)}</b> از {panel_images.MAX_IMGS}")
-    if imgs: text += "\n\nروی شماره‌ی هر عکس بزن تا تنظیماتش باز شود."
-    if note: text += f"\n\n{note}"
-    kb = [[InlineKeyboardButton(text="📤 آپلود عکس", callback_data=f"pimg_up|{owner_id}", style="success")]]
-    row = []
-    for n, (iid, _e) in enumerate(imgs, 1):
-        row.append(InlineKeyboardButton(text=str(n), callback_data=f"pimg_open|{owner_id}|{iid}", style="primary"))
-        if len(row) == 5: kb.append(row); row = []
-    if row: kb.append(row)
-    kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")])
-    return text, InlineKeyboardMarkup(inline_keyboard=kb)
-
-def get_pimg_detail(owner_id, db, iid, note=""):
-    imgs = panel_images.list_imgs(db, owner_id)
-    pos = next((n for n, (i, _e) in enumerate(imgs, 1) if i == iid), None)
-    if pos is None: return get_pimg_menu(owner_id, db, "⚠️ این عکس پیدا نشد.")
-    e = imgs[pos - 1][1]
-    no_prof = bool(e.get("no_profile"))
-    has_xy = e.get("x") is not None and e.get("y") is not None
-    text = f"🖼 <b>تنظیمات عکس شماره {pos}</b>\n\n📐 ابعاد عکس: <code>{e.get('w','?')}×{e.get('h','?')}</code>\n"
-    if no_prof:
-        text += "👤 جایگذاری پروفایل: <b>خاموش</b> (این عکس بدون پروفایل نمایش داده می‌شود)"
-    elif has_xy:
-        text += f"👤 مکان پروفایل: x=<code>{e['x']}</code> ، y=<code>{e['y']}</code> ، اندازه=<code>{e.get('size', panel_images.DEFAULT_SIZE)}</code>"
-    else:
-        text += "👤 مکان پروفایل هنوز تنظیم نشده (تا تنظیم نکنی پروفایلی جایگذاری نمی‌شود)."
-    if note: text += f"\n\n{note}"
-    kb = [
-        [InlineKeyboardButton(text="🗑 حذف عکس", callback_data=f"pimg_del|{owner_id}|{iid}", style="danger")],
-        [InlineKeyboardButton(text="📍 تنظیم مکان پروفایل", callback_data=f"pimg_pos|{owner_id}|{iid}", style="primary")],
-        [InlineKeyboardButton(text=f"بدون نیاز به پروفایل: {'روشن ✅' if no_prof else 'خاموش'}", callback_data=f"pimg_tog|{owner_id}|{iid}", style="success" if no_prof else "primary")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"pimg_menu|{owner_id}", style="danger")],
-    ]
-    return text, InlineKeyboardMarkup(inline_keyboard=kb)
-
-async def _pimg_edit(imid, text, kb):
-    try:
-        await bot.edit_message_text(inline_message_id=imid, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+        if not needs_profile:
+            if len(_pimg_fid_cache) > 200: _pimg_fid_cache.clear()
+            _pimg_fid_cache[ckey] = fid
+        return _result(fid)
     except Exception as e:
-        if "not modified" not in str(e).lower(): print(f"[PANEL-IMG] edit: {e!r}", flush=True)
-
-async def _pimg_wait_and_refresh(owner_id, imid, req, kind, img_id):
-    _pimg_wait[owner_id] = req
-    res_fp = os.path.join(IPC_DIR, f"res_{req}.json")
-    result = None
-    for _ in range(int(PIMG_WAIT_SECONDS / 0.5)):
-        await asyncio.sleep(0.5)
-        if _pimg_wait.get(owner_id) != req: return      # لغو شد یا درخواست جدیدتری آمد
-        if os.path.exists(res_fp):
-            try:
-                with open(res_fp, "r", encoding="utf-8") as f: result = json.load(f)
-            except Exception: result = None
-            try: os.remove(res_fp)
-            except Exception: pass
-            if result is not None: break
-    _pimg_wait.pop(owner_id, None)
-    db = load_db()
-    if result is None:
-        ipc_push(owner_id, {"type": "await_cancel"})
-        note = "⌛ زمان انتظار تمام شد؛ دوباره دکمه را بزن."
-        text, kb = get_pimg_detail(owner_id, db, img_id, note) if kind == "coords" else get_pimg_menu(owner_id, db, note)
-    elif not result.get("ok"):
-        note = f"⚠️ {result.get('err') or 'ناموفق بود.'}"
-        text, kb = get_pimg_detail(owner_id, db, img_id, note) if kind == "coords" else get_pimg_menu(owner_id, db, note)
-    elif kind == "upload":
-        text, kb = get_pimg_menu(owner_id, db, "✅ عکس ذخیره شد.")
-    else:
-        text, kb = get_pimg_detail(owner_id, db, result.get("img") or img_id, "✅ مکان پروفایل ذخیره شد.")
-    await _pimg_edit(imid, text, kb)
-
-async def handle_pimg(callback_query, action, parts, owner_id, db):
-    imid = callback_query.inline_message_id
-    iid = parts[2] if len(parts) > 2 else None
-    if action == "pimg_menu":
-        _pimg_wait.pop(owner_id, None); ipc_push(owner_id, {"type": "await_cancel"})
-        text, kb = get_pimg_menu(owner_id, db)
-    elif action == "pimg_open":
-        _pimg_wait.pop(owner_id, None); ipc_push(owner_id, {"type": "await_cancel"})
-        text, kb = get_pimg_detail(owner_id, db, iid)
-    elif action == "pimg_up":
-        if len(panel_images.list_imgs(db, owner_id)) >= panel_images.MAX_IMGS:
-            return await callback_query.answer(f"حداکثر {panel_images.MAX_IMGS} عکس مجاز است؛ اول یکی را حذف کن.", show_alert=True)
-        req = os.urandom(4).hex()
-        ipc_push(owner_id, {"type": "await_input", "kind": "upload", "req": req})
-        asyncio.create_task(_pimg_wait_and_refresh(owner_id, imid, req, "upload", None))
-        text = ("📤 <b>آپلود عکس</b>\n\nحالا همین‌جا یا در هر چتی، با اکانت خودت یک <b>عکس</b> بفرست تا ذخیره شود "
-                "(پیام عکس بعد از ذخیره خودکار پاک می‌شود).\n\n⏳ تا ۳ دقیقه منتظرم.")
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="لغو", callback_data=f"pimg_menu|{owner_id}", style="danger")]])
-    elif action == "pimg_pos":
-        e = dict((db.get(str(owner_id), {}).get("panel_imgs") or {}).get(iid) or {})
-        if not e: return await callback_query.answer("این عکس پیدا نشد.", show_alert=True)
-        req = os.urandom(4).hex()
-        ipc_push(owner_id, {"type": "await_input", "kind": "coords", "img": iid, "req": req})
-        asyncio.create_task(_pimg_wait_and_refresh(owner_id, imid, req, "coords", iid))
-        text = (f"📍 <b>تنظیم مکان پروفایل</b>\n\nابعاد عکس: <code>{e.get('w','?')}×{e.get('h','?')}</code> پیکسل\n\n"
-                "مختصات را با اکانت خودت در هر چتی بفرست:\n<code>x y اندازه</code>\n\n"
-                "• <b>x و y</b>: فاصله‌ی گوشه‌ی بالا-چپِ پروفایل از گوشه‌ی بالا-چپِ عکس (پیکسل)\n"
-                f"• <b>اندازه</b>: قطر دایره‌ی پروفایل (اختیاری، پیش‌فرض {panel_images.DEFAULT_SIZE})\n\n"
-                "مثال: <code>120 340 200</code>\n\n⏳ تا ۳ دقیقه منتظرم.")
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="لغو", callback_data=f"pimg_open|{owner_id}|{iid}", style="danger")]])
-    elif action == "pimg_tog":
-        cur = (db.get(str(owner_id), {}).get("panel_imgs") or {}).get(iid)
-        if cur is None: return await callback_query.answer("این عکس پیدا نشد.", show_alert=True)
-        await asyncio.to_thread(panel_images.update_image, owner_id, iid, no_profile=not bool(cur.get("no_profile")))
-        text, kb = get_pimg_detail(owner_id, load_db(), iid)
-    elif action == "pimg_del":
-        ok = await asyncio.to_thread(panel_images.delete_image, owner_id, iid)
-        text, kb = get_pimg_menu(owner_id, load_db(), "🗑 عکس حذف شد." if ok else "⚠️ این عکس پیدا نشد.")
-    else:
-        return
-    await _pimg_edit(imid, text, kb)
-
+        print(f"[PANEL-IMG] آپلود عکس در چت {PANEL_IMG_CHAT} ناموفق ({e!r}) — مدیر باید یک‌بار ربات پنل را /start کند.", flush=True)
+    base = _public_base()
+    if base:   # روش جایگزین: آدرس عمومی سرور (Flask → /pimg/<name>)
+        url = f"{base}/pimg/{name}"
+        return InlineQueryResultPhoto(id="panel_photo", photo_url=url, thumbnail_url=url, caption=ENTRY_TEXT_PLAIN,
+                                      parse_mode=ParseMode.HTML, reply_markup=kb)
+    return None
 
 PANEL_TEXTS = {
     "p_guard": "🛡 <b>نگهبان چت هوشمند</b>\n\nهر وقت کسی توی پیوی یا گروه‌هایی که توشونی، پیامشو ویرایش یا پاک کنه، همون لحظه یه کپی از نسخه‌ی اصلیش رو توی «پیام‌های ذخیره‌شده» برات می‌فرسته.\n\nبا دکمه‌های پایین، هر کدوم رو جدا برای پیوی و گروه روشن/خاموش کن.",
@@ -1695,8 +1588,6 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 await edit_atlas_message(callback_query.inline_message_id, list_text_premium(), LIST_TEXT_PLAIN, get_categories_keyboard(owner_id))
             elif action == "back": 
                 await edit_atlas_message(callback_query.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(owner_id))
-            elif action.startswith("pimg_"):
-                await handle_pimg(callback_query, action, parts, owner_id, db)
             elif action == "calc_main":
                 calc_sessions[owner_id] = ""
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="🧮 <b>ماشین حساب هوشمند:</b>\n\n<code>0</code>", reply_markup=get_calculator_keyboard(owner_id), parse_mode=ParseMode.HTML)
