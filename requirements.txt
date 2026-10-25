@@ -10,3 +10,4 @@ jdatetime
 huggingface_hub
 Pillow
 aiogram==3.29.1
+cryptography

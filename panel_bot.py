@@ -27,15 +27,90 @@ BOT_TOKEN = "8680885746:AAHJxTxn70VEnZbaWr3FIIFFBDk0FcVxC7I"
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
-DB_FILE = "database.json"
+# ───── چیدمان و اسم دکمه‌های پنل (برای تغییر چیدمان فقط همین بخش را ویرایش کنید؛ پیش‌نمایش ربات فروش هم از همین‌جا می‌خواند) ─────
+PANEL_LAYOUT = [
+    ["p_textmode", "p_clock", "p_guard"],
+    ["p_ping", "p_logo", "p_locks", "p_action"],
+    ["p_monshi", "p_filter", "p_v2ray"],
+    ["p_autoreply", "p_forcejoin", "p_readall"],
+    ["p_dl", "p_react", "p_spam"],
+    ["p_mute", "p_info", "p_tag", "p_purge"],
+    ["p_ai", "p_qr", "p_profile"],
+    ["p_translate", "p_anim", "p_cheat"],
+    ["p_tts", "p_music", "p_tabchi"],
+    ["p_comment", "p_crypto", "p_schedule", "p_screen"],
+]
+
+PANEL_NAMES = {
+    "p_textmode": "حالت متن",
+    "p_clock": "ساعت",
+    "p_guard": "نگهبان چت",
+    "p_ping": "پینگ",
+    "p_logo": "لوگو",
+    "p_locks": "قفل‌ها",
+    "p_action": "اکشن",
+    "p_monshi": "منشی",
+    "p_filter": "فیلترکلمات",
+    "p_autoreply": "پاسخ‌خودکار",
+    "p_forcejoin": "عضویت اجباری",
+    "p_dl": "دانلودر",
+    "p_react": "ریکت",
+    "p_spam": "اسپم",
+    "p_mute": "سکوت",
+    "p_info": "آیدی",
+    "p_tag": "تگ",
+    "p_purge": "پاکسازی",
+    "p_ai": "هوش مصنوعی",
+    "p_translate": "ترجمه",
+    "p_anim": "انیمیشن",
+    "p_cheat": "تقلب",
+    "p_tts": "متن به ویس",
+    "p_music": "سرچ آهنگ",
+    "p_tabchi": "تبچی",
+    "p_comment": "کامنت اول",
+    "p_crypto": "قیمت ارز",
+    "p_readall": "سین‌زن خودکار",
+    "p_v2ray": "پروکسی",
+    "p_qr": "کیوآر کد",
+    "p_profile": "مدیریت پروفایل",
+    "p_schedule": "زمان‌دار",
+    "p_screen": "اسکرین",
+}
+
+def safe_calc(expr):
+    """ماشین‌حساب امن: فقط + - × ÷ و پرانتز، بدون eval و بدون توان (جلوگیری از قفل شدن CPU/RAM)."""
+    import ast, operator
+    ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+    uops = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+    expr = expr.replace("×", "*").replace("÷", "/").strip()
+    if not expr or len(expr) > 60 or not re.fullmatch(r"[0-9+\-*/().\s]+", expr):
+        return "Error"
+    def ev(node, depth=0):
+        if depth > 20: raise ValueError("deep")
+        if isinstance(node, ast.Expression): return ev(node.body, depth + 1)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            r = ops[type(node.op)](ev(node.left, depth + 1), ev(node.right, depth + 1))
+        elif isinstance(node, ast.UnaryOp) and type(node.op) in uops:
+            r = uops[type(node.op)](ev(node.operand, depth + 1))
+        else:
+            raise ValueError("bad node")
+        if abs(r) > 1e15: raise ValueError("too big")
+        return r
+    try:
+        r = ev(ast.parse(expr, mode="eval"))
+        if isinstance(r, float):
+            r = round(r, 10)
+            if r == int(r): r = int(r)
+        return str(r)
+    except Exception:
+        return "Error"
+
+
 calc_sessions = {}  # محاسبه‌های هر کاربر در ماشین‌حساب پنل
 
-def load_db():
-    if os.path.exists(DB_FILE):
-        try:
-            with open(DB_FILE, "r", encoding="utf-8") as f: return json.load(f)
-        except: return {}
-    return {}
+from db_store import load_db, save_db  # دیتابیس فایل‌های مجزا (data/users/*.json) با ذخیره‌ی diff/merge
 
 IPC_DIR = "ipc_queue"
 
@@ -73,13 +148,6 @@ def decode_inline_id(inline_id):
     except Exception: pass
     return None, None
 
-def save_db(data):
-    try:
-        tmp_file = DB_FILE + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f: json.dump(data, f, indent=4)
-        os.replace(tmp_file, DB_FILE)
-    except: pass
-
 PSEND_DIR = "pending_psend"
 
 def resolve_psend_text(raw_text, consume=False):
@@ -92,7 +160,7 @@ def resolve_psend_text(raw_text, consume=False):
         with open(fp, "r", encoding="utf-8") as f: txt = f.read()
         if consume:
             try: os.remove(fp)
-            except: pass
+            except Exception: pass
         return txt
     except Exception:
         return ""
@@ -139,8 +207,8 @@ def get_entry_keyboard(owner_id):
 def get_categories_keyboard(user_id):
     db = load_db()
     try:
-        layout = db.get("config", {}).get("panel_config", {}).get("layout", [])
-        names = db.get("config", {}).get("panel_config", {}).get("names", {})
+        layout = PANEL_LAYOUT
+        names = PANEL_NAMES
         user_data = db.get(str(user_id), {})
         active_modules = user_data.get("active_modules", [])
         has_full_package = user_data.get("has_full_package", False)
@@ -161,6 +229,9 @@ def get_categories_keyboard(user_id):
             if kb_row:
                 kb.append(kb_row)
             
+        kb.append([InlineKeyboardButton(text="『 محتوا 』", callback_data=f"p_content|{user_id}", style="primary"),
+                   InlineKeyboardButton(text="『 کپی پروفایل 』", callback_data=f"p_copyprofile|{user_id}", style="primary")])
+        kb.append([InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data=f"p_roundvideo|{user_id}", style="primary")])
         kb.append([
             InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary"),
             InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=f"calc_main|{user_id}", style="primary")
@@ -185,8 +256,8 @@ def get_clock_menu(owner_id, db):
     kb = [
         [InlineKeyboardButton(text=f"ساعت اسم: {'روشن' if name_active else 'خاموش'}", callback_data=f"clock_name_menu|{owner_id}", style="success" if name_active else "danger"),
          InlineKeyboardButton(text=f"ساعت بیو: {'روشن' if bio_active else 'خاموش'}", callback_data=f"clock_bio_menu|{owner_id}", style="success" if bio_active else "danger")],
-        [InlineKeyboardButton(text=colon_label, callback_data=f"clock_colon_tog|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text=hour_label, callback_data=f"clock_12h_tog|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text=colon_label, callback_data=f"clock_colon_tog|{owner_id}", style="primary"),
+         InlineKeyboardButton(text=hour_label, callback_data=f"clock_12h_tog|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="خاموش کردن هردو", callback_data=f"clock_turn_off|{owner_id}", style="danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -222,8 +293,8 @@ def get_calculator_keyboard(owner_id):
 
 def get_downloader_menu(owner_id):
     kb = [
-        [InlineKeyboardButton(text="📥 دانلودر اینستا، یوتیوب و تیک‌تاک", callback_data=f"dl_type_social|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="📥 دانلودر تلگرام", callback_data=f"dl_type_tg|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="📥 دانلودر اینستا، یوتیوب و تیک‌تاک", callback_data=f"dl_type_social|{owner_id}", style="primary"),
+         InlineKeyboardButton(text="📥 دانلودر تلگرام", callback_data=f"dl_type_tg|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -411,28 +482,14 @@ def get_react_list_view(owner_id, db):
 
 
 def get_v2ray_menu(owner_id):
-    kb = [
-        [InlineKeyboardButton(text="🛡 پروکسی", callback_data=f"v2ray_show|{owner_id}|proxy", style="primary"),
-         InlineKeyboardButton(text="🌐 کانفیگ", callback_data=f"v2ray_show|{owner_id}|config", style="primary")],
-        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
-    ]
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
-def get_v2ray_result_view(owner_id, db, kind):
-    u = db.get(str(owner_id), {})
-    if kind == "proxy":
-        items = u.get("last_proxies", [])
-        title = "🛡 <b>آخرین پروکسی‌های استخراج‌شده</b>"
-        refresh_cmd = "<code>.پروکسی</code>"
-    else:
-        items = u.get("last_configs", [])
-        title = "🌐 <b>آخرین کانفیگ‌های استخراج‌شده</b>"
-        refresh_cmd = "<code>.کانفیگ</code>"
-    body = "\n\n".join(html_lib.escape(i) for i in items) if items else "هنوز چیزی استخراج نشده."
-    text = f"{title}\n\n{body}\n\nبرای دریافت لیست تازه:\n{refresh_cmd}"
-    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_v2ray|{owner_id}", style="danger")]]
-    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+def get_v2ray_text(owner_id, db):
+    items = db.get("config", {}).get("shared_proxies", [])
+    body = "\n\n".join(html_lib.escape(i) for i in items) if items else "هنوز پروکسی‌ای استخراج نشده."
+    return f"🛡 <b>پروکسی</b>\n\nآخرین پروکسی‌های استخراج‌شده:\n\n{body}\n\nبرای دریافت لیست تازه:\n<code>.پروکسی</code>"
 
 
 def get_filter_text(owner_id, db):
@@ -470,6 +527,93 @@ def get_filter_list_view(owner_id, db):
         [InlineKeyboardButton(text="🗑 حذف لیست", callback_data=f"filter_clear_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"p_filter|{owner_id}", style="danger")]
     ]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def _u16_len(t):
+    return len(t.encode("utf-16-le")) // 2
+
+
+def render_custom_emoji_html(text, ents):
+    """متن + entityهای ایموجی پریمیوم → HTML امن برای نمایش در ربات."""
+    raw16 = text.encode("utf-16-le")
+    parts, cursor = [], 0
+    try:
+        customs = sorted((e for e in ents or [] if e.get("type") == "CUSTOM_EMOJI"), key=lambda e: e["offset"])
+    except Exception:
+        customs = []
+    for e in customs:
+        if e["offset"] < cursor: continue
+        parts.append(html_lib.escape(raw16[cursor * 2:e["offset"] * 2].decode("utf-16-le", errors="ignore")))
+        fb = raw16[e["offset"] * 2:(e["offset"] + e["length"]) * 2].decode("utf-16-le", errors="ignore")
+        parts.append(f'<tg-emoji emoji-id="{e["custom_emoji_id"]}">{html_lib.escape(fb)}</tg-emoji>')
+        cursor = e["offset"] + e["length"]
+    parts.append(html_lib.escape(raw16[cursor * 2:].decode("utf-16-le", errors="ignore")))
+    return "".join(parts)
+
+
+ROUND_VIDEO_TEXT = (
+    "⭕ <b>ساخت ویدیو گرد</b>\n\n"
+    "روی یک ویدیو ریپلای کن و دستور رو بفرست؛ ویدیو به ویدیو گرد (ویدیو مسیج) تبدیل و توی همون چت ارسال می‌شه. ویدیو اصلی پاک نمی‌شه.\n\n"
+    "🔸 <code>.ویدیو مسیج</code> (ریپلای روی ویدیو)"
+)
+
+COPY_PROFILE_TEXT = (
+    "👥 <b>کپی پروفایل</b>\n\n"
+    "روی پیام هر کسی ریپلای کن و دستور رو بفرست؛ عکس پروفایل، اسم (نام و نام خانوادگی) و بیوگرافی‌اش روی اکانت خودت کپی می‌شه.\n\n"
+    "🔸 <code>.کپی پروفایل</code> (ریپلای) — عکس + اسم + بیو\n"
+    "🔸 <code>.کپی عکس</code> (ریپلای)\n"
+    "🔸 <code>.کپی اسم</code> (ریپلای)\n"
+    "🔸 <code>.کپی بیو</code> (ریپلای)"
+)
+
+
+def get_content_text(owner_id, db):
+    count = len(db.get(str(owner_id), {}).get("content_words", {}))
+    return (
+        "📝 <b>محتوا</b>\n\n"
+        "یک دستور دلخواه برای متن‌های پرتکرارت ثبت کن؛ بعد از ارسال همون دستور، پیامت خودکار با متن جایگزین ویرایش می‌شه.\n\n"
+        "🔸 <code>.محتوا متن نقطه‌دار = متن جواب</code>\n"
+        "مثال: <code>.محتوا .شماره کارت = 603733.....</code>\n"
+        "🗑 <code>.محتوا حذف .شماره کارت</code>\n\n"
+        f"📌 تعداد محتوا های ثبت شده : <b>{count}</b>"
+    )
+
+
+def get_content_menu(owner_id, db):
+    kb = [
+        [InlineKeyboardButton(text="📋 لیست محتوا ها", callback_data=f"content_list|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_content_list_view(owner_id, db):
+    words = db.get(str(owner_id), {}).get("content_words", {})
+    kb = []
+    for i, key in enumerate(list(words.keys())[:90]):
+        kb.append([InlineKeyboardButton(text=str(key)[:60], callback_data=f"content_item|{owner_id}|{i}", style="primary")])
+    if words:
+        kb.append([InlineKeyboardButton(text="🧹 پاکسازی محتوا ها", callback_data=f"content_clear|{owner_id}", style="primary")])
+    kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"p_content|{owner_id}", style="danger")])
+    text = "📋 <b>لیست محتوا ها</b>\n\nروی هر مورد بزن تا دستور و متن جایگزینش رو ببینی." if words else "📭 هنوز محتوایی ثبت نشده."
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_content_item_view(owner_id, db, idx):
+    words = db.get(str(owner_id), {}).get("content_words", {})
+    items = list(words.items())
+    kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"content_list|{owner_id}", style="danger")]]
+    if idx < 0 or idx >= len(items):
+        return "❌ این مورد پیدا نشد.", InlineKeyboardMarkup(inline_keyboard=kb)
+    kb = [[InlineKeyboardButton(text="🗑 حذف این محتوا", callback_data=f"content_del|{owner_id}|{idx}", style="danger")],
+          [InlineKeyboardButton(text="بازگشت", callback_data=f"content_list|{owner_id}", style="danger")]]
+    key, reply = items[idx]
+    ents = db.get(str(owner_id), {}).get("content_ents", {}).get(key, [])
+    reply = str(reply)
+    if len(reply) > 3000: reply, ents = reply[:3000] + "…", [e for e in ents if e["offset"] + e["length"] <= _u16_len(reply[:3000])]
+    reply = render_custom_emoji_html(reply, ents)
+    text = f"📝 <b>دستور :</b> <code>{html_lib.escape(str(key))}</code>\n\n<b>متن جایگزین :</b>\n{reply}"
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -859,7 +1003,7 @@ PANEL_TEXTS = {
     "p_tabchi": "📢 <b>تبچی</b>",
     "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای دلار، طلا، سکه و بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.دلار</code>\n🔸 <code>.طلا</code> (۱۸ عیار، ۲۴ عیار، مثقال، اونس)\n🔸 <code>.سکه</code> (امامی، بهار آزادی، نیم، ربع، گرمی)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)\n🔸 تکی: <code>.طلا۱۸</code> <code>.طلا۲۴</code> <code>.مثقال</code> <code>.اونس</code> <code>.امامی</code> <code>.بهار</code> <code>.نیم</code> <code>.ربع</code> <code>.گرمی</code>",
     "p_readall": "👁‍🗨 <b>سین‌زن چت‌ها</b>",
-    "p_v2ray": "🌐 <b>استخراج پروکسی و کانفیگ</b>\n\nجدیدترین پروکسی و کانفیگ‌های V2ray رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>\n🔸 <code>.کانفیگ</code>",
+    "p_v2ray": "🛡 <b>پروکسی</b>\n\nجدیدترین پروکسی‌های تلگرام رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>",
     "p_qr": "⬛️ <b>کیوآر کد</b>\n\nمتن، لینک یا عکسی که بدی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی عکس یه کیوآرکد، محتواش رو بخونه.\n\n🔸 <code>.کیوار ساخت [متن یا لینک]</code>\n🔸 <code>.کیوار خواندن</code> (با ریپلای روی عکس کیوآرکد)",
     "p_profile": "👤 <b>مدیریت پروفایل</b>\n\nبدون نیاز به رفتن به پروفایل، اطلاعات حسابت رو مستقیم از همین چت تغییر بده.\n\n🔸 <code>.پروفایل عکس</code> (ریپلای روی یک عکس)\n🔸 <code>.پروفایل اسم رضا | محمدی</code>\n🔸 <code>.پروفایل بیو [متن]</code>\n🔸 <code>.پروفایل یوزرنیم [ID]</code>",
     "p_schedule": "⏱ <b>زمان‌دار</b>\n\nپیامت رو بعد از چند ثانیه خودکار توی همین چت می‌فرسته.\n\n🔸 <code>.زماندار [ثانیه] [متن پیام]</code>\n\nمثال: <code>.زماندار 60 سلام</code>",
@@ -911,6 +1055,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             special_texts = {
                 "p_premium_emoji": "✨ <b>ایموجی پریمیوم</b>\n\nهر ایموجی ساده‌ای که ثبت کنی، می‌تواند خودکار به ایموجی پریمیوم واقعی تبدیل شود.",
                 "calc_main": "🧮 <b>ماشین حساب هوشمند</b>\n\nبا دکمه‌های شیشه‌ای محاسبه کن.",
+                "p_content": "📝 <b>محتوا</b>",
             }
             if feature_key not in PANEL_TEXTS and feature_key not in special_texts:
                 await inline_query.answer([], cache_time=0)
@@ -926,6 +1071,8 @@ async def inline_helper_query(inline_query: InlineQuery):
                 "p_forcejoin": get_forcejoin_text(owner_id, _feature_db),
                 "p_filter": get_filter_text(owner_id, _feature_db),
                 "p_autoreply": get_autoreply_text(owner_id, _feature_db),
+                "p_content": get_content_text(owner_id, _feature_db),
+                "p_v2ray": get_v2ray_text(owner_id, _feature_db),
             }
             feature_text = _live_texts.get(feature_key, special_texts.get(feature_key, PANEL_TEXTS.get(feature_key, "")))
             feature_name = re.sub(r"<[^>]+>", "", feature_text).strip().split("\n", 1)[0]
@@ -953,6 +1100,7 @@ async def inline_helper_query(inline_query: InlineQuery):
                     get_tabchi_menu(owner_id, load_db()) if feature_key == "p_tabchi" else
                     get_monshi_menu(owner_id, load_db()) if feature_key == "p_monshi" else
                     get_autoreply_menu(owner_id, load_db()) if feature_key == "p_autoreply" else
+                    get_content_menu(owner_id, load_db()) if feature_key == "p_content" else
                     get_calculator_keyboard(owner_id) if feature_key == "calc_main" else
                     build_premium_emoji_view(owner_id, load_db())[1] if feature_key == "p_premium_emoji" else
                     get_back_button(owner_id)
@@ -1282,9 +1430,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
         if callback_query.inline_message_id:
             db = load_db()
             if action == "close": 
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>پنل بسته شد.</b>", parse_mode=ParseMode.HTML)
                 await callback_query.answer()
-                await asyncio.sleep(2)
                 owner_peer, mid = decode_inline_id(callback_query.inline_message_id)
                 if mid:
                     ipc_push(owner_id, {"type": "delete_panel", "msg_id": mid, "owner_peer": owner_peer})
@@ -1300,12 +1446,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 current_expr = calc_sessions.get(owner_id, "")
                 if key == "C": current_expr = ""
                 elif key == "=":
-                    try:
-                        expr = current_expr.replace("×", "*").replace("÷", "/")
-                        if not re.fullmatch(r"[0-9+\-*/().\s]+", expr):
-                            raise ValueError("invalid expression")
-                        current_expr = str(eval(expr, {"__builtins__": {}}, {}))
-                    except: current_expr = "Error"
+                    current_expr = safe_calc(current_expr)
                 else: current_expr += key
                 calc_sessions[owner_id] = current_expr
                 disp = current_expr if current_expr else "0"
@@ -1454,12 +1595,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 await callback_query.answer("🧹 پاک شد!")
 
             elif action == "p_v2ray":
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=PANEL_TEXTS["p_v2ray"], reply_markup=get_v2ray_menu(owner_id), parse_mode=ParseMode.HTML)
-
-            elif action == "v2ray_show":
-                kind = parts[2]
-                text, kb = get_v2ray_result_view(owner_id, db, kind)
-                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_v2ray_text(owner_id, db), reply_markup=get_v2ray_menu(owner_id), parse_mode=ParseMode.HTML)
 
             elif action == "p_filter":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_filter_text(owner_id, db), reply_markup=get_filter_menu(owner_id, db), parse_mode=ParseMode.HTML)
@@ -1703,6 +1839,48 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 db[str(owner_id)]["monshi_status"] = not db[str(owner_id)].get("monshi_status", False)
                 save_db(db)
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_monshi_text(owner_id, db), reply_markup=get_monshi_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "p_content":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_content_text(owner_id, db), reply_markup=get_content_menu(owner_id, db), parse_mode=ParseMode.HTML)
+
+            elif action == "content_list":
+                text, kb = get_content_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "content_clear":
+                if str(owner_id) not in db: db[str(owner_id)] = {}
+                db[str(owner_id)]["content_words"] = {}
+                db[str(owner_id)]["content_ents"] = {}
+                save_db(db)
+                text, kb = get_content_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+                await callback_query.answer("🧹 پاک شد!")
+
+            elif action == "content_del":
+                try: _idx = int(parts[2])
+                except Exception: _idx = -1
+                _u = db.get(str(owner_id), {})
+                _keys = list(_u.get("content_words", {}).keys())
+                if 0 <= _idx < len(_keys):
+                    _k = _keys[_idx]
+                    _u["content_words"].pop(_k, None)
+                    _u.get("content_ents", {}).pop(_k, None)
+                    save_db(db)
+                    await callback_query.answer("🗑 حذف شد!")
+                text, kb = get_content_list_view(owner_id, db)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+            elif action == "p_roundvideo":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=ROUND_VIDEO_TEXT, reply_markup=get_back_button(owner_id), parse_mode=ParseMode.HTML)
+
+            elif action == "p_copyprofile":
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=COPY_PROFILE_TEXT, reply_markup=get_back_button(owner_id), parse_mode=ParseMode.HTML)
+
+            elif action == "content_item":
+                try: _idx = int(parts[2])
+                except Exception: _idx = -1
+                text, kb = get_content_item_view(owner_id, db, _idx)
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
             elif action == "p_autoreply":
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=get_autoreply_text(owner_id, db), reply_markup=get_autoreply_menu(owner_id, db), parse_mode=ParseMode.HTML)
