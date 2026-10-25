@@ -203,11 +203,14 @@ _ATLAS_EMOJI_ENTRY = {"A": "5460756900582797398", "T": "5461048550337034124", "L
 _ATLAS_EMOJI_LIST = {"A": "5388653835726116435", "T": "5389044918268221677", "L": "5388936182581185576",
                      "S": "5388615172430518539", "E": "5388863314166045046", "F": "5388576522019820460"}
 
+_ATLAS_FALLBACK = "⭐"
+
 def _atlas_html(emoji_map, prefix=""):
     out = []
     for ch in "ATLAS SELF":
         cid = emoji_map.get(ch)
-        out.append(f'<tg-emoji emoji-id="{cid}">{ch}</tg-emoji>' if cid else ch)
+        # ⚠️ داخل تگ tg-emoji باید یک ایموجی واقعی باشد (نه حرف)؛ وگرنه تلگرام entity را نادیده می‌گیرد
+        out.append(f'<tg-emoji emoji-id="{cid}">{_ATLAS_FALLBACK}</tg-emoji>' if cid else ch)
     return prefix + "".join(out)
 
 ENTRY_TEXT_PLAIN = "ATLAS SELF"
@@ -1065,7 +1068,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             id="panel_main",
             title="پنل مدیریت سلف‌ربات", 
             input_message_content=InputTextMessageContent(
-                message_text=ENTRY_TEXT_PLAIN,
+                message_text=entry_text_premium(),
                 parse_mode=ParseMode.HTML
             ), 
             reply_markup=get_entry_keyboard(owner_id)
@@ -1273,10 +1276,8 @@ async def handle_chosen_inline(chosen):
     query_text = chosen.query
 
     if getattr(chosen, "result_id", "") == "panel_main" and chosen.inline_message_id:
-        try:
-            await edit_atlas_message(chosen.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(chosen.from_user.id))
-        except Exception as e:
-            print(f"[DEBUG] خطا در ادیت پیام اول پنل: {e}", flush=True)
+        # متن اول پنل از همان ابتدا (داخل InputTextMessageContent) با ایموجی پریمیوم ساخته می‌شود؛
+        # نیازی به ادیت دوباره نیست و ادیت ناموفق هم نمی‌تواند آن را به متن ساده برگرداند.
         return
 
     if query_text.startswith("raw_ent|"):

@@ -712,7 +712,7 @@ _ATLAS_EMOJI_LIST = {"A": "5388653835726116435", "T": "5389044918268221677", "L"
                      "S": "5388615172430518539", "E": "5388863314166045046", "F": "5388576522019820460"}
 
 def _atlas_html(emoji_map, prefix=""):
-    return prefix + "".join(f'<tg-emoji emoji-id="{emoji_map[ch]}">{ch}</tg-emoji>' if ch in emoji_map else ch for ch in "ATLAS SELF")
+    return prefix + "".join(f'<tg-emoji emoji-id="{emoji_map[ch]}">⭐</tg-emoji>' if ch in emoji_map else ch for ch in "ATLAS SELF")
 
 async def _edit_atlas(message, premium_html, plain_text, kb):
     try:
