@@ -11,6 +11,8 @@ import string
 import jdatetime
 import requests
 import traceback
+import uuid
+import html as html_lib
 import time
 from datetime import datetime, timezone, timedelta
 
@@ -78,6 +80,60 @@ def build_device_params(brand=None, existing=None):
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
+# ───────────── ایموجی پریمیوم خودکار در «متن پیام‌ها» (متن دکمه‌ها دست‌نخورده می‌ماند) ─────────────
+# برای اضافه‌کردن ایموجی جدید فقط یک خط به این دیکشنری اضافه کن: "ایموجی عادی": "آیدی پریمیوم"
+PREMIUM_EMOJI_MAP = {
+    "🔙": "5960671702059848143",
+    "⚠": "5116414009364448397",
+    "🟢": "5764642380988817099",
+    "🔴": "5807782733316888259",
+    "🎁": "6032644646587338669",
+    "💰": "6001434068435079689",
+    "👤": "5879770735999717115",
+}
+_PE_RE = re.compile("(" + "|".join(re.escape(k) for k in PREMIUM_EMOJI_MAP) + ")\uFE0F?")
+_TG_EMOJI_SPLIT = re.compile(r"(<tg-emoji.*?</tg-emoji>)", re.S)
+_PE_METHODS = {"SendMessage", "EditMessageText", "SendPhoto", "EditMessageCaption", "SendDocument", "SendVideo", "SendAnimation", "SendAudio"}
+
+def premiumize_html(text):
+    """ایموجی‌های عادیِ لیست بالا را با تگ ایموجی پریمیوم عوض می‌کند (تگ‌های tg-emoji موجود دست‌نخورده می‌مانند)."""
+    parts = _TG_EMOJI_SPLIT.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _PE_RE.sub(lambda m: f'<tg-emoji emoji-id="{PREMIUM_EMOJI_MAP[m.group(1)]}">{m.group(0)}</tg-emoji>', parts[i])
+    return "".join(parts)
+
+try:
+    from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+
+    class PremiumEmojiMiddleware(BaseRequestMiddleware):
+        async def __call__(self, make_request, bot, method):
+            originals = {}
+            try:
+                if type(method).__name__ in _PE_METHODS:
+                    pm = getattr(method, "parse_mode", None)
+                    if not isinstance(pm, str) or pm.upper() == "HTML":   # متن‌های HTML (پیش‌فرض ربات)
+                        for attr in ("text", "caption"):
+                            v = getattr(method, attr, None)
+                            if isinstance(v, str) and v:
+                                nv = premiumize_html(v)
+                                if nv != v:
+                                    originals[attr] = v
+                                    setattr(method, attr, nv)
+            except Exception as _e:
+                print(f"[PREMIUM-EMOJI] تبدیل انجام نشد: {_e!r}", flush=True)
+            try:
+                return await make_request(bot, method)
+            except Exception as _e:
+                # اگه تلگرام ایموجی پریمیوم را نپذیرفت، همان پیام با ایموجی ساده ارسال می‌شود
+                if originals and any(k in str(_e).lower() for k in ("emoji", "entit", "parse")):
+                    for a, v in originals.items(): setattr(method, a, v)
+                    return await make_request(bot, method)
+                raise
+
+    bot.session.middleware(PremiumEmojiMiddleware())
+except Exception as _pe_err:
+    print(f"[PREMIUM-EMOJI] فعال نشد (ربات عادی کار می‌کند): {_pe_err!r}", flush=True)
+
 REPO_ID = "SnowBig/SellerDB"
 HF_TOKEN = os.environ.get("HF_TOKEN")
 
@@ -127,19 +183,65 @@ def init_user(db, user_id, message=None):
             "invited_by": None, "fjoin_passed": False
         }
 
+def esc(t):
+    """متن امن برای HTML تلگرام."""
+    return html_lib.escape(str(t if t is not None else ""), quote=False)
+
+def normalize_chat_ref(raw_ref):
+    """ورودی ادمین (آیدی عددی، -100…، @username یا لینک t.me) را به چیزی که API تلگرام می‌فهمد تبدیل می‌کند."""
+    s = str(raw_ref if raw_ref is not None else "").strip()
+    s = re.sub(r"^(https?://)?(www\.)?t\.me/", "", s, flags=re.I).split("?")[0].strip("/ ").lstrip("@").strip()
+    if not s: return None
+    t = s.translate(_DIGIT_MAP)
+    if re.fullmatch(r"-?\d{5,}", t):
+        if t.startswith("-"): return int(t)
+        return int("-100" + t)
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,}", s): return "@" + s
+    return None
+
+def fjoin_link(ch):
+    """لینک معتبر برای دکمه‌ی کانال (اگر لینک ذخیره‌شده خراب بود، از یوزرنیم ساخته می‌شود تا دکمه‌ها خطا ندهند)."""
+    link = str(ch.get("link") or "").strip()
+    if link.lower().startswith("t.me/"): link = "https://" + link
+    if re.match(r"^https?://", link, re.I): return link
+    ref = normalize_chat_ref(ch.get("id"))
+    if isinstance(ref, str) and ref.startswith("@"): return "https://t.me/" + ref[1:]
+    return "https://t.me/" + SUPPORT_ID.lstrip("@")
+
+async def fjoin_is_member(cid, user_id):
+    """True = عضو است، False = عضو نیست، None = ربات نمی‌تواند چک کند (مثلاً ادمین کانال نیست)."""
+    try:
+        member = await bot.get_chat_member(cid, user_id)
+    except Exception as e:
+        err = str(e).lower()
+        if any(x in err for x in ("user not found", "participant_id_invalid", "member not found", "user_not_participant")):
+            return False
+        print(f"[FJOIN] امکان چک عضویت در {cid} نیست (ربات باید ادمین کانال باشد): {e!r}", flush=True)
+        return None
+    st = getattr(member.status, "value", member.status)
+    if st in ("left", "kicked"): return False
+    if st == "restricted": return bool(getattr(member, "is_member", True))
+    return True
+
 async def check_fjoin_status(user_id, db):
-    if not db["config"].get("fjoin_active", False) or not db["config"].get("fjoin"): return True, None
+    cfg = db["config"]
+    if not cfg.get("fjoin_active", False) or not cfg.get("fjoin"): return True, None
     kb = []
     all_joined = True
-    for ch in db["config"]["fjoin"]:
-        try:
-            cid = ch["id"]
-            if not str(cid).startswith("-100") and not str(cid).startswith("@"): cid = f"-100{cid}"
-            member = await bot.get_chat_member(cid, user_id)
-            if member.status.value in ['left', 'kicked', 'banned']: raise Exception
-            kb.append([InlineKeyboardButton(text=f"✅ {ch['name']}", url=ch['link'], style=ButtonStyle.SUCCESS)])
-        except Exception:
-            kb.append([InlineKeyboardButton(text=f"❌ {ch['name']} (عضو نیستید)", url=ch['link'], style=ButtonStyle.DANGER)])
+    for ch in cfg["fjoin"]:
+        cid = normalize_chat_ref(ch.get("id"))
+        if cid is None:
+            print(f"[FJOIN] آیدی کانال نامعتبر است و نادیده گرفته شد: {ch.get('id')!r}", flush=True)
+            continue
+        joined = await fjoin_is_member(cid, user_id)
+        if joined is None:
+            continue  # تنظیم اشتباه کانال نباید کاربران را برای همیشه قفل کند
+        name = ch.get("name") or "کانال"
+        link = fjoin_link(ch)
+        if joined:
+            kb.append([InlineKeyboardButton(text=f"✅ {name}", url=link, style=ButtonStyle.SUCCESS)])
+        else:
+            kb.append([InlineKeyboardButton(text=f"❌ {name} (عضو نیستید)", url=link, style=ButtonStyle.DANGER)])
             all_joined = False
     if not all_joined:
         kb.append([InlineKeyboardButton(text="🔄 بررسی مجدد عضویت", callback_data="check_fjoin_btn", style=ButtonStyle.PRIMARY)])
@@ -217,11 +319,11 @@ def admin_inline_keyboard(db):
          InlineKeyboardButton(text="🛠 تعیین مصرف سلف", callback_data="adm_mod_prices", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="📢 ارسال همگانی", callback_data="adm_broadcast", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="♾ فعال‌سازی بینهایت", callback_data="adm_infinite", style=ButtonStyle.SUCCESS)],
-        [InlineKeyboardButton(text="⚙️ مدیریت عضویت اجباری", callback_data="adm_fj_menu", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text=("⚙️ مدیریت عضویت اجباری 🟢" if db["config"].get("fjoin_active") else "⚙️ مدیریت عضویت اجباری 🔴"), callback_data="adm_fj_menu", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="👥 مدیریت کاربران", callback_data="adm_users_list_page_0", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="🚫 بلاک کاربر", callback_data="adm_block_menu", style=ButtonStyle.DANGER)],
         [InlineKeyboardButton(text=gateway_btn, callback_data="adm_toggle_gateway", style=ButtonStyle.PRIMARY),
-         InlineKeyboardButton(text="تنظیم درگاه پرداخت", callback_data="adm_set_gateway", style=ButtonStyle.PRIMARY)],
+         InlineKeyboardButton(text="⚙️ تنظیمات درگاه پرداخت", callback_data="adm_gw_menu", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="🖼 عکس پنل", callback_data="adm_pimg", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="🔄 بازخوانی دیتابیس", callback_data="adm_reload_db", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="🔙 بازگشت به منوی کاربری", callback_data="menu_main", style=ButtonStyle.DANGER)]
@@ -270,14 +372,23 @@ def admin_block_keyboard():
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
-def admin_fjoin_keyboard():
+def admin_fjoin_keyboard(db):
+    active = db["config"].get("fjoin_active", False)
+    toggle_text = "🔴 خاموش کردن عضویت اجباری" if active else "🟢 روشن کردن عضویت اجباری"
     kb = [
+        [InlineKeyboardButton(text=toggle_text, callback_data="adm_toggle_fjoin", style=ButtonStyle.DANGER if active else ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="➕ افزودن کانال", callback_data="adm_add_fjoin", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="➖ حذف کانال", callback_data="adm_rem_fjoin", style=ButtonStyle.DANGER)],
         [InlineKeyboardButton(text="📋 لیست کانال‌ها", callback_data="adm_list_fjoin", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_admin", style=ButtonStyle.DANGER)]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
+
+def fjoin_menu_text(db):
+    cfg = db["config"]
+    st = "🟢 روشن" if cfg.get("fjoin_active") else "🔴 خاموش"
+    return (f"⚙️ <b>مدیریت عضویت اجباری</b>\n\nوضعیت: <b>{st}</b>\nتعداد کانال‌ها: <b>{len(cfg.get('fjoin', []))}</b>\n\n"
+            "💡 ربات باید در هر کانال <b>ادمین</b> باشد تا بتواند عضویت کاربران را بررسی کند.")
 
 def generate_4col_users_keyboard(db, users, page, prefix, extra_btns=None):
     items_per_page = 7
@@ -297,10 +408,11 @@ def generate_4col_users_keyboard(db, users, page, prefix, extra_btns=None):
     ])
     for u in page_users:
         ud = db.get(u, {})
-        status = "🟢" if ud.get("status") == "active" else "🔴"
-        st_style = ButtonStyle.SUCCESS if ud.get("status") == "active" else ButtonStyle.DANGER
-        balance = f"{ud.get('mah_balance', 0):,}"
-        name = ud.get("first_name", "")[:8]
+        status = "🚫" if is_blocked(db, u) else ("🟢" if ud.get("status") == "active" else "🔴")
+        st_style = ButtonStyle.DANGER if (status != "🟢") else ButtonStyle.SUCCESS
+        _bal = ud.get("mah_balance", 0)
+        balance = f"{_bal:,}" if isinstance(_bal, (int, float)) else str(_bal)
+        name = str(ud.get("first_name") or "")[:8]
         if not name: name = "بدون‌نام"
         uid_short = u[:5] + ".." if len(u) > 5 else u
 
@@ -326,7 +438,7 @@ def payment_method_keyboard(db, amount, price, code="NONE"):
     kb = []
     gw = db["config"].get("gateway", {})
     if gw.get("active") and gw.get("merchant"):
-        kb.append([InlineKeyboardButton(text="🌐 پرداخت آنلاین درگاه امن", url="https://zarinpal.com/pg/StartPay/" + str(db["config"]["gateway"].get("merchant", "")) + "?amount=" + str(locals().get("price", 250000)), style=ButtonStyle.PRIMARY)]) 
+        kb.append([InlineKeyboardButton(text="🌐 درگاه پرداخت", callback_data=f"pay_gw_{amount}_{price}_{code}", style=ButtonStyle.PRIMARY)])
 
     kb.append([InlineKeyboardButton(text="💳 پرداخت کارت به کارت", callback_data=f"pay_card_{amount}_{price}_{code}", style=ButtonStyle.SUCCESS)])
     if code == "NONE":
@@ -470,6 +582,174 @@ async def pimg_send_detail(chat_id, iid, old_msg=None, note=""):
 def pimg_cancel_kb(back="adm_pimg"):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو", callback_data=back, style=ButtonStyle.DANGER)]])
 
+async def edit_cb(callback_query, text, kb=None):
+    """ادیت پیام کال‌بک؛ خطای «message is not modified» نادیده گرفته می‌شود."""
+    try:
+        await callback_query.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        if "not modified" not in str(e).lower(): raise
+
+# ───────────── کد تخفیف ─────────────
+GIFT_CODE_RE = re.compile(r"^[A-Z0-9]{3,20}$")
+
+def _consume_gift(db, code, uid):
+    """بعد از پرداخت موفق: ظرفیت کد یکی کم می‌شود و کاربر در لیست استفاده‌کنندگان ثبت می‌شود (برای هر کاربر فقط یک‌بار)."""
+    code = str(code or "NONE").upper()
+    if code == "NONE": return
+    g = db["config"].get("gift_codes", {}).get(code)
+    if not g: return
+    uid = int(uid)
+    used = g.setdefault("used_by", [])
+    if uid not in used:
+        used.append(uid)
+        g["uses"] = max(0, int(g.get("uses", 0)) - 1)
+
+def gift_expire_text(g):
+    exp = g.get("expire", "NONE")
+    if exp == "NONE": return "بدون انقضا"
+    try:
+        left = datetime.strptime(exp, "%Y-%m-%d %H:%M:%S") - get_iran_time().replace(tzinfo=None)
+        if left.total_seconds() <= 0: return "⛔ منقضی شده"
+        return f"{left.days} روز و {left.seconds // 3600} ساعت دیگر"
+    except Exception:
+        return "نامشخص"
+
+def gift_value_text(g):
+    return f"{int(g.get('value', 0))}٪" if g.get("type") == "percent" else f"{int(g.get('value', 0)):,} تومان"
+
+def gift_menu_view(db):
+    codes = db["config"].get("gift_codes", {})
+    text = f"🎁 <b>مدیریت کد تخفیف</b>\n\nتعداد کدها: <b>{len(codes)}</b>\n\nکد تخفیف را کاربر در مرحله‌ی «روش پرداخت» (دکمه «اعمال کد تخفیف») وارد می‌کند و ظرفیت کد بعد از <b>پرداخت موفق</b> کم می‌شود."
+    kb = [[InlineKeyboardButton(text="➕ ساخت کد جدید", callback_data="adm_gift_new", style=ButtonStyle.SUCCESS)],
+          [InlineKeyboardButton(text="📋 لیست / حذف کدها", callback_data="adm_gift_list", style=ButtonStyle.PRIMARY)],
+          [InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_admin", style=ButtonStyle.DANGER)]]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+def gift_list_view(db):
+    codes = db["config"].get("gift_codes", {})
+    if not codes:
+        return "📭 هنوز کد تخفیفی ساخته نشده.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_gift", style=ButtonStyle.DANGER)]])
+    lines = ["📋 <b>کدهای تخفیف:</b>\n"]
+    kb = []
+    for code, g in list(codes.items())[:30]:
+        lines.append(f"🎟 <code>{esc(code)}</code> — {gift_value_text(g)} | ظرفیت باقی‌مانده: <b>{int(g.get('uses', 0))}</b> | استفاده‌شده: {len(g.get('used_by', []))} | {gift_expire_text(g)}")
+        kb.append([InlineKeyboardButton(text=f"🗑 حذف {code}", callback_data=f"adm_gdel_{code}", style=ButtonStyle.DANGER)])
+    kb.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_gift", style=ButtonStyle.PRIMARY)])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
+
+# ───────────── رسیدهای خرید (تایید/رد با شناسه‌ی یکتا؛ ضد تایید دوباره) ─────────────
+def _new_receipt(db, user_id, amount, price, code):
+    rcs = db["config"].setdefault("receipts", {})
+    rid = "r" + uuid.uuid4().hex[:7]
+    rcs[rid] = {"user": int(user_id), "amount": int(amount), "price": int(price), "code": str(code), "status": "pending", "ts": int(time.time())}
+    if len(rcs) > 300:
+        for k in sorted(rcs, key=lambda x: rcs[x].get("ts", 0))[: len(rcs) - 300]:
+            rcs.pop(k, None)
+    return rid
+
+def _resolve_receipt(db, rest):
+    """شناسه‌ی رسید را پیدا می‌کند؛ دکمه‌های قدیمیِ قبل از این سیستم (آیدی_مقدار_کد) هم پشتیبانی می‌شوند."""
+    rcs = db["config"].setdefault("receipts", {})
+    rest = (rest or "").strip()
+    if rest in rcs: return rest, rcs[rest]
+    parts = rest.split("_")
+    if parts and parts[0].isdigit():
+        amount = next((int(p) for p in parts[1:] if p.isdigit()), 0)
+        rid = "rL" + uuid.uuid4().hex[:6]
+        rcs[rid] = {"user": int(parts[0]), "amount": amount, "price": 0, "code": "NONE", "status": "pending", "ts": int(time.time()), "legacy": True}
+        return rid, rcs[rid]
+    return None, None
+
+def _receipt_caption(db, rc, status_line=""):
+    ud = db.get(str(rc.get("user")), {})
+    uname = ud.get("username") or ""
+    who = esc(ud.get("first_name") or "")
+    if uname: who += f" @{esc(uname)}"
+    txt = (f"🧾 <b>خرید پاوربانک!</b>\n👤 مشتری: <code>{rc.get('user')}</code> {who}\n"
+           f"🔋 مقدار: {int(rc.get('amount', 0)):,} میلی‌آمپر\n💰 پرداخت: <code>{int(rc.get('price', 0)):,}</code> تومان\n🎟 تخفیف: {esc(rc.get('code', 'NONE'))}")
+    if status_line: txt += f"\n\n{status_line}"
+    return txt
+
+async def _receipt_set_status(callback_query, db, rc, status_line, kb=None):
+    cap = _receipt_caption(db, rc, status_line)
+    try:
+        await callback_query.message.edit_caption(caption=cap, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception:
+        try: await callback_query.message.edit_text(cap, reply_markup=kb, parse_mode=ParseMode.HTML)
+        except Exception: pass
+
+async def _credit_receipt(db, rc):
+    """موجودی را اضافه می‌کند، رسید را «تاییدشده» می‌کند و به خریدار اطلاع می‌دهد. خروجی: (اطلاع_رسید؟, خطا)"""
+    uid = str(rc["user"])
+    if uid not in db: init_user(db, uid)
+    amount = int(rc.get("amount", 0))
+    db[uid]["mah_balance"] = db[uid].get("mah_balance", 0) + amount
+    rc["status"] = "approved"
+    _consume_gift(db, rc.get("code"), uid)
+    save_db(db)
+    bal = db[uid]["mah_balance"]
+    try:
+        await bot.send_message(int(uid), f"{E_CHK} <b>رسید شما تایید شد!</b>\n\n🔋 <code>{amount:,}</code> میلی‌آمپر به پاوربانک شما اضافه شد.\n💰 موجودی فعلی: <code>{bal:,}</code> میلی‌آمپر", parse_mode=ParseMode.HTML)
+        return True, None
+    except Exception as e:
+        print(f"[RECEIPT] اطلاع به کاربر {uid} ناموفق بود: {e!r}", flush=True)
+        return False, str(e)
+
+# ───────────── مدیریت کاربران ─────────────
+USERS_PER_PAGE = 7
+_admin_user_filter = {"q": "", "page": 0}
+
+def _filtered_users(db, q=""):
+    users = [u for u in db if u != "config" and u.isdigit()]
+    users.sort(key=lambda u: str(db[u].get("join_date") or ""), reverse=True)
+    q = str(q or "").strip().lower().lstrip("@").translate(_DIGIT_MAP)
+    if q:
+        def _hit(u):
+            d = db[u]
+            return (q in str(d.get("first_name") or "").lower() or q in str(d.get("username") or "").lower()
+                    or q in str(d.get("phone") or "") or q in u)
+        users = [u for u in users if _hit(u)]
+    return users
+
+def users_list_view(db, page):
+    q = _admin_user_filter["q"]
+    users = _filtered_users(db, q)
+    page = max(0, min(int(page), max(0, (len(users) - 1) // USERS_PER_PAGE)))
+    _admin_user_filter["page"] = page
+    text = f"👥 <b>لیست کاربران ربات</b> — {len(users):,} نفر"
+    if q: text += f"\n🔍 نتیجه‌ی جستجوی: <code>{esc(q)}</code>"
+    if not users: text += "\n\n📭 کاربری پیدا نشد."
+    extra = [[InlineKeyboardButton(text="🔍 جستجوی کاربر", callback_data="adm_search_user", style=ButtonStyle.SUCCESS)]]
+    if q: extra.append([InlineKeyboardButton(text="❌ حذف فیلتر جستجو", callback_data="adm_clear_ufilter", style=ButtonStyle.PRIMARY)])
+    extra.append([InlineKeyboardButton(text="🔙 بازگشت به پنل مدیریت", callback_data="menu_admin", style=ButtonStyle.DANGER)])
+    return text, generate_4col_users_keyboard(db, users, page, "adm_user", extra)
+
+def user_info_view(db, target):
+    ud = db.get(target)
+    if not ud:
+        return "❌ این کاربر پیدا نشد.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data=f"adm_user_page_{_admin_user_filter['page']}", style=ButtonStyle.DANGER)]])
+    blocked = is_blocked(db, target)
+    uname = ud.get("username") or ""
+    status_map = {"active": "🟢 فعال", "paused": "⏸ خاموش", "inactive": "🔴 متصل نیست"}
+    bal = ud.get("mah_balance", 0)
+    bal_s = f"{bal:,}" if isinstance(bal, (int, float)) else esc(bal)
+    text = (f"👤 <b>اطلاعات دقیق کاربر</b>\n\n🆔 آیدی: <code>{esc(target)}</code>\n"
+            f"نام: <code>{esc(ud.get('first_name') or 'نامشخص')}</code>\n"
+            f"یوزرنیم: {('@' + esc(uname)) if uname else 'ندارد'}\n"
+            f"شماره: <code>{esc(ud.get('phone') or 'ندارد')}</code>\n"
+            f"💰 موجودی: <code>{bal_s}</code> میلی‌آمپر\n"
+            f"وضعیت سلف: {status_map.get(ud.get('status'), esc(ud.get('status') or 'نامشخص'))}\n"
+            f"📆 تاریخ عضویت: <code>{esc(ud.get('join_date') or 'نامشخص')}</code>\n"
+            f"🚫 بلاک: {'بله' if blocked else 'خیر'}")
+    if ud.get("invited_by"): text += f"\n🎁 دعوت‌شده توسط: <code>{esc(ud.get('invited_by'))}</code>"
+    kb = [
+        [InlineKeyboardButton(text="💳 شارژ", callback_data=f"adm_ufund_{target}", style=ButtonStyle.SUCCESS),
+         InlineKeyboardButton(text="➖ کسر شارژ", callback_data=f"adm_udeduct_{target}", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text=("✅ انبلاک کاربر" if blocked else "🚫 بلاک کاربر"), callback_data=f"adm_ublk_{target}", style=ButtonStyle.SUCCESS if blocked else ButtonStyle.DANGER)],
+        [InlineKeyboardButton(text="🔙 بازگشت به لیست کاربران", callback_data=f"adm_user_page_{_admin_user_filter['page']}", style=ButtonStyle.DANGER)],
+    ]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
 @dp.message()
 async def message_handler(message: types.Message):
     try:
@@ -499,23 +779,23 @@ async def message_handler(message: types.Message):
         if txt in ["/start", "❌ لغو", "❌ لغو عملیات"] or txt.startswith("/start "):
             await cancel_and_refund(user_id)
 
-        if txt.startswith("/start "):
-            inviter = txt.split(" ")[1]
-            if inviter.isdigit() and inviter != str(user_id):
-                db[str(user_id)]["invited_by"] = int(inviter)
+        if txt.startswith("/start"):
+            _sp = txt.split()
+            if len(_sp) > 1 and _sp[1].isdigit() and _sp[1] != str(user_id) and not db[str(user_id)].get("invited_by"):
+                db[str(user_id)]["invited_by"] = int(_sp[1])
                 save_db(db)
 
             fjoin_passed, fjoin_kb = await check_fjoin_status(user_id, db)
             if not fjoin_passed and user_id != ADMIN_ID:
                 return await message.answer(f"⚠️ <b>دوست عزیز!</b>\nبرای استفاده از ربات و حمایت از ما، لطفاً ابتدا در کانال‌های زیر عضو شوید، سپس روی دکمه «بررسی مجدد» کلیک کنید:", reply_markup=fjoin_kb)
-            else:
-                inviter = db[str(user_id)].get("invited_by")
-                if inviter and not db[str(user_id)].get("fjoin_passed"):
-                    db[str(user_id)]["fjoin_passed"] = True
-                    if str(inviter) in db:
-                        db[str(inviter)]["mah_balance"] += 500
-                        try: await bot.send_message(inviter, f"🎁 شما <code>500</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه جدید دریافت کردید!")
-                        except Exception: pass
+
+            inviter = db[str(user_id)].get("invited_by")
+            if inviter and not db[str(user_id)].get("fjoin_passed"):
+                db[str(user_id)]["fjoin_passed"] = True
+                if str(inviter) in db:
+                    db[str(inviter)]["mah_balance"] = db[str(inviter)].get("mah_balance", 0) + 500
+                    try: await bot.send_message(inviter, f"🎁 شما <code>500</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه جدید دریافت کردید!")
+                    except Exception: pass
                 save_db(db)
 
         if txt.startswith("/start") or txt == "❌ لغو" or txt == "❌ لغو عملیات":
@@ -566,8 +846,14 @@ async def message_handler(message: types.Message):
                 return await message.answer(f"{E_CHK} انجام شد.", reply_markup=admin_inline_keyboard(db))
 
             elif state == "adm_wait_gateway_merchant":
-                db["config"]["gateway"]["merchant"] = message.text; save_db(db); del user_states[user_id]
-                return await message.answer(f"{E_CHK} مرچنت درگاه با موفقیت ذخیره شد.", reply_markup=admin_inline_keyboard(db))
+                _m = (message.text or "").strip()
+                if not _MERCHANT_RE.match(_m):
+                    return await message.answer("❌ مرچنت‌کد معتبر نیست. باید ۳۶ کاراکتر و به این شکل باشد:\n<code>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>\nدوباره بفرستید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو", callback_data="adm_gw_menu", style=ButtonStyle.DANGER)]]))
+                gw_config(db)["merchant"] = _m; save_db(db); del user_states[user_id]
+                try: await message.delete()   # مرچنت‌کد توی چت نمی‌ماند
+                except Exception: pass
+                _t, _kb = gateway_menu_view(db)
+                return await message.answer(f"{E_CHK} مرچنت‌کد ذخیره شد.\n\n" + _t, reply_markup=_kb)
 
             elif state == "adm_wait_mod_price_full_package":
                 _v = parse_int(message.text, 0, 1000)
@@ -620,23 +906,79 @@ async def message_handler(message: types.Message):
                 del user_states[user_id]
                 return await message.answer(f"📢 پیام به <code>{count}</code> نفر با موفقیت ارسال شد.", reply_markup=admin_inline_keyboard(db))
 
-            elif state == "adm_wait_fjoin_id":
-                temp_clients[ADMIN_ID] = {"fjoin_id": message.text}; user_states[user_id] = "adm_wait_fjoin_name"
-                return await message.answer("📝 نام کانال (برای نمایش روی دکمه):", reply_markup=cancel_keyboard())
-            elif state == "adm_wait_fjoin_name":
-                temp_clients[ADMIN_ID]["fjoin_name"] = message.text; user_states[user_id] = "adm_wait_fjoin_link"
-                return await message.answer("🔗 لینک جوین کانال (با https):", reply_markup=cancel_keyboard())
-            elif state == "adm_wait_fjoin_link":
-                db["config"]["fjoin"].append({"id": temp_clients[ADMIN_ID]["fjoin_id"], "name": temp_clients[ADMIN_ID]["fjoin_name"], "link": message.text})
-                save_db(db); del user_states[user_id]; del temp_clients[ADMIN_ID]
-                return await message.answer(f"{E_CHK} کانال اجباری افزوده شد.", reply_markup=admin_inline_keyboard(db))
+            elif state == "admin_wait_gift_code":
+                code = (message.text or "").strip().upper()
+                if not GIFT_CODE_RE.match(code):
+                    return await message.answer("❌ نام کد فقط می‌تواند حروف انگلیسی و عدد باشد (۳ تا ۲۰ کاراکتر؛ بدون فاصله). دوباره بفرستید:", reply_markup=cancel_keyboard())
+                if code in db["config"].get("gift_codes", {}):
+                    return await message.answer("⚠️ این کد قبلاً ساخته شده. نام دیگری بفرستید:", reply_markup=cancel_keyboard())
+                temp_clients[ADMIN_ID] = {"gift": {"code": code}}
+                user_states[user_id] = "admin_wait_gift_type"
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="٪ درصدی", callback_data="adm_gift_type_percent", style=ButtonStyle.PRIMARY),
+                     InlineKeyboardButton(text="💵 مبلغ ثابت (تومان)", callback_data="adm_gift_type_fixed", style=ButtonStyle.PRIMARY)],
+                    [InlineKeyboardButton(text="❌ لغو", callback_data="cancel_action", style=ButtonStyle.DANGER)]])
+                return await message.answer(f"🎟 کد: <code>{esc(code)}</code>\n\nنوع تخفیف را انتخاب کنید:", reply_markup=kb)
+            elif state in ("admin_wait_gift_value", "admin_wait_gift_uses", "admin_wait_gift_days"):
+                gd = (temp_clients.get(ADMIN_ID) or {}).get("gift")
+                if not gd:
+                    del user_states[user_id]
+                    return await message.answer("⚠️ اطلاعات کد از بین رفته؛ دوباره «ساخت کد تخفیف» را بزنید.", reply_markup=admin_inline_keyboard(db))
+                if state == "admin_wait_gift_value":
+                    is_pct = gd.get("type") == "percent"
+                    v = parse_int(message.text, 1, 99 if is_pct else 10**8)
+                    if v is None:
+                        return await message.answer(f"{E_CRS} " + ("عددی بین ۱ تا ۹۹ بفرستید." if is_pct else "مبلغ معتبر (تومان) بفرستید."), reply_markup=cancel_keyboard())
+                    gd["value"] = v; user_states[user_id] = "admin_wait_gift_uses"
+                    return await message.answer("👥 <b>ظرفیت</b>: چند نفر می‌توانند از این کد استفاده کنند؟ (عدد)", reply_markup=cancel_keyboard())
+                if state == "admin_wait_gift_uses":
+                    v = parse_int(message.text, 1, 10**6)
+                    if v is None: return await message.answer(f"{E_CRS} عددی بین ۱ تا ۱,۰۰۰,۰۰۰ بفرستید.", reply_markup=cancel_keyboard())
+                    gd["uses"] = v; user_states[user_id] = "admin_wait_gift_days"
+                    return await message.answer("⏳ <b>اعتبار</b> کد چند روز باشد؟ (برای بدون انقضا <code>0</code> بفرستید)", reply_markup=cancel_keyboard())
+                v = parse_int(message.text, 0, 3650)
+                if v is None: return await message.answer(f"{E_CRS} عددی بین ۰ تا ۳۶۵۰ بفرستید (۰ = بدون انقضا).", reply_markup=cancel_keyboard())
+                expire = "NONE" if v == 0 else (get_iran_time().replace(tzinfo=None) + timedelta(days=v)).strftime("%Y-%m-%d %H:%M:%S")
+                db["config"].setdefault("gift_codes", {})[gd["code"]] = {"type": gd["type"], "value": gd["value"], "uses": gd["uses"], "used_by": [], "expire": expire, "created": int(time.time())}
+                save_db(db); del user_states[user_id]; temp_clients.pop(ADMIN_ID, None)
+                g = db["config"]["gift_codes"][gd["code"]]
+                return await message.answer(f"{E_CHK} <b>کد تخفیف ساخته شد</b>\n\n🎟 کد: <code>{esc(gd['code'])}</code>\n🏷 تخفیف: <b>{gift_value_text(g)}</b>\n👥 ظرفیت: <b>{g['uses']}</b> نفر\n⏳ اعتبار: <b>{gift_expire_text(g)}</b>", reply_markup=admin_inline_keyboard(db))
 
-            elif state == "adm_wait_rem_fjoin":
-                target_id = message.text
-                new_fjoin = [ch for ch in db["config"]["fjoin"] if str(ch["id"]) != target_id]
-                db["config"]["fjoin"] = new_fjoin
-                save_db(db); del user_states[user_id]
-                return await message.answer(f"{E_CHK} کانال {target_id} از لیست حذف شد.", reply_markup=admin_inline_keyboard(db))
+            elif state == "adm_wait_fjoin_id":
+                cid = normalize_chat_ref(message.text)
+                if cid is None:
+                    return await message.answer("❌ آیدی نامعتبر است. آیدی عددی (مثل <code>-1001234567890</code>)، یوزرنیم (<code>@name</code>) یا لینک <code>t.me/name</code> بفرستید:", reply_markup=cancel_keyboard())
+                try:
+                    chat = await bot.get_chat(cid)
+                    me_b = await bot.get_me()
+                    bm = await bot.get_chat_member(cid, me_b.id)
+                    bst = getattr(bm.status, "value", bm.status)
+                except Exception as e:
+                    return await message.answer(f"❌ ربات به این کانال دسترسی ندارد.\nاول ربات را <b>ادمین کانال</b> کنید و دوباره آیدی را بفرستید.\n\n<code>{esc(e)}</code>", reply_markup=cancel_keyboard())
+                if bst not in ("administrator", "creator"):
+                    return await message.answer("❌ ربات در این کانال ادمین نیست. برای چک‌کردن عضویت، ربات باید ادمین کانال باشد؛ ادمینش کنید و دوباره آیدی را بفرستید:", reply_markup=cancel_keyboard())
+                if any(str(normalize_chat_ref(c.get("id"))) == str(cid) for c in db["config"].get("fjoin", [])):
+                    del user_states[user_id]
+                    return await message.answer("⚠️ این کانال قبلاً اضافه شده است.", reply_markup=admin_fjoin_keyboard(db))
+                title = chat.title or chat.full_name or "کانال"
+                if chat.username:
+                    db["config"].setdefault("fjoin", []).append({"id": str(cid), "name": title, "link": f"https://t.me/{chat.username}"})
+                    save_db(db); del user_states[user_id]
+                    return await message.answer(f"{E_CHK} کانال «{esc(title)}» افزوده شد.\n\n" + fjoin_menu_text(db), reply_markup=admin_fjoin_keyboard(db))
+                temp_clients[ADMIN_ID] = {"fjoin_id": str(cid), "fjoin_name": title}; user_states[user_id] = "adm_wait_fjoin_link"
+                return await message.answer(f"✅ کانال «{esc(title)}» پیدا شد، ولی یوزرنیم عمومی ندارد.\n🔗 لینک دعوت (با https) را بفرستید:", reply_markup=cancel_keyboard())
+            elif state == "adm_wait_fjoin_link":
+                link = (message.text or "").strip()
+                if link.lower().startswith("t.me/"): link = "https://" + link
+                if not re.match(r"^https?://", link, re.I):
+                    return await message.answer("❌ لینک باید با https:// شروع شود. دوباره بفرستید:", reply_markup=cancel_keyboard())
+                _tc = temp_clients.get(ADMIN_ID) or {}
+                if not _tc.get("fjoin_id"):
+                    del user_states[user_id]
+                    return await message.answer("⚠️ اطلاعات کانال از بین رفته؛ دوباره افزودن را بزنید.", reply_markup=admin_fjoin_keyboard(db))
+                db["config"].setdefault("fjoin", []).append({"id": _tc["fjoin_id"], "name": _tc.get("fjoin_name") or "کانال", "link": link})
+                save_db(db); del user_states[user_id]; temp_clients.pop(ADMIN_ID, None)
+                return await message.answer(f"{E_CHK} کانال اجباری افزوده شد.\n\n" + fjoin_menu_text(db), reply_markup=admin_fjoin_keyboard(db))
 
             elif state in ("adm_wait_block_id", "adm_wait_unblock_id"):
                 target = (message.text or "").strip()
@@ -661,16 +1003,30 @@ async def message_handler(message: types.Message):
                 return await message.answer(msg, reply_markup=admin_block_keyboard())
 
             elif state == "adm_wait_search_user":
+                if not message.text:
+                    return await message.answer("⚠️ لطفاً متن (نام، یوزرنیم، شماره یا آیدی) بفرستید:", reply_markup=cancel_keyboard())
                 del user_states[user_id]
-                users = [u for u in db if u != "config" and u.isdigit()]
-                sq = message.text.lower()
-                users = [u for u in users if sq in db[u].get("first_name", "").lower() or sq in db[u].get("username", "").lower() or sq in str(db[u].get("phone", "")) or sq in u]
-                return await message.answer("🔍 نتیجه جستجوی کاربران:", reply_markup=generate_4col_users_keyboard(db, users, 0, "adm_user", [[InlineKeyboardButton(text="🔍 سرچ مجدد", callback_data="adm_search_user", style=ButtonStyle.PRIMARY)], [InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_admin", style=ButtonStyle.DANGER)]]))
+                _admin_user_filter["q"] = message.text.strip()
+                _t, _kb = users_list_view(db, 0)
+                return await message.answer(_t, reply_markup=_kb)
 
-            elif state.startswith("wait_admin_msg_1_"):
-                target, amount, r_type = state.split("_")[3], state.split("_")[4], state.split("_")[5]
-                try: await bot.send_message(int(target), f"پیام مدیریت بابت تایید خرید شما:\n\n💬 {message.text}")
-                except Exception: pass
+            elif state.startswith("wait_admin_msg_"):
+                rid = state[len("wait_admin_msg_"):]
+                rc = db["config"].get("receipts", {}).get(rid)
+                if not rc:
+                    del user_states[user_id]
+                    return await message.answer(f"{E_CRS} رسید مربوطه پیدا نشد.", reply_markup=admin_inline_keyboard(db))
+                target = int(rc["user"])
+                header = "💬 <b>پیام مدیریت بابت تایید خرید شما:</b>"
+                try:
+                    if message.text:
+                        await bot.send_message(target, f"{header}\n\n{message.html_text}", parse_mode=ParseMode.HTML)
+                    else:
+                        await bot.send_message(target, header, parse_mode=ParseMode.HTML)
+                        await message.copy_to(target)
+                except Exception as e:
+                    print(f"[RECEIPT] ارسال پیام ادمین به {target} ناموفق بود: {e!r}", flush=True)
+                    return await message.answer(f"{E_CRS} ارسال پیام به کاربر ناموفق بود (شاید ربات را بلاک کرده):\n<code>{esc(e)}</code>\n\nدوباره بفرستید یا /admin بزنید.")
                 del user_states[user_id]
                 return await message.answer(f"{E_CHK} پیام به کاربر ارسال شد.", reply_markup=admin_inline_keyboard(db))
 
@@ -776,25 +1132,35 @@ async def message_handler(message: types.Message):
 
         elif state.startswith("wait_discount_"):
             parts = state.split("_"); amount, price = int(parts[2]), int(parts[3])
-            code = message.text.strip().upper(); conf = db["config"]
-            if code not in conf.get("gift_codes", {}): return await message.answer(f"{E_CRS} کد نامعتبر است.")
-            gift = conf["gift_codes"][code]
-            if gift["uses"] <= 0: return await message.answer(f"{E_CRS} ظرفیت تکمیل است.")
-            if user_id in gift["used_by"]: return await message.answer(f"{E_CRS} قبلاً استفاده کردید!")
-            if gift["expire"] != "NONE" and get_iran_time().replace(tzinfo=None) > datetime.strptime(gift["expire"], "%Y-%m-%d %H:%M:%S"): return await message.answer(f"{E_CRS} منقضی شده است.")
-            discount = int(price * gift["value"] / 100) if gift["type"] == "percent" else gift["value"]
+            code = (message.text or "").strip().upper(); conf = db["config"]
+            _cancel = cancel_keyboard()
+            gift = conf.get("gift_codes", {}).get(code) if code else None
+            if gift is None: return await message.answer(f"{E_CRS} کد نامعتبر است. دوباره بفرستید یا لغو کنید.", reply_markup=_cancel)
+            if int(gift.get("uses", 0)) <= 0: return await message.answer(f"{E_CRS} ظرفیت این کد تکمیل شده است.", reply_markup=_cancel)
+            if user_id in gift.get("used_by", []): return await message.answer(f"{E_CRS} شما قبلاً از این کد استفاده کرده‌اید!", reply_markup=_cancel)
+            _exp = gift.get("expire", "NONE")
+            if _exp != "NONE":
+                try: _expired = get_iran_time().replace(tzinfo=None) > datetime.strptime(_exp, "%Y-%m-%d %H:%M:%S")
+                except Exception: _expired = False
+                if _expired: return await message.answer(f"{E_CRS} این کد منقضی شده است.", reply_markup=_cancel)
+            discount = int(price * int(gift.get("value", 0)) / 100) if gift.get("type") == "percent" else int(gift.get("value", 0))
             new_price = max(0, price - discount); user_states[user_id] = f"wait_method_{amount}_{new_price}_{code}"
-            text = f"🎉 <b>تخفیف اعمال شد!</b>\n💰 پرداخت: <code>{new_price:,}</code> تومان\nروش پرداخت را انتخاب کنید:"
+            text = f"🎉 <b>تخفیف اعمال شد!</b>\n🎟 کد: <code>{esc(code)}</code> (<b>{discount:,}</b> تومان تخفیف)\n💰 مبلغ قابل پرداخت: <code>{new_price:,}</code> تومان\nروش پرداخت را انتخاب کنید:"
             return await message.answer(text, reply_markup=payment_method_keyboard(db, amount, new_price, code))
 
         elif state.startswith("wait_receipt_"):
             if not message.photo: return await message.answer(f"{E_CRS} لطفاً عکس رسید را بفرستید.", reply_markup=cancel_keyboard())
-            parts = state.split("_"); amount, price, code = int(parts[2]), int(parts[3]), parts[4]
+            parts = state.split("_"); amount, price, code = int(parts[2]), int(parts[3]), "_".join(parts[4:]) or "NONE"
+            rid = _new_receipt(db, user_id, amount, price, code); save_db(db)
             kb_admin = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="✅ تایید خرید", callback_data=f"appr_mah_{user_id}_{amount}_{code}", style=ButtonStyle.SUCCESS)],
-                [InlineKeyboardButton(text="❌ رد", callback_data=f"reject_mah_{user_id}", style=ButtonStyle.DANGER)]
+                [InlineKeyboardButton(text="✅ تایید خرید", callback_data=f"appr_mah_{rid}", style=ButtonStyle.SUCCESS)],
+                [InlineKeyboardButton(text="❌ رد", callback_data=f"reject_mah_{rid}", style=ButtonStyle.DANGER)]
             ])
-            await bot.send_photo(ADMIN_ID, message.photo[-1].file_id, caption=f"🧾 <b>خرید پاوربانک!</b>\n👤 مشتری: <code>{user_id}</code>\n🔋 مقدار: {amount} میلی‌آمپر\n💰 پرداخت: <code>{price:,}</code> تومان\n🎟 تخفیف: {code}", reply_markup=kb_admin)
+            try:
+                await bot.send_photo(ADMIN_ID, message.photo[-1].file_id, caption=_receipt_caption(db, db["config"]["receipts"][rid]), reply_markup=kb_admin)
+            except Exception as e:
+                print(f"[RECEIPT] ارسال رسید به ادمین ناموفق: {e!r}", flush=True)
+                return await message.answer(f"{E_CRS} ارسال رسید به مدیریت ناموفق بود؛ لطفاً دوباره تلاش کنید یا به پشتیبانی پیام دهید.", reply_markup=cancel_keyboard())
             await message.answer("⏳ رسید با موفقیت ارسال شد. منتظر تایید مدیریت باشید...", reply_markup=main_menu_keyboard(db, user_id)); del user_states[user_id]
             return
 
@@ -973,19 +1339,24 @@ async def query_handler(callback_query: types.CallbackQuery):
             msg = f"🎁 <b>کسب درآمد از طریق معرفی دوستان!</b>\n\nتعداد زیرمجموعه موفق شما: <code>{invites}</code> نفر\n\nبا ارسال لینک اختصاصی زیر برای دوستانتان، پس از ورود و عضویت آن‌ها در کانال‌های اسپانسر، به صورت خودکار <code>500</code> میلی‌آمپر هدیه می‌گیرید.\n\n🔗 لینک دعوت شما:\n<code>{link}</code>"
             await callback_query.message.edit_text(msg, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
         elif data == "menu_what_is":
-            info = "🤖 سلف چیست؟\n\n✨ سلف یک ربات است که قابلیت‌های زیادی به اکانت شما اضافه می‌کند.\n\n📸 سیو عکس و ویدیوهای زمان‌دار\n\n🎙 تبدیل متن به ویس\n\n📢 تبچی و تبلیغات\n\n🎵 جستجوی آهنگ\n\n⚡ و ده‌ها قابلیت جذاب دیگر..."
-            await callback_query.message.edit_text(info, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
+            # ۷ ایموجی پریمیوم به ترتیب (جایگزین 🤖 ✨ 📸 🎙 📢 🎵 ⚡)
+            _we = [f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' for eid, fb in zip(
+                ("5287564109603158826", "5366256839702889317", "5775985995207937755", "5256167202884694856",
+                 "5271983638995545748", "5931768393223901245", "5006001455430108173"),
+                ("🤖", "✨", "📸", "🎙", "📢", "🎵", "⚡"))]
+            info = (f"{_we[0]} سلف چیست؟\n\n{_we[1]} سلف یک ربات است که قابلیت‌های زیادی به اکانت شما اضافه می‌کند.\n\n"
+                    f"{_we[2]} سیو عکس و ویدیوهای زمان‌دار\n\n{_we[3]} تبدیل متن به ویس\n\n{_we[4]} تبچی و تبلیغات\n\n"
+                    f"{_we[5]} جستجوی آهنگ\n\n{_we[6]} و ده‌ها قابلیت جذاب دیگر...")
+            _back_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)]])
+            try:
+                await callback_query.message.edit_text(info, reply_markup=_back_kb, parse_mode=ParseMode.HTML)
+            except Exception as _e:
+                if "not modified" in str(_e).lower(): return
+                # اگر تلگرام ایموجی پریمیوم را نپذیرفت، همان متن با ایموجی‌های ساده نمایش داده می‌شود
+                await callback_query.message.edit_text(re.sub(r"</?tg-emoji[^>]*>", "", info), reply_markup=_back_kb, parse_mode=ParseMode.HTML)
 
-        elif data == "menu_glass_panel":
-            # پیش‌نمایش دقیقاً مثل پنل واقعی سلف: ابتدا داشبورد ورود
-            entry_kb = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="ورود به پنل", callback_data="menu_glass_enter", style=ButtonStyle.SUCCESS),
-                 InlineKeyboardButton(text="بستن پنل", callback_data="menu_main", style=ButtonStyle.DANGER)],
-                [InlineKeyboardButton(text="🔋 شارژ من", callback_data="demo_alert", style=ButtonStyle.PRIMARY)]
-            ])
-            await _edit_atlas(callback_query.message, _atlas_html(_ATLAS_EMOJI_ENTRY), "ATLAS SELF", entry_kb)
-
-        elif data == "menu_glass_enter":
+        elif data in ("menu_glass_panel", "menu_glass_enter"):
+            # پیش‌نمایش: مستقیم همون صفحه‌ی قابلیت‌های پنل (بدون داشبورد ورود)
             layout = PANEL_LAYOUT; names = PANEL_NAMES
             kb = []
             for row in layout:
@@ -999,7 +1370,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                        InlineKeyboardButton(text="『 کپی پروفایل 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
             kb.append([InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
                        InlineKeyboardButton(text="🧮 ماشین حساب", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
-            kb.append([InlineKeyboardButton(text="بازگشت", callback_data="menu_glass_panel", style=ButtonStyle.DANGER)])
+            kb.append([InlineKeyboardButton(text="بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)])
             await _edit_atlas(callback_query.message, _atlas_html(_ATLAS_EMOJI_LIST, "› "), "› ATLAS SELF", InlineKeyboardMarkup(inline_keyboard=kb))
 
         elif data == "demo_alert": await callback_query.answer("⚠️ این یک پیش‌نمایش است! برای استفاده باید سلف را روی اکانت خود فعال کنید.", show_alert=True)
@@ -1058,9 +1429,16 @@ async def query_handler(callback_query: types.CallbackQuery):
             await bot.send_message(user_id, f"{E_CHK} دیتابیس با موفقیت بازخوانی شد!", parse_mode=ParseMode.HTML)
         elif data.startswith("adm_users_list_page_"):
             if user_id != ADMIN_ID: return
-            page = int(data.split("_")[4])
-            users = [u for u in db if u != "config" and u.isdigit()]
-            await callback_query.message.edit_text("👥 <b>لیست کل کاربران ربات:</b>", reply_markup=generate_4col_users_keyboard(db, users, page, "adm_user", [[InlineKeyboardButton(text="🔍 جستجوی کاربر", callback_data="adm_search_user", style=ButtonStyle.SUCCESS)], [InlineKeyboardButton(text="🔙 بازگشت به پنل مدیریت", callback_data="menu_admin", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
+            _admin_user_filter["q"] = ""   # ورود از پنل مدیریت = لیست کامل بدون فیلتر
+            _t, _kb = users_list_view(db, int(data.split("_")[4]))
+            await edit_cb(callback_query, _t, _kb)
+        elif data == "ignore":
+            await callback_query.answer()
+        elif data == "adm_clear_ufilter":
+            if user_id != ADMIN_ID: return
+            _admin_user_filter["q"] = ""
+            _t, _kb = users_list_view(db, 0)
+            await edit_cb(callback_query, _t, _kb)
         elif data == "adm_block_menu":
             if user_id != ADMIN_ID: return
             await callback_query.message.edit_text(f"🚫 <b>مدیریت بلاک کاربران</b>\n\nتعداد بلاک‌شده‌ها: <b>{len(get_blocked_list(db))}</b>", reply_markup=admin_block_keyboard(), parse_mode=ParseMode.HTML)
@@ -1082,7 +1460,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             if user_id != ADMIN_ID: return
             target = data.split("_info_")[1]
             ud = db.get(target, {})
-            text = f"🚫 <b>کاربر بلاک‌شده</b>\n\n🆔 آیدی: <code>{target}</code>\nنام: <code>{ud.get('first_name', '') or 'نامشخص'}</code>\nیوزرنیم: <code>@{ud.get('username', '')}</code>"
+            text = f"🚫 <b>کاربر بلاک‌شده</b>\n\n🆔 آیدی: <code>{esc(target)}</code>\nنام: <code>{esc(ud.get('first_name') or 'نامشخص')}</code>\nیوزرنیم: {('@' + esc(ud.get('username'))) if ud.get('username') else 'ندارد'}"
             kb = [[InlineKeyboardButton(text="✅ انبلاک این کاربر", callback_data=f"adm_blk_unb_{target}", style=ButtonStyle.SUCCESS)],
                   [InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data="adm_blk_page_0", style=ButtonStyle.DANGER)]]
             await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
@@ -1097,39 +1475,81 @@ async def query_handler(callback_query: types.CallbackQuery):
             await callback_query.message.edit_text(text, reply_markup=generate_4col_users_keyboard(db, blocked, 0, "adm_blk", [[InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_block_menu", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
         elif data.startswith("adm_user_page_"):
             if user_id != ADMIN_ID: return
-            page = int(data.split("_")[3])
-            users = [u for u in db if u != "config" and u.isdigit()]
-            await callback_query.message.edit_text("👥 <b>لیست کل کاربران ربات:</b>", reply_markup=generate_4col_users_keyboard(db, users, page, "adm_user", [[InlineKeyboardButton(text="🔍 جستجوی کاربر", callback_data="adm_search_user", style=ButtonStyle.SUCCESS)], [InlineKeyboardButton(text="🔙 بازگشت به پنل مدیریت", callback_data="menu_admin", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
+            _t, _kb = users_list_view(db, int(data.split("_")[3]))
+            await edit_cb(callback_query, _t, _kb)
         elif data == "adm_search_user":
             if user_id != ADMIN_ID: return
             user_states[user_id] = "adm_wait_search_user"
             await callback_query.message.edit_text("🔍 لطفاً بخشی از نام، یوزرنیم، شماره یا آیدی عددی کاربر را ارسال کنید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
         elif data.startswith("adm_user_info_"):
             if user_id != ADMIN_ID: return
-            target = data.split("_info_")[1]
-            ud = db.get(target, {})
-            text = f"👤 <b>اطلاعات دقیق کاربر</b>\n\n🆔 آیدی: <code>{target}</code>\nنام: <code>{ud.get('first_name', '')}</code>\nیوزرنیم: <code>@{ud.get('username', '')}</code>\nشماره: <code>{ud.get('phone', 'ندارد')}</code>\n💰 موجودی: <code>{ud.get('mah_balance', 0)}</code>\nوضعیت سلف: <code>{ud.get('status', 'نامشخص')}</code>"
-            kb = [[InlineKeyboardButton(text="🔙 بازگشت به لیست کاربران", callback_data="adm_users_list_page_0", style=ButtonStyle.DANGER)]]
-            await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+            _t, _kb = user_info_view(db, data.split("_info_", 1)[1])
+            await edit_cb(callback_query, _t, _kb)
+        elif data.startswith("adm_ufund_") or data.startswith("adm_udeduct_"):
+            if user_id != ADMIN_ID: return
+            _is_fund = data.startswith("adm_ufund_")
+            target = data.split("_", 2)[2]
+            if target not in db: return await callback_query.answer("❌ این کاربر پیدا نشد.", show_alert=True)
+            temp_clients[ADMIN_ID] = {"target_uid": target}
+            user_states[user_id] = "admin_wait_fund_amount" if _is_fund else "admin_wait_deduct_amount"
+            _what = "افزایش شارژ (مقدار میلی‌آمپر)" if _is_fund else "کسر شارژ (مقدار میلی‌آمپر)"
+            await edit_cb(callback_query, f"{'💳' if _is_fund else '➖'} <b>{_what}</b>\nکاربر: <code>{esc(target)}</code>\n\nمقدار را به صورت عدد بفرستید:", cancel_keyboard())
+        elif data.startswith("adm_ublk_"):
+            if user_id != ADMIN_ID: return
+            target = data.split("_", 2)[2]
+            if target == str(ADMIN_ID): return await callback_query.answer("❌ نمی‌توانید خودتان را بلاک کنید.", show_alert=True)
+            blocked = get_blocked_list(db)
+            if target in blocked: blocked.remove(target); _msg = "✅ کاربر از بلاک خارج شد."
+            else: blocked.append(target); _msg = "🚫 کاربر بلاک شد."
+            db["config"]["blocked_users"] = blocked; save_db(db)
+            await callback_query.answer(_msg)
+            _t, _kb = user_info_view(db, target)
+            await edit_cb(callback_query, _t, _kb)
 
         elif data == "adm_fj_menu":
             if user_id != ADMIN_ID: return
-            await callback_query.message.edit_text("⚙️ <b>مدیریت کانال‌های اجباری</b>", reply_markup=admin_fjoin_keyboard(), parse_mode=ParseMode.HTML)
+            user_states.pop(user_id, None)
+            await edit_cb(callback_query, fjoin_menu_text(db), admin_fjoin_keyboard(db))
 
         elif data == "adm_add_fjoin":
             if user_id != ADMIN_ID: return
             user_states[user_id] = "adm_wait_fjoin_id"
-            await callback_query.message.edit_text("➕ لطفا آیدی کانال را بفرستید (بدون @ یا حروف اضافه، مثلاً -100123456 یا username):", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+            await edit_cb(callback_query, "➕ آیدی کانال را بفرستید:\n\n• آیدی عددی مثل <code>-1001234567890</code>\n• یا یوزرنیم مثل <code>@mychannel</code>\n• یا لینک <code>t.me/mychannel</code>\n\n⚠️ اول ربات را <b>ادمین</b> همان کانال کنید.", cancel_keyboard())
         elif data == "adm_rem_fjoin":
             if user_id != ADMIN_ID: return
-            user_states[user_id] = "adm_wait_rem_fjoin"
-            await callback_query.message.edit_text("➖ آیدی کانالی که قصد حذفش را دارید بفرستید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+            chans = db["config"].get("fjoin", [])
+            if not chans: return await callback_query.answer("📭 هیچ کانالی ثبت نشده.", show_alert=True)
+            kb = [[InlineKeyboardButton(text=f"🗑 {ch.get('name') or ch.get('id')}", callback_data=f"adm_rmfj_{i}", style=ButtonStyle.DANGER)] for i, ch in enumerate(chans)]
+            kb.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_fj_menu", style=ButtonStyle.PRIMARY)])
+            await edit_cb(callback_query, "➖ روی کانالی که می‌خواهید حذف شود بزنید:", InlineKeyboardMarkup(inline_keyboard=kb))
+        elif data.startswith("adm_rmfj_"):
+            if user_id != ADMIN_ID: return
+            chans = db["config"].get("fjoin", [])
+            idx = int(data.split("_")[2])
+            if 0 <= idx < len(chans):
+                removed = chans.pop(idx)
+                db["config"]["fjoin"] = chans
+                if not chans: db["config"]["fjoin_active"] = False
+                save_db(db)
+                await callback_query.answer(f"✅ «{removed.get('name') or removed.get('id')}» حذف شد.")
+            await edit_cb(callback_query, fjoin_menu_text(db), admin_fjoin_keyboard(db))
         elif data == "adm_list_fjoin":
             if user_id != ADMIN_ID: return
-            text = "📋 <b>لیست کانال‌های اجباری:</b>\n\n"
-            for ch in db["config"].get("fjoin", []):
-                text += f"🔸 {ch['name']} (<code>{ch['id']}</code>)\n"
-            await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_fj_menu", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
+            chans = db["config"].get("fjoin", [])
+            lines = ["📋 <b>لیست کانال‌های اجباری:</b>\n"]
+            if not chans: lines.append("📭 هنوز کانالی اضافه نشده.")
+            me_id = (await bot.get_me()).id
+            for ch in chans[:25]:
+                cid = normalize_chat_ref(ch.get("id"))
+                stt = "⚠️ آیدی نامعتبر"
+                if cid is not None:
+                    try:
+                        bm = await bot.get_chat_member(cid, me_id)
+                        stt = "✅ ربات ادمین است" if getattr(bm.status, "value", bm.status) in ("administrator", "creator") else "⚠️ ربات ادمین کانال نیست"
+                    except Exception:
+                        stt = "❌ ربات به کانال دسترسی ندارد"
+                lines.append(f"🔸 {esc(ch.get('name'))} (<code>{esc(ch.get('id'))}</code>)\n      {stt}")
+            await edit_cb(callback_query, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_fj_menu", style=ButtonStyle.DANGER)]]))
 
         elif data == "adm_toggle_store":
             if user_id != ADMIN_ID: return
@@ -1137,16 +1557,50 @@ async def query_handler(callback_query: types.CallbackQuery):
             await callback_query.message.edit_reply_markup(reply_markup=admin_inline_keyboard(db))
         elif data == "adm_toggle_fjoin":
             if user_id != ADMIN_ID: return
-            db["config"]["fjoin_active"] = not db["config"].get("fjoin_active", False); save_db(db)
-            await callback_query.message.edit_reply_markup(reply_markup=admin_inline_keyboard(db))
+            new_state = not db["config"].get("fjoin_active", False)
+            if new_state and not db["config"].get("fjoin"):
+                return await callback_query.answer("⚠️ اول حداقل یک کانال اضافه کنید.", show_alert=True)
+            db["config"]["fjoin_active"] = new_state; save_db(db)
+            await callback_query.answer("🟢 عضویت اجباری روشن شد." if new_state else "🔴 عضویت اجباری خاموش شد.")
+            await edit_cb(callback_query, fjoin_menu_text(db), admin_fjoin_keyboard(db))
         elif data == "adm_toggle_gateway":
             if user_id != ADMIN_ID: return
-            db["config"]["gateway"]["active"] = not db["config"]["gateway"]["active"]; save_db(db)
+            _g = gw_config(db)
+            if not _g["active"] and not _MERCHANT_RE.match(str(_g.get("merchant") or "")):
+                return await callback_query.answer("⚠️ اول مرچنت‌کد را از «تنظیمات درگاه پرداخت» ثبت کنید.", show_alert=True)
+            _g["active"] = not _g["active"]; save_db(db)
             await callback_query.message.edit_reply_markup(reply_markup=admin_inline_keyboard(db))
+        elif data == "adm_gw_menu":
+            if user_id != ADMIN_ID: return
+            user_states.pop(user_id, None)
+            _t, _kb = gateway_menu_view(db)
+            await edit_cb(callback_query, _t, _kb)
+        elif data == "adm_gw_toggle":
+            if user_id != ADMIN_ID: return
+            _g = gw_config(db)
+            if not _g["active"] and not _MERCHANT_RE.match(str(_g.get("merchant") or "")):
+                return await callback_query.answer("⚠️ اول مرچنت‌کد را ثبت کنید.", show_alert=True)
+            _g["active"] = not _g["active"]; save_db(db)
+            await callback_query.answer("🟢 درگاه روشن شد." if _g["active"] else "🔴 درگاه خاموش شد.")
+            _t, _kb = gateway_menu_view(db); await edit_cb(callback_query, _t, _kb)
+        elif data == "adm_gw_sandbox":
+            if user_id != ADMIN_ID: return
+            _g = gw_config(db); _g["sandbox"] = not _g.get("sandbox", False); save_db(db)
+            await callback_query.answer("🧪 حالت آزمایشی روشن شد (پرداخت واقعی انجام نمی‌شود)." if _g["sandbox"] else "✅ حالت واقعی فعال شد.", show_alert=True)
+            _t, _kb = gateway_menu_view(db); await edit_cb(callback_query, _t, _kb)
+        elif data == "adm_gw_test":
+            if user_id != ADMIN_ID: return
+            _g = gw_config(db)
+            if not _MERCHANT_RE.match(str(_g.get("merchant") or "")):
+                return await callback_query.answer("⚠️ اول مرچنت‌کد را ثبت کنید.", show_alert=True)
+            await callback_query.answer("⏳ در حال تست اتصال...")
+            _me = await bot.get_me()
+            _auth, _err = await zp_request(_g, GW_MIN_TOMAN, "تست اتصال درگاه", f"https://t.me/{_me.username}")
+            await bot.send_message(ADMIN_ID, (f"{E_CHK} اتصال به زرین‌پال برقرار است و مرچنت‌کد معتبر است." if _auth else f"{E_CRS} تست درگاه ناموفق بود:\n<code>{esc(_err)}</code>\n\nمرچنت‌کد یا حالت (آزمایشی/واقعی) را بررسی کنید. اگر سرور خارج از ایران است، ممکن است زرین‌پال آی‌پی را مسدود کرده باشد."), parse_mode=ParseMode.HTML)
         elif data == "adm_set_gateway":
             if user_id != ADMIN_ID: return
             user_states[user_id] = "adm_wait_gateway_merchant"
-            await callback_query.message.edit_text("🔗 لطفاً مرچنت آیدی زرین‌پال خود را وارد کنید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+            await edit_cb(callback_query, "🔗 <b>مرچنت‌کد زرین‌پال</b> را بفرستید (۳۶ کاراکتر، از پنل زرین‌پال ← درگاه پرداخت):\n<code>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو", callback_data="adm_gw_menu", style=ButtonStyle.DANGER)]]))
 
         elif data == "adm_change_price":
             if user_id != ADMIN_ID: return
@@ -1162,8 +1616,32 @@ async def query_handler(callback_query: types.CallbackQuery):
             await callback_query.message.edit_text("➖ لطفاً <b>آیدی عددی</b> کاربر جهت کسر شارژ را بفرستید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
         elif data == "adm_gift":
             if user_id != ADMIN_ID: return
+            user_states.pop(user_id, None)
+            _t, _kb = gift_menu_view(db)
+            await edit_cb(callback_query, _t, _kb)
+        elif data == "adm_gift_new":
+            if user_id != ADMIN_ID: return
             user_states[user_id] = "admin_wait_gift_code"
-            await callback_query.message.edit_text("🎁 نام کد تخفیف را وارد کنید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+            await edit_cb(callback_query, "🎁 <b>ساخت کد تخفیف</b>\n\nنام کد را بفرستید (حروف انگلیسی و عدد، ۳ تا ۲۰ کاراکتر؛ مثل <code>NITRO20</code>):", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو", callback_data="adm_gift", style=ButtonStyle.DANGER)]]))
+        elif data in ("adm_gift_type_percent", "adm_gift_type_fixed"):
+            if user_id != ADMIN_ID: return
+            gd = (temp_clients.get(ADMIN_ID) or {}).get("gift")
+            if user_states.get(user_id) != "admin_wait_gift_type" or not gd:
+                return await callback_query.answer("⚠️ این مرحله منقضی شده؛ دوباره «ساخت کد جدید» را بزنید.", show_alert=True)
+            gd["type"] = "percent" if data.endswith("percent") else "fixed"
+            user_states[user_id] = "admin_wait_gift_value"
+            await edit_cb(callback_query, ("٪ <b>درصد تخفیف</b> را بفرستید (۱ تا ۹۹):" if gd["type"] == "percent" else "💵 <b>مبلغ تخفیف</b> را به تومان بفرستید:"), cancel_keyboard())
+        elif data == "adm_gift_list":
+            if user_id != ADMIN_ID: return
+            _t, _kb = gift_list_view(db)
+            await edit_cb(callback_query, _t, _kb)
+        elif data.startswith("adm_gdel_"):
+            if user_id != ADMIN_ID: return
+            code = data[len("adm_gdel_"):]
+            if db["config"].get("gift_codes", {}).pop(code, None) is not None:
+                save_db(db); await callback_query.answer(f"🗑 کد {code} حذف شد.")
+            _t, _kb = gift_list_view(db)
+            await edit_cb(callback_query, _t, _kb)
         elif data == "adm_mod_prices":
             if user_id != ADMIN_ID: return
             user_states[user_id] = "adm_wait_mod_price_full_package"
@@ -1177,6 +1655,53 @@ async def query_handler(callback_query: types.CallbackQuery):
             db[str(user_id)]["mah_balance"] += 999999999; save_db(db)
             await callback_query.answer("✅ ۹۹۹ میلیون میلی‌آمپر واریز شد!", show_alert=True)
 
+        elif data.startswith("pay_gw_go_"):
+            parts = data.split("_"); amount, price = int(parts[3]), int(parts[4]); code = "_".join(parts[5:]) or "NONE"
+            _g = gw_config(db)
+            if not (_g.get("active") and _g.get("merchant")):
+                return await callback_query.answer("❌ درگاه پرداخت فعلاً غیرفعال است.", show_alert=True)
+            if price < GW_MIN_TOMAN:
+                return await callback_query.answer(f"❌ حداقل مبلغ پرداخت با درگاه {GW_MIN_TOMAN:,} تومان است.", show_alert=True)
+            await callback_query.answer("⏳ در حال ساخت لینک پرداخت...")
+            _me = await bot.get_me()
+            authority, err = await zp_request(_g, price, f"خرید {amount:,} میلی‌آمپر - کاربر {user_id}", f"https://t.me/{_me.username}")
+            if not authority:
+                print(f"[GATEWAY] ساخت لینک ناموفق: {err}", flush=True)
+                try: await bot.send_message(ADMIN_ID, f"{E_CRS} <b>ساخت لینک درگاه برای کاربر {user_id} ناموفق بود:</b>\n<code>{esc(err)}</code>", parse_mode=ParseMode.HTML)
+                except Exception: pass
+                return await edit_cb(callback_query, f"{E_CRS} ساخت لینک پرداخت ناموفق بود. لطفاً دوباره تلاش کنید یا از کارت‌به‌کارت استفاده کنید.", payment_method_keyboard(db, amount, price, code))
+            db["config"].setdefault("gw_payments", {})[authority] = {"user": int(user_id), "amount": amount, "price": price, "code": code, "status": "pending", "ts": int(time.time())}
+            save_db(db)
+            user_states.pop(user_id, None)
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="💳 رفتن به صفحه پرداخت", url=zp_start_url(_g, authority), style=ButtonStyle.SUCCESS)],
+                [InlineKeyboardButton(text="✅ پرداخت کردم (بررسی)", callback_data=f"gw_chk_{authority}", style=ButtonStyle.PRIMARY)],
+                [InlineKeyboardButton(text="❌ انصراف", callback_data="cancel_action", style=ButtonStyle.DANGER)]])
+            await edit_cb(callback_query, f"🌐 <b>لینک پرداخت آماده شد</b>\n\n🔋 مقدار: <b>{amount:,}</b> میلی‌آمپر\n💰 مبلغ: <code>{price:,}</code> تومان\n\n۱) روی «رفتن به صفحه پرداخت» بزنید و پرداخت کنید.\n۲) بعد از پرداخت، میلی‌آمپر <b>خودکار</b> اضافه می‌شود؛ اگر دیر شد، دکمه «پرداخت کردم» را بزنید.\n\n⏳ این لینک حدود ۱ ساعت اعتبار دارد.", kb)
+        elif data.startswith("pay_gw_"):
+            parts = data.split("_"); amount, price = int(parts[2]), int(parts[3]); code = "_".join(parts[4:]) or "NONE"
+            _g = gw_config(db)
+            if not (_g.get("active") and _g.get("merchant")):
+                return await callback_query.answer("❌ درگاه پرداخت فعلاً غیرفعال است.", show_alert=True)
+            if price < GW_MIN_TOMAN:
+                return await callback_query.answer(f"❌ حداقل مبلغ پرداخت با درگاه {GW_MIN_TOMAN:,} تومان است. مقدار بیشتری انتخاب کنید یا کارت‌به‌کارت بزنید.", show_alert=True)
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="✅ تایید و ساخت لینک پرداخت", callback_data=f"pay_gw_go_{amount}_{price}_{code}", style=ButtonStyle.SUCCESS)],
+                [InlineKeyboardButton(text="🔙 انصراف", callback_data="cancel_action", style=ButtonStyle.DANGER)]])
+            await edit_cb(callback_query, f"🌐 <b>پرداخت از درگاه</b>\n\n🔋 مقدار: <b>{amount:,}</b> میلی‌آمپر\n💰 مبلغ قابل پرداخت: <code>{price:,}</code> تومان\n\nبا تایید، لینک پرداخت امن برای شما ساخته می‌شود. بعد از پرداخت موفق، شارژ خودکار اضافه می‌شود.", kb)
+        elif data.startswith("gw_chk_"):
+            authority = data[len("gw_chk_"):]
+            gp = db["config"].get("gw_payments", {}).get(authority)
+            if not gp or (int(gp.get("user", 0)) != user_id and user_id != ADMIN_ID):
+                return await callback_query.answer("❌ این پرداخت پیدا نشد.", show_alert=True)
+            res, info = await gateway_settle(authority)
+            if res in ("paid", "already"):
+                await callback_query.answer("✅ پرداخت تایید شد.")
+                await edit_cb(callback_query, f"{E_CHK} <b>پرداخت شما تایید شد</b> و میلی‌آمپر به حسابتان اضافه شد.", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 منوی اصلی", callback_data="menu_main", style=ButtonStyle.SUCCESS)]]))
+            elif res == "unpaid":
+                await callback_query.answer("⏳ هنوز پرداختی تایید نشده. اگر پرداخت کرده‌اید چند ثانیه صبر کنید و دوباره بزنید (به‌صورت خودکار هم بررسی می‌شود).", show_alert=True)
+            else:
+                await callback_query.answer("⚠️ خطا در بررسی پرداخت؛ کمی بعد دوباره تلاش کنید.", show_alert=True)
         elif data.startswith("pay_card_"):
             parts = data.split("_"); amount, price, code = int(parts[2]), int(parts[3]), parts[4]
             user_states[user_id] = f"wait_receipt_{amount}_{price}_{code}"
@@ -1241,29 +1766,49 @@ async def query_handler(callback_query: types.CallbackQuery):
 
         elif data.startswith("appr_mah_"):
             if user_id != ADMIN_ID: return
-            parts = data.split("_"); customer_id, amount = parts[2], parts[3]
-            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="بله", callback_data=f"appr_msg_yes_{customer_id}_mah_{amount}", style=ButtonStyle.SUCCESS)], [InlineKeyboardButton(text="خیر", callback_data=f"appr_msg_no_{customer_id}_mah_{amount}", style=ButtonStyle.DANGER)]])
-            await admin_reply(callback_query, "آیا پیامی برای این کاربر دارید؟", reply_markup=kb) 
-        elif data.startswith("appr_msg_no_"):
+            rid, rc = _resolve_receipt(db, data[len("appr_mah_"):])
+            if rc is None: return await callback_query.answer("❌ این رسید پیدا نشد.", show_alert=True)
+            if rc.get("status") != "pending":
+                await callback_query.answer("⚠️ این رسید قبلاً بررسی شده است.", show_alert=True)
+                return await _receipt_set_status(callback_query, db, rc, "ℹ️ وضعیت: " + ("✅ تایید شده" if rc.get("status") == "approved" else "❌ رد شده"))
+            save_db(db)
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="بله", callback_data=f"appr_msg_yes_{rid}", style=ButtonStyle.SUCCESS)],
+                [InlineKeyboardButton(text="خیر", callback_data=f"appr_msg_no_{rid}", style=ButtonStyle.DANGER)]])
+            await _receipt_set_status(callback_query, db, rc, "❓ آیا پیامی برای این کاربر دارید؟", kb)
+            await callback_query.answer()
+        elif data.startswith("appr_msg_no_") or data.startswith("appr_msg_yes_"):
             if user_id != ADMIN_ID: return
-            parts = data.split("_"); target, r_type, amount = int(parts[3]), parts[4], int(parts[5])
-            if r_type == "mah":
-                db[str(target)]["mah_balance"] += amount; save_db(db)
-                try: await bot.send_message(target, f"{E_CHK} <b>خرید تایید شد!</b>\nمقدار <code>{amount:,}</code> میلی‌آمپر اضافه شد.", parse_mode=ParseMode.HTML)
-                except Exception: pass
-            await admin_reply(callback_query, f"{E_CHK} عملیات با موفقیت تایید شد.") 
-        elif data.startswith("appr_msg_yes_"):
-            if user_id != ADMIN_ID: return
-            parts = data.split("_"); target, r_type, amount = int(parts[3]), parts[4], int(parts[5])
-            if r_type == "mah": db[str(target)]["mah_balance"] += amount; save_db(db)
-            user_states[user_id] = f"wait_admin_msg_1_{target}_{amount}_{r_type}"
-            await admin_reply(callback_query, "💬 لطفاً پیام خود را برای کاربر بفرستید:") 
+            want_msg = data.startswith("appr_msg_yes_")
+            rid, rc = _resolve_receipt(db, data[len("appr_msg_yes_" if want_msg else "appr_msg_no_"):])
+            if rc is None: return await callback_query.answer("❌ این رسید پیدا نشد.", show_alert=True)
+            if rc.get("status") != "pending":
+                return await callback_query.answer("⚠️ این رسید قبلاً بررسی شده است.", show_alert=True)
+            if int(rc.get("amount", 0)) <= 0:
+                return await callback_query.answer("❌ مقدار این رسید نامعتبر است؛ از «شارژ کاربر» دستی استفاده کنید.", show_alert=True)
+            notified, err = await _credit_receipt(db, rc)
+            warn = "" if notified else "\n⚠️ اطلاع‌رسانی به کاربر ناموفق بود (شاید ربات را بلاک کرده)."
+            if want_msg:
+                user_states[user_id] = f"wait_admin_msg_{rid}"
+                await _receipt_set_status(callback_query, db, rc, "✅ تایید شد؛ موجودی اضافه شد و به کاربر اطلاع داده شد." + warn + "\n💬 منتظر پیام شما...")
+                await bot.send_message(ADMIN_ID, "💬 لطفاً پیام خود را برای کاربر بفرستید (متن، عکس، ویس و ...):", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+            else:
+                await _receipt_set_status(callback_query, db, rc, "✅ تایید شد؛ موجودی اضافه شد و به کاربر اطلاع داده شد." + warn)
+            await callback_query.answer("✅ تایید شد.")
         elif data.startswith("reject_mah_"):
             if user_id != ADMIN_ID: return
-            customer_id = int(data.split("_")[2])
-            await admin_reply(callback_query, f"{E_CRS} رد شد.") 
-            try: await bot.send_message(customer_id, f"{E_CRS} متاسفانه رسید شما تایید نشد.", parse_mode=ParseMode.HTML)
-            except Exception: pass
+            rid, rc = _resolve_receipt(db, data[len("reject_mah_"):])
+            if rc is None: return await callback_query.answer("❌ این رسید پیدا نشد.", show_alert=True)
+            if rc.get("status") != "pending":
+                return await callback_query.answer("⚠️ این رسید قبلاً بررسی شده است.", show_alert=True)
+            rc["status"] = "rejected"; save_db(db)
+            warn = ""
+            try: await bot.send_message(int(rc["user"]), f"{E_CRS} متاسفانه رسید شما تایید نشد.\nدر صورت پرداخت، به پشتیبانی پیام دهید: {SUPPORT_ID}", parse_mode=ParseMode.HTML)
+            except Exception as e:
+                warn = "\n⚠️ اطلاع‌رسانی به کاربر ناموفق بود."
+                print(f"[RECEIPT] اطلاع رد رسید ناموفق: {e!r}", flush=True)
+            await _receipt_set_status(callback_query, db, rc, "❌ رد شد." + warn)
+            await callback_query.answer("❌ رد شد.")
 
     except Exception as e:
         print(f"Callback Query Error: {e}\n{traceback.format_exc()}")
@@ -1317,8 +1862,127 @@ async def finalize_login(user_id, tc, message):
     except Exception as e:
         print(f"Finalize Login Error: {e}\n{traceback.format_exc()}")
 
+# ───────────── درگاه پرداخت زرین‌پال ─────────────
+_GW_LOCK = asyncio.Lock()
+_MERCHANT_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+GW_MIN_TOMAN = 1000        # حداقل مبلغ زرین‌پال: ۱۰,۰۰۰ ریال
+GW_EXPIRE_SEC = 3600       # اعتبار لینک پرداخت
+
+def gw_config(db):
+    g = db["config"].setdefault("gateway", {})
+    g.setdefault("active", False); g.setdefault("merchant", ""); g.setdefault("sandbox", False)
+    return g
+
+def _zp_base(g):
+    return "https://sandbox.zarinpal.com" if g.get("sandbox") else "https://payment.zarinpal.com"
+
+def zp_start_url(g, authority):
+    return f"{_zp_base(g)}/pg/StartPay/{authority}"
+
+def _zp_errors(j):
+    errs = j.get("errors") if isinstance(j, dict) else None
+    if isinstance(errs, dict) and errs: return f"{errs.get('code')}: {errs.get('message')}"
+    if isinstance(errs, list) and errs and isinstance(errs[0], dict): return f"{errs[0].get('code')}: {errs[0].get('message')}"
+    return ""
+
+async def _zp_call(g, endpoint, payload):
+    url = f"{_zp_base(g)}/pg/v4/payment/{endpoint}.json"
+    def _do():
+        r = requests.post(url, json=payload, headers={"Accept": "application/json", "Content-Type": "application/json"}, timeout=25)
+        try: return r.status_code, r.json()
+        except Exception: return r.status_code, {}
+    try: return await asyncio.to_thread(_do)
+    except Exception as e: return 0, {"_exc": repr(e)}
+
+async def zp_request(g, price_toman, description, callback_url):
+    """ساخت لینک پرداخت. خروجی: (authority, خطا)"""
+    status, j = await _zp_call(g, "request", {"merchant_id": g.get("merchant", ""), "amount": int(price_toman) * 10, "description": description, "callback_url": callback_url})
+    data = j.get("data") if isinstance(j, dict) else None
+    if isinstance(data, dict) and data.get("code") == 100 and data.get("authority"): return data["authority"], None
+    return None, (_zp_errors(j) or (j.get("_exc") if isinstance(j, dict) else "") or f"HTTP {status}")
+
+async def zp_verify(g, authority, price_toman):
+    """تایید پرداخت. خروجی: (paid/unpaid/error, ref_id, خطا)"""
+    status, j = await _zp_call(g, "verify", {"merchant_id": g.get("merchant", ""), "amount": int(price_toman) * 10, "authority": authority})
+    data = j.get("data") if isinstance(j, dict) else None
+    if isinstance(data, dict) and data.get("code") in (100, 101): return "paid", data.get("ref_id"), None
+    err = _zp_errors(j) or (j.get("_exc") if isinstance(j, dict) else "") or f"HTTP {status}"
+    if status == 0 or status >= 500: return "error", None, err
+    return "unpaid", None, err
+
+async def gateway_settle(authority):
+    """پرداخت را با زرین‌پال تایید و در صورت موفقیت فقط یک‌بار شارژ می‌کند. خروجی: (paid/already/unpaid/error/missing, اطلاعات)"""
+    async with _GW_LOCK:
+        db = load_db()
+        gp = db["config"].get("gw_payments", {}).get(authority)
+        if not gp: return "missing", None
+        if gp.get("status") == "paid": return "already", gp
+        g = gw_config(db)
+        st, ref, err = await zp_verify(g, authority, gp.get("price", 0))
+        if st != "paid": return st, err
+        uid = str(gp["user"])
+        if uid not in db: init_user(db, uid)
+        db[uid]["mah_balance"] = db[uid].get("mah_balance", 0) + int(gp["amount"])
+        gp["status"] = "paid"; gp["ref_id"] = ref; gp["paid_at"] = int(time.time())
+        _consume_gift(db, gp.get("code"), uid)
+        save_db(db)
+        bal = db[uid]["mah_balance"]
+    try: await bot.send_message(int(uid), f"{E_CHK} <b>پرداخت شما تایید شد!</b>\n\n🔋 <code>{int(gp['amount']):,}</code> میلی‌آمپر به پاوربانک شما اضافه شد.\n💰 موجودی فعلی: <code>{bal:,}</code> میلی‌آمپر\n🧾 کد پیگیری: <code>{esc(ref)}</code>", parse_mode=ParseMode.HTML)
+    except Exception as e: print(f"[GATEWAY] اطلاع به کاربر {uid} ناموفق: {e!r}", flush=True)
+    try: await bot.send_message(ADMIN_ID, f"💰 <b>پرداخت آنلاین موفق</b>\n👤 کاربر: <code>{uid}</code>\n🔋 {int(gp['amount']):,} میلی‌آمپر\n💵 {int(gp['price']):,} تومان\n🧾 کد پیگیری: <code>{esc(ref)}</code>", parse_mode=ParseMode.HTML)
+    except Exception: pass
+    return "paid", gp
+
+def gateway_menu_view(db):
+    g = gw_config(db)
+    gps = db["config"].get("gw_payments", {}).values()
+    paid = [p for p in gps if p.get("status") == "paid"]
+    pending = [p for p in gps if p.get("status") == "pending"]
+    m = str(g.get("merchant") or "")
+    masked = (m[:8] + "…" + m[-4:]) if len(m) > 12 else "ثبت نشده"
+    text = ("⚙️ <b>تنظیمات درگاه پرداخت (زرین‌پال)</b>\n\n"
+            f"وضعیت: <b>{'🟢 روشن' if g.get('active') else '🔴 خاموش'}</b>\n"
+            f"مرچنت‌کد: <code>{masked}</code>\n"
+            f"حالت: <b>{'🧪 آزمایشی (Sandbox)' if g.get('sandbox') else '✅ واقعی'}</b>\n\n"
+            f"✅ پرداخت‌های موفق: <b>{len(paid):,}</b> (مجموع <code>{sum(int(p.get('price', 0)) for p in paid):,}</code> تومان)\n"
+            f"⏳ در انتظار پرداخت: <b>{len(pending):,}</b>\n\n"
+            "💡 وقتی درگاه روشن باشد، در خرید میلی‌آمپر دکمه «🌐 درگاه پرداخت» نمایش داده می‌شود؛ بعد از تایید کاربر، لینک پرداخت ساخته می‌شود و پس از پرداخت موفق شارژ <b>خودکار</b> اضافه می‌شود.")
+    kb = [
+        [InlineKeyboardButton(text="🔴 خاموش کردن درگاه" if g.get("active") else "🟢 روشن کردن درگاه", callback_data="adm_gw_toggle", style=ButtonStyle.DANGER if g.get("active") else ButtonStyle.SUCCESS)],
+        [InlineKeyboardButton(text="🔗 ثبت / تغییر مرچنت‌کد", callback_data="adm_set_gateway", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text=("🧪 حالت آزمایشی: روشن" if g.get("sandbox") else "🧪 حالت آزمایشی: خاموش"), callback_data="adm_gw_sandbox", style=ButtonStyle.PRIMARY),
+         InlineKeyboardButton(text="🔍 تست اتصال", callback_data="adm_gw_test", style=ButtonStyle.SUCCESS)],
+        [InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_admin", style=ButtonStyle.DANGER)],
+    ]
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+async def gateway_poll_loop():
+    """هر ۲۰ ثانیه پرداخت‌های در انتظار را با زرین‌پال چک می‌کند؛ اگر پرداخت شده بود خودکار شارژ می‌کند."""
+    while True:
+        try:
+            await asyncio.sleep(20)
+            db = load_db()
+            gps = db["config"].get("gw_payments", {})
+            now = int(time.time())
+            for a in [a for a, p in gps.items() if p.get("status") == "pending" and now - int(p.get("ts", 0)) <= GW_EXPIRE_SEC]:
+                await gateway_settle(a)
+                await asyncio.sleep(1)
+            db = load_db()
+            gps = db["config"].get("gw_payments", {})
+            changed = False
+            for p in gps.values():
+                if p.get("status") == "pending" and now - int(p.get("ts", 0)) > GW_EXPIRE_SEC + 600:
+                    p["status"] = "expired"; changed = True
+            if len(gps) > 500:
+                for k in sorted(gps, key=lambda x: gps[x].get("ts", 0))[: len(gps) - 500]:
+                    if gps[k].get("status") != "pending": gps.pop(k, None); changed = True
+            if changed: save_db(db)
+        except Exception as e:
+            print(f"[GATEWAY] poll error: {e!r}", flush=True)
+
 async def main():
     print("🚀 Master Bot is starting...")
+    asyncio.create_task(gateway_poll_loop())
     try:
         await dp.start_polling(bot)
     except Exception as e:
