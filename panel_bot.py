@@ -1,7 +1,11 @@
+from errlog import swallowed as _swallowed
+from errlog import bug as _bug, setup as _log_setup
+_log_setup()
 import asyncio
 import html as html_lib
 import json
 import os
+import env_config as _env
 import traceback
 import re
 import time
@@ -30,16 +34,93 @@ from aiogram.types import (
     MessageEntity
 )
 
-BOT_TOKEN = "8680885746:AAHJxTxn70VEnZbaWr3FIIFFBDk0FcVxC7I"
+BOT_TOKEN = _env.require("PANEL_BOT_TOKEN")
 
 _PHOTO_MSGS = set()   # inline_message_id هایی که پیام پنل‌شان عکس‌دار است (متن آن‌ها «کپشن» است)
 
 def _strip_html(t):
     return html_lib.unescape(re.sub(r"<[^>]+>", "", t or ""))
 
+
+# ───── ایموجی پریمیوم برای «متن» پیام‌های پنل (همان نقشه‌ی ربات فروش)؛ دکمه‌ها دست‌نخورده می‌مانند ─────
+PREMIUM_EMOJI_MAP = {
+    "✅": "5769266243995442483",
+    "❌": "5854955578899568882",
+    "⚡": "5769268125191119580",
+    "💎": "5987584327913839597",
+    "👛": "5316979275461573049",
+    "🔙": "5960671702059848143",
+    "⚠": "6035149308305612444",
+    "🟢": "5764642380988817099",
+    "🔴": "5807782733316888259",
+    "🎁": "6001538474795078519",
+    "💰": "6001434068435079689",
+    "👤": "5879770735999717115",
+    "🚫": "5938302546014638461",
+    "⏳": "5992213576809453316",
+    "💳": "6035369622948027228",
+    "🔋": "5791679101332886067",
+    "➖": "5814516949979239195",
+    "🔗": "6001078118725456537",
+    "📲": "5834655325780710284",
+    "💬": "5938359183748370657",
+    "📱": "5834655325780710284",
+    "💸": "5992391822247206143",
+    "🌐": "5938398023137628324",
+    "🔢": "5938015852652663406",
+    "🔒": "5938115019152560803",
+    "🎉": "5193209274452425995",
+    "👇": "5937997208199631548",
+    "🎛": "5798385735715261675",
+    "➕": "6035117418173441443",
+    "👨‍💻": "5834734348884075863",
+    "📢": "5830203935775789535",
+    "⏸": "5935893009232040048",
+    "👁‍🗨": "5938388342281343001",
+    "❓": "6037181145664198594",
+}
+_PE_RE = re.compile("(" + "|".join(re.escape(k) for k in PREMIUM_EMOJI_MAP) + ")\uFE0F?")
+_TG_EMOJI_SPLIT = re.compile(r"(<tg-emoji.*?</tg-emoji>)", re.S)
+
+def premiumize_html(text):
+    """ایموجی‌های عادیِ PREMIUM_EMOJI_MAP را با تگ ایموجی پریمیوم عوض می‌کند (تگ‌های tg-emoji موجود دست‌نخورده می‌مانند)."""
+    parts = _TG_EMOJI_SPLIT.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _PE_RE.sub(lambda m: f'<tg-emoji emoji-id="{PREMIUM_EMOJI_MAP[m.group(1)]}">{m.group(0)}</tg-emoji>', parts[i])
+    return "".join(parts)
+
+def _pe_applicable(kw):
+    pm = kw.get("parse_mode", ParseMode.HTML)
+    return pm is not None and str(getattr(pm, "value", pm)).upper() == "HTML"
+
+def _pe_err(e):
+    s = str(e).lower()
+    return "not modified" not in s and any(k in s for k in ("emoji", "entit", "parse", "icon"))
+
 class PanelBot(Bot):
     """اگر پیام پنل عکس داشته باشد، ادیت متن را خودکار به ادیت کپشن تبدیل می‌کند (بدون تغییر بقیه‌ی کد)."""
     async def edit_message_text(self, text, **kw):
+        if isinstance(text, str) and text and _pe_applicable(kw):
+            ptxt = premiumize_html(text)
+            if ptxt != text:
+                try:
+                    return await self._edit_text_core(ptxt, **kw)
+                except Exception as e:
+                    if not _pe_err(e): raise
+                    pass
+        return await self._edit_text_core(text, **kw)
+
+    async def send_message(self, chat_id, text, **kw):
+        if isinstance(text, str) and text and _pe_applicable(kw):
+            ptxt = premiumize_html(text)
+            if ptxt != text:
+                try:
+                    return await super().send_message(chat_id, ptxt, **kw)
+                except Exception as e:
+                    if not _pe_err(e): raise
+        return await super().send_message(chat_id, text, **kw)
+
+    async def _edit_text_core(self, text, **kw):
         imid = kw.get("inline_message_id")
         if imid and imid in _PHOTO_MSGS:
             return await self._edit_caption(imid, text, kw)
@@ -70,10 +151,10 @@ PANEL_LAYOUT = [
     ["p_monshi", "p_filter", "p_v2ray"],
     ["p_autoreply", "p_forcejoin", "p_readall"],
     ["p_dl", "p_react", "p_spam"],
-    ["p_mute", "p_info", "p_tag", "p_purge"],
+    ["p_info", "p_tag", "p_purge"],
     ["p_ai", "p_qr", "p_profile"],
     ["p_translate", "p_anim", "p_cheat"],
-    ["p_tts", "p_stt", "p_music", "p_tabchi"],
+    ["p_tts", "p_music", "p_tabchi"],
     ["p_comment", "p_crypto", "p_schedule", "p_screen"],
 ]
 
@@ -92,7 +173,6 @@ PANEL_NAMES = {
     "p_dl": "دانلودر",
     "p_react": "ریکت",
     "p_spam": "اسپم",
-    "p_mute": "سکوت",
     "p_info": "آیدی",
     "p_tag": "تگ",
     "p_purge": "پاکسازی",
@@ -101,7 +181,6 @@ PANEL_NAMES = {
     "p_anim": "انیمیشن",
     "p_cheat": "تقلب",
     "p_tts": "متن به ویس",
-    "p_stt": "ویس به متن",
     "p_music": "سرچ آهنگ",
     "p_tabchi": "تبچی",
     "p_comment": "کامنت اول",
@@ -153,16 +232,16 @@ IPC_DIR = "ipc_queue"
 
 # ─── احراز درخواست پنل: فقط خودِ سلف (با توکن امضاشده) می‌تواند پنل را باز کند ───
 import hmac, hashlib
-PANEL_SECRET = os.environ.get("PANEL_SECRET", "AtlasSelf::panel::k9X2vQ7mLp4Rz8Wd")
-
-def verify_panel_token(uid, token):
+def has_active_self(uid):
+    """هر کاربری که سلف فعال دارد می‌تواند پنل را باز کند (from_user.id را خود تلگرام می‌فرستد و قابل جعل نیست)."""
     try:
-        now = int(time.time()) // 30
-        for b in (now, now - 1, now - 2):
-            exp = hmac.new(PANEL_SECRET.encode(), f"{uid}:{b}".encode(), hashlib.sha256).hexdigest()[:16]
-            if hmac.compare_digest(exp, token): return True
-    except Exception: pass
-    return False
+        db = load_db()
+        if str(uid) in [str(x) for x in db.get("config", {}).get("blocked_users", [])]:
+            return False   # کاربر بلاک‌شده پنل را نمی‌بیند
+        u = db.get(str(uid))
+        return isinstance(u, dict) and u.get("status") == "active"
+    except Exception:
+        return False
 
 def ipc_push(uid, job):
     try:
@@ -170,7 +249,7 @@ def ipc_push(uid, job):
         fn = f"{uid}_{int(time.time()*1000)}_{os.urandom(3).hex()}"
         with open(os.path.join(IPC_DIR, fn + ".tmp"), "w", encoding="utf-8") as f: json.dump(job, f)
         os.replace(os.path.join(IPC_DIR, fn + ".tmp"), os.path.join(IPC_DIR, fn + ".json"))
-    except Exception: pass
+    except Exception as _swl: _swallowed(_swl)
 
 def decode_inline_id(inline_id):
     """(owner_peer, msg_id) از inline_message_id"""
@@ -182,7 +261,7 @@ def decode_inline_id(inline_id):
         if len(raw_b) == 20:
             _dc, mid, _ah = struct.unpack("<iqq", raw_b)
             return None, mid
-    except Exception: pass
+    except Exception as _swl: _swallowed(_swl)
     return None, None
 
 PSEND_DIR = "pending_psend"
@@ -197,7 +276,7 @@ def resolve_psend_text(raw_text, consume=False):
         with open(fp, "r", encoding="utf-8") as f: txt = f.read()
         if consume:
             try: os.remove(fp)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
         return txt
     except Exception:
         return ""
@@ -257,10 +336,9 @@ ENTRY_TEXT_INITIAL = "\u2800"
 PANEL_NONCE = {}   # inline_message_id -> nonce یکتایی که سلف موقع ارسال پنل ساخته (برای «بستن پنل»)
 
 def _parse_nonce(query):
-    """از کوئری‌ای مثل  panel#ab12cd34@@token  مقدار nonce رو درمیاره."""
+    """از کوئری‌ای مثل  panel#ab12cd34  مقدار nonce رو درمیاره."""
     try:
-        base = query.rpartition("@@")[0] if "@@" in query else query
-        head, _, nonce = base.partition("#")
+        head, _, nonce = query.partition("#")
         if not (head.lower() == "panel" or head.startswith("feature|")): return None
         return nonce or None
     except Exception:
@@ -275,7 +353,7 @@ async def edit_atlas_message(inline_message_id, premium_html, plain_text, kb):
         await bot.edit_message_text(inline_message_id=inline_message_id, text=premium_html, reply_markup=kb, parse_mode=ParseMode.HTML)
     except Exception as e:
         if "not modified" in str(e).lower(): return
-        print(f"[DEBUG] ادیت با ایموجی پریمیوم ناموفق، متن ساده: {e}", flush=True)
+        pass
         try:
             await bot.edit_message_text(inline_message_id=inline_message_id, text=plain_text, reply_markup=kb, parse_mode=ParseMode.HTML)
         except Exception as e2:
@@ -317,8 +395,8 @@ def get_categories_keyboard(user_id):
                    InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data=f"p_roundvideo|{user_id}", style="primary"),
                    InlineKeyboardButton(text="『 کپی پروفایل 』", callback_data=f"p_copyprofile|{user_id}", style="primary")])
         kb.append([
-            InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data=f"p_premium_emoji|{user_id}", style="primary"),
-            InlineKeyboardButton(text="🧮 ماشین حساب", callback_data=f"calc_main|{user_id}", style="primary")
+            InlineKeyboardButton(text="『 ایموجی پریمیوم 』", callback_data=f"p_premium_emoji|{user_id}", style="primary"),
+            InlineKeyboardButton(text="『 ماشین حساب 』", callback_data=f"calc_main|{user_id}", style="primary")
         ])
         kb.append([InlineKeyboardButton(text="بازگشت", callback_data=f"back|{user_id}", style="danger")])
         return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -386,7 +464,7 @@ def get_downloader_menu(owner_id):
 def get_textmode_menu(owner_id, db):
     u = db.get(str(owner_id), {})
     current = u.get("text_mode")
-    modes = [("بولد", "بولد"), ("کج", "کج"), ("مونو", "مونو"), ("خط‌خورده", "خط‌خورده"), ("زیرخط", "زیرخط"), ("اسپویلر", "اسپویلر"), ("نقل‌قول", "نقل‌قول"), ("تدریجی", "تدریجی")]
+    modes = [("بولد", "بولد"), ("کج", "کج"), ("مونو", "مونو"), ("خط‌خورده", "خط‌خورده"), ("زیرخط", "زیرخط"), ("اسپویلر", "اسپویلر"), ("تدریجی", "تدریجی")]  # دکمه‌ی نقل‌قول از پنل برداشته شد؛ دستور و عملکردش در core_bot سر جاشه
     kb = []; row = []
     for m_id, m_name in modes:
         style = "success" if current == m_id else "primary"
@@ -403,7 +481,7 @@ def get_guardian_menu(owner_id, db):
     g = u.get("guardian_config", {"pv": {"delete": False, "edit": False, "ttl": False}, "group": {"delete": False, "edit": False, "ttl": False}})
     
     def btn_s(val): return "success" if val else "danger"
-    def btn_t(val, name): return f"✔ {name}" if val else f"✘ {name}"
+    def btn_t(val, name): return f"✓ {name}" if val else f"✗ {name}"
 
     kb = [
         [InlineKeyboardButton(text=btn_t(g["pv"]["delete"], "حذف پیوی"), callback_data=f"guard_tog|{owner_id}|pv|delete", style=btn_s(g["pv"]["delete"])),
@@ -445,21 +523,21 @@ def get_action_menu(owner_id, db):
     row = []
     for name, icon in types:
         is_active = current == name
-        row.append(InlineKeyboardButton(text=f"{icon} {name}" + (" ✔" if is_active else ""), callback_data=f"action_set|{owner_id}|{name}", style="success" if is_active else "primary"))
+        row.append(InlineKeyboardButton(text=f"{icon} {name}" + (" ✓" if is_active else ""), callback_data=f"action_set|{owner_id}|{name}", style="success" if is_active else "primary"))
         if len(row) == 2:
             rows.append(row)
             row = []
     if row: rows.append(row)
 
     is_online = u.get("always_online_status", False)
-    rows.append([InlineKeyboardButton(text="✔ همیشه آنلاین" if is_online else "✘ همیشه آنلاین", callback_data=f"always_online_tog|{owner_id}", style="success" if is_online else "primary")])
+    rows.append([InlineKeyboardButton(text="✓ همیشه آنلاین" if is_online else "✗ همیشه آنلاین", callback_data=f"always_online_tog|{owner_id}", style="success" if is_online else "primary")])
     rows.append([InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_action_text(owner_id, db):
     current = db.get(str(owner_id), {}).get("action_pv")
-    status_line = f"وضعیت فعلی: <b>{current}</b> ✅" if current else "وضعیت فعلی: <b>خاموش</b>"
+    status_line = f"وضعیت فعلی: <b>{current}</b> ✓" if current else "وضعیت فعلی: <b>خاموش</b>"
     return (
         "🎭 <b>اکشن‌ساز فیک</b>\n\n"
         "هر وقت کسی توی پیوی برات پیام بفرسته، بجاش وانمود می‌شه که داری یه کاری می‌کنی (مثلاً تایپ یا ارسال عکس) — فقط برای پیوی‌هاست.\n\n"
@@ -473,7 +551,7 @@ def get_locks_menu(owner_id, db):
     is_on = u.get("locks_pv", False)
     pv_types = u.get("locks_pv_types", {})
 
-    def t(name): return ("✔ " if pv_types.get(name) else "✘ ") + name
+    def t(name): return ("✓ " if pv_types.get(name) else "✗ ") + name
     def s(name): return "success" if pv_types.get(name) else "danger"
 
     type_names = ["یوزرنیم", "لینک", "هایدلینک", "عکس", "ریپلای", "گیف", "استیکر", "فوروارد"]
@@ -487,7 +565,7 @@ def get_locks_menu(owner_id, db):
     if row: type_rows.append(row)
 
     kb = [
-        [InlineKeyboardButton(text="✔ قفل پیوی روشن" if is_on else "✘ قفل پیوی خاموش", callback_data=f"lock_pv_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ قفل پیوی روشن" if is_on else "✗ قفل پیوی خاموش", callback_data=f"lock_pv_tog|{owner_id}", style="success" if is_on else "danger")],
         *type_rows,
         [InlineKeyboardButton(text="🔓 لیست استثناها", callback_data=f"lock_exceptions|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
@@ -497,7 +575,7 @@ def get_locks_menu(owner_id, db):
 
 def get_locks_text(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("locks_pv", False)
-    status_line = "وضعیت کلی: <b>روشن</b> ✅" if is_on else "وضعیت کلی: <b>خاموش</b>"
+    status_line = "وضعیت کلی: <b>روشن</b> ✓" if is_on else "وضعیت کلی: <b>خاموش</b>"
     return (
         "🔐 <b>قفل پیوی</b>\n\n"
         "دکمه‌ی اول، همه‌ی پیوی رو کاملاً می‌بنده. دکمه‌های پایین‌تر، فقط پیام‌هایی با اون نوع خاص محتوا رو پاک می‌کنن (مثلاً فقط پیام‌های حاوی لینک).\n"
@@ -527,7 +605,7 @@ def get_react_text(owner_id, db):
     u = db.get(str(owner_id), {})
     react_map = u.get("auto_react", {})
     is_on = u.get("auto_react_status", False)
-    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    status_line = "وضعیت: <b>روشن</b> ✓" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "😍 <b>ریکت‌زن خودکار</b>\n\n"
         "روی پیام یه نفر ریپلای کن و ریکتش رو تنظیم کن. از اون به بعد، هرجا (پیوی یا گروه) پیامی ازون فرد ببینی، خودکار همون ریکت رو می‌زنی.\n\n"
@@ -540,7 +618,7 @@ def get_react_text(owner_id, db):
 def get_react_menu(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("auto_react_status", False)
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"react_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"react_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="📋 لیست ریکت‌ها", callback_data=f"react_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -580,7 +658,7 @@ def get_filter_text(owner_id, db):
     u = db.get(str(owner_id), {})
     words = u.get("global_filter_words", [])
     is_on = u.get("filter_status", False)
-    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    status_line = "وضعیت: <b>روشن</b> ✓" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "🚫 <b>فیلتر کلمات</b>\n\n"
         "هر کلمه‌ای که فیلتر کنی، توی هر گروه و پیویی که دسترسی داری، وقتی کسی بفرستدش خودکار پاک می‌شه.\n\n"
@@ -593,7 +671,7 @@ def get_filter_text(owner_id, db):
 def get_filter_menu(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("filter_status", False)
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"filter_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"filter_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="📋 لیست کلمات فیلترشده", callback_data=f"filter_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -705,7 +783,7 @@ def get_autoreply_text(owner_id, db):
     u = db.get(str(owner_id), {})
     count = len(u.get("auto_reply_words", {}))
     is_on = u.get("auto_reply_status", False)
-    status_line = "وضعیت : <b>روشن</b> ✅" if is_on else "وضعیت : <b>خاموش</b>"
+    status_line = "وضعیت : <b>روشن</b> ✓" if is_on else "وضعیت : <b>خاموش</b>"
     return (
         "💬 <b>پاسخ‌دهنده خودکار</b>\n\n"
         "هر کلمه‌ای رو که ثبت کنی، وقتی کسی دقیقاً همون کلمه رو برات بفرسته، پاسخی که تعیین کردی خودکار براش ارسال می‌شه.\n\n"
@@ -719,7 +797,7 @@ def get_autoreply_text(owner_id, db):
 def get_autoreply_menu(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("auto_reply_status", False)
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"autoreply_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"autoreply_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="📋 لیست پاسخ‌ها", callback_data=f"autoreply_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -770,7 +848,7 @@ def get_monshi_text(owner_id, db):
     text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
     delay = u.get("monshi_delay", 60)
     is_on = u.get("monshi_status", False)
-    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    status_line = "وضعیت: <b>روشن</b> ✓" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "🤖 <b>منشی هوشمند</b>\n\n"
         "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
@@ -782,7 +860,7 @@ def get_monshi_text(owner_id, db):
 def get_monshi_menu(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("monshi_status", False)
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"monshi_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"monshi_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -793,7 +871,7 @@ def get_readall_text(owner_id, db):
     lines = []
     labels = [("contacts", "مخاطبین"), ("strangers", "غریبه‌ها"), ("groups", "گروه‌ها"), ("channels", "کانال‌ها")]
     for key, name in labels:
-        lines.append(f"{'✅' if aseen.get(key) else '❌'} {name}")
+        lines.append(f"{'✓' if aseen.get(key) else '✗'} {name}")
     return (
         "👁‍🗨 <b>سین‌زن خودکار</b>\n\n"
         "هر دسته‌ای که فعال کنی، از همون لحظه فقط پیام‌های جدیدِ همون دسته خودکار سین می‌خورن (پیام‌های نخونده‌ی قبلی دست نمی‌خورن).\n\n"
@@ -803,7 +881,7 @@ def get_readall_text(owner_id, db):
 
 def get_readall_menu(owner_id, db):
     aseen = db.get(str(owner_id), {}).get("auto_seen", {})
-    def btn(key, name): return InlineKeyboardButton(text=("✔ " if aseen.get(key) else "✘ ") + name, callback_data=f"seen_tog|{owner_id}|{key}", style="success" if aseen.get(key) else "danger")
+    def btn(key, name): return InlineKeyboardButton(text=("✓ " if aseen.get(key) else "✗ ") + name, callback_data=f"seen_tog|{owner_id}|{key}", style="success" if aseen.get(key) else "danger")
     kb = [
         [btn("contacts", "مخاطبین"), btn("strangers", "غریبه‌ها")],
         [btn("groups", "گروه‌ها"), btn("channels", "کانال‌ها")],
@@ -836,7 +914,7 @@ def get_comment_text(owner_id, db):
 def get_comment_menu(owner_id, db):
     is_on = bool(db.get(str(owner_id), {}).get("first_comment_status", True))
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"comment_status_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"comment_status_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="📋 لیست کانال‌ها", callback_data=f"comment_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -865,7 +943,7 @@ def get_forcejoin_text(owner_id, db):
     u = db.get(str(owner_id), {})
     count = len(u.get("force_join_channels", []))
     is_on = u.get("force_join_status", False)
-    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    status_line = "وضعیت: <b>روشن</b> ✓" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "🛑 <b>عضویت اجباری پیوی</b>\n\n"
         "خودِ سلف‌ربات هر پیام جدید رو زنده چک می‌کنه؛ اگه فرد عضو باشه پیامش رد می‌شه، اگه نباشه (یا بعداً لفت بده) پیامش پاک می‌شه و یه پیام با دکمه‌ی عضویت و دکمه‌ی «بررسی عضویت» براش می‌ره.\n\n"
@@ -879,7 +957,7 @@ def get_forcejoin_text(owner_id, db):
 def get_forcejoin_menu(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("force_join_status", False)
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"fj_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"fj_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="📋 لیست", callback_data=f"fj_list|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
@@ -936,7 +1014,7 @@ def get_tabchi_text(owner_id, db):
     u = db.get(str(owner_id), {})
     banners = u.get("tabchi_banners", {})
     is_on = u.get("tabchi_status", False)
-    status_line = "وضعیت: <b>روشن</b> ✅" if is_on else "وضعیت: <b>خاموش</b>"
+    status_line = "وضعیت: <b>روشن</b> ✓" if is_on else "وضعیت: <b>خاموش</b>"
     return (
         "📢 <b>تبچی خودکار</b>\n\n"
         "بنرهای تبلیغاتی رو ثبت کن، بعد توی هر چتی که بخوای هر چند وقت یه‌بار خودکار ارسال بشه.\n\n"
@@ -954,9 +1032,9 @@ def get_tabchi_menu(owner_id, db):
     is_on = db.get(str(owner_id), {}).get("tabchi_status", False)
     is_antirip = db.get(str(owner_id), {}).get("tabchi_antirip", True)
     kb = [
-        [InlineKeyboardButton(text="✔ روشن" if is_on else "✘ خاموش", callback_data=f"tabchi_tog|{owner_id}", style="success" if is_on else "danger")],
+        [InlineKeyboardButton(text="✓ روشن" if is_on else "✗ خاموش", callback_data=f"tabchi_tog|{owner_id}", style="success" if is_on else "danger")],
         [InlineKeyboardButton(text="📋 بنرها", callback_data=f"tabchi_banners|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="✔ ضد ریپ" if is_antirip else "✘ ضد ریپ", callback_data=f"tabchi_antirip_tog|{owner_id}", style="success" if is_antirip else "danger")],
+        [InlineKeyboardButton(text="✓ ضد ریپ" if is_antirip else "✗ ضد ریپ", callback_data=f"tabchi_antirip_tog|{owner_id}", style="success" if is_antirip else "danger")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -1060,11 +1138,13 @@ def get_spam_detail_view(owner_id, db, num):
 
 
 # ───────────── عکس بالای پیام پنل (تنظیم‌شده توسط مدیر در ربات فروش؛ برای همه‌ی کاربران) ─────────────
-PANEL_IMG_CHAT = os.environ.get("PANEL_IMG_CHAT", "").strip() or "2025464333"   # چتی که ربات عکس را در آن آپلود (و بلافاصله پاک) می‌کند تا file_id بگیرد؛ پیش‌فرض: چت مدیر (مدیر باید یک‌بار این ربات را /start کرده باشد)
+PANEL_IMG_CHAT = ""   # خالی = چت ادمین (ADMIN_ID)؛ یا آیدی چتی که ربات عکس را در آن آپلود و پاک می‌کند
+PANEL_IMG_BASE = ""   # خالی = از SPACE_HOST هاگینگ‌فیس ساخته می‌شود؛ روی هاست دیگر آدرس عمومی سرور، مثل https://example.com
+PANEL_IMG_CHAT = PANEL_IMG_CHAT or _env.require("ADMIN_ID")   # چتی که ربات عکس را در آن آپلود (و بلافاصله پاک) می‌کند تا file_id بگیرد؛ پیش‌فرض: چت مدیر (مدیر باید یک‌بار این ربات را /start کرده باشد)
 _pimg_fid_cache = {}   # (iid, mtime) -> file_id  (برای عکس‌هایی که پروفایل روی‌شان نمی‌نشیند)
 
 def _public_base():
-    base = os.environ.get("PANEL_IMG_BASE", "").strip().rstrip("/")
+    base = PANEL_IMG_BASE.strip().rstrip("/")
     if not base and os.environ.get("SPACE_HOST"):
         base = "https://" + os.environ["SPACE_HOST"].strip()
     return base
@@ -1078,21 +1158,23 @@ async def _owner_profile_bytes(owner_id):
         await bot.download_file(f.file_path, buf)
         return buf.getvalue()
     except Exception as e:
-        print(f"[PANEL-IMG] دریافت عکس پروفایل ناموفق: {e!r}", flush=True)
+        _bug(f"[PANEL-IMG] دریافت عکس پروفایل ناموفق: {e!r}")
         return None
 
-async def build_panel_photo_result(owner_id):
+async def build_panel_photo_result(owner_id, caption=None, kb=None, result_id="panel_photo"):
     """یکی از عکس‌های مدیر را تصادفی انتخاب می‌کند (با پروفایل کاربر جایگذاری‌شده، اگر تنظیم شده) → نتیجه‌ی اینلاین عکس‌دار. بدون عکس → None."""
     db = load_db()
     imgs = [(i, e) for i, e in panel_images.list_imgs(db) if os.path.exists(panel_images.img_file(i))]
     if not imgs: return None
     iid, entry = random.choice(imgs)
     needs_profile = (not entry.get("no_profile")) and entry.get("x") is not None and entry.get("y") is not None
-    kb = get_entry_keyboard(owner_id)
+    kb = kb if kb is not None else get_entry_keyboard(owner_id)
+    _cap, _pm = (caption, ParseMode.HTML) if caption else (ENTRY_TEXT_INITIAL, ParseMode.HTML)
+    if len(_cap) > 1024: _cap, _pm = _strip_html(_cap)[:1020] + "…", None
 
     def _result(fid):
-        return InlineQueryResultCachedPhoto(id="panel_photo", photo_file_id=fid, caption=ENTRY_TEXT_INITIAL,
-                                            parse_mode=ParseMode.HTML, reply_markup=kb)
+        return InlineQueryResultCachedPhoto(id=result_id, photo_file_id=fid, caption=_cap,
+                                            parse_mode=_pm, reply_markup=kb)
 
     src_path = panel_images.img_file(iid)
     ckey = (iid, int(os.path.getmtime(src_path)))
@@ -1109,18 +1191,18 @@ async def build_panel_photo_result(owner_id):
         sent = await bot.send_photo(chat, FSInputFile(path), disable_notification=True)
         fid = sent.photo[-1].file_id
         try: await bot.delete_message(sent.chat.id, sent.message_id)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         if not needs_profile:
             if len(_pimg_fid_cache) > 200: _pimg_fid_cache.clear()
             _pimg_fid_cache[ckey] = fid
         return _result(fid)
     except Exception as e:
-        print(f"[PANEL-IMG] آپلود عکس در چت {PANEL_IMG_CHAT} ناموفق ({e!r}) — مدیر باید یک‌بار ربات پنل را /start کند.", flush=True)
+        _bug(f"[PANEL-IMG] آپلود عکس در چت {PANEL_IMG_CHAT} ناموفق ({e!r}) — مدیر باید یک‌بار ربات پنل را /start کند.")
     base = _public_base()
     if base:   # روش جایگزین: آدرس عمومی سرور (Flask → /pimg/<name>)
         url = f"{base}/pimg/{name}"
-        return InlineQueryResultPhoto(id="panel_photo", photo_url=url, thumbnail_url=url, caption=ENTRY_TEXT_INITIAL,
-                                      parse_mode=ParseMode.HTML, reply_markup=kb)
+        return InlineQueryResultPhoto(id=result_id, photo_url=url, thumbnail_url=url, caption=_cap,
+                                      parse_mode=_pm, reply_markup=kb)
     return None
 
 PANEL_TEXTS = {
@@ -1138,16 +1220,14 @@ PANEL_TEXTS = {
     "p_dl": "📥 <b>دانلودر مدیا</b>\n\nدو تا ابزار مجزا: یکی برای اینستا/یوتیوب/تیک‌تاک، یکی برای دانلود مدیای تلگرامی (حتی اگه فوروارد بسته باشه).",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
     "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
-    "p_mute": "🔇 <b>سکوت</b>\n\nروی پیام یه نفر ریپلای کن؛ پیام‌های بعدیش توی همین چت خودکار پاک می‌شن.\n\n🔸 <code>.سکوت</code>\n🔸 <code>.ازادی</code>",
     "p_info": "🆔 <b>اطلاعات حساب</b>\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 <code>.ایدی</code> (با ریپلای روی پیام همون فرد)",
     "p_tag": "🎯 <b>تگ همگانی</b>\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n🔸 <code>.تگ</code>\n🔸 <code>.تگ [متن]</code>\n🔸 <code>.تگ</code> (با ریپلای روی یه پیام)\n🔸 <code>.تگ ادمین [متن]</code>",
     "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
-    "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده. اگه در مورد هویتش بپرسی، خودش رو Atlas Self معرفی می‌کنه.\n\n🔸 <code>.هوش [سوال]</code>",
+    "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده.\n\n🔸 <code>.هوش [سوال]</code>",
     "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
     "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\n🔸 <code>.قلب</code>",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
     "p_tts": "🎤 <b>متن به ویس</b>\n\nهر متنی بنویسی رو به یه ویس با صدای طبیعی تبدیل می‌کنه و توی همین چت می‌فرسته.\n\n🔸 <code>.ویس [متن]</code>",
-    "p_stt": "🎙 <b>ویس به متن</b>\n\nهر ویس، فایل صوتی یا ویدیو مسیجی رو به متن تبدیل می‌کنه و همون‌جا جواب می‌ده. روی ویس ریپلای کن و دستور زیر رو بفرست.\n\n🔸 <code>.متن</code> (ریپلای روی ویس)",
     "p_music": "🎵 <b>جستجوی موسیقی</b>\n\nاسم آهنگ یا خواننده رو بنویس؛ پیدا می‌کنه و خودِ آهنگ رو توی همین چت می‌فرسته.\n\n🔸 <code>.اهنگ [اسم]</code>",
     "p_tabchi": "📢 <b>تبچی</b>",
     "p_crypto": "💰 <b>قیمت ارزها</b>\n\nقیمت لحظه‌ای دلار، طلا، سکه و بیش از ۵۰ ارز و رمزارز رو برات میاره.\n\n🔸 <code>.ارز</code> (لیست کامل)\n🔸 <code>.دلار</code>\n🔸 <code>.طلا</code> (۱۸ عیار، ۲۴ عیار، مثقال، اونس)\n🔸 <code>.سکه</code> (امامی، بهار آزادی، نیم، ربع، گرمی)\n🔸 <code>.[نام ارز]</code> (مثال: <code>.تتر</code>, <code>.بیتکوین</code>)\n🔸 تکی: <code>.طلا۱۸</code> <code>.طلا۲۴</code> <code>.مثقال</code> <code>.اونس</code> <code>.امامی</code> <code>.بهار</code> <code>.نیم</code> <code>.ربع</code> <code>.گرمی</code>",
@@ -1165,20 +1245,23 @@ async def cmd_start(message: Message):
     return
 
 
+_INLINE_KINDS = {"panel", "feature", "raw_ent", "fj_gate", "confirm_reg", "p_send"}
+
 @dp.inline_query()
 async def inline_helper_query(inline_query: InlineQuery):
-    print(f"[DEBUG] inline_query از {inline_query.from_user.id}: {inline_query.query!r}", flush=True)
+    # فقط آیدی کاربر و «نوع» کوئری لاگ می‌شود، نه متن آن (p_send و ... می‌توانند محتوای خصوصی داشته باشند)
+    _k = inline_query.query.partition("|")[0].partition("#")[0].strip().lower()
+    pass
     query_text = inline_query.query
 
-    # فقط درخواست‌های امضاشدهٔ خودِ سلف پنل را باز می‌کنند؛ تایپ دستی @AtlasInlineBot panel جواب نمی‌دهد
-    _base, _sep, _tok = query_text.rpartition("@@")
-    _base = _base.partition("#")[0] if _sep else _base   # nonce (#xxxx) فقط برای ردیابی پیامه، جزو دستور نیست
-    if _sep and (_base.lower() == "panel" or _base.startswith("feature|")):
-        if not verify_panel_token(inline_query.from_user.id, _tok):
+    # هر کاربرِ دارای سلف فعال با تایپ @ربات_پنل (خالی یا panel) پنل را باز می‌کند؛ بقیه چیزی نمی‌بینند
+    _base = query_text.partition("#")[0].strip()   # nonce (#xxxx) فقط برای ردیابی پیامه، جزو دستور نیست
+    if _base == "":
+        _base = "panel"
+    if _base.lower() == "panel" or _base.startswith("feature|"):
+        if not has_active_self(inline_query.from_user.id):
             return await inline_query.answer([], cache_time=0, is_personal=True)
         query_text = _base
-    elif query_text.lower() == "panel" or query_text.startswith("feature|"):
-        return await inline_query.answer([], cache_time=0, is_personal=True)
 
     if query_text.lower() == "panel":
         owner_id = inline_query.from_user.id
@@ -1186,7 +1269,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             photo_result = await build_panel_photo_result(owner_id)
         except Exception as e:
             photo_result = None
-            print(f"[PANEL-IMG] ساخت عکس پنل ناموفق (پنل بدون عکس باز می‌شود): {e!r}\n{traceback.format_exc()}", flush=True)
+            _bug(f"[PANEL-IMG] ساخت عکس پنل ناموفق (پنل بدون عکس باز می‌شود): {e!r}")
         if photo_result is not None:
             return await inline_query.answer([photo_result], cache_time=0, is_personal=True)
         result = InlineQueryResultArticle(
@@ -1233,15 +1316,7 @@ async def inline_helper_query(inline_query: InlineQuery):
             }
             feature_text = _live_texts.get(feature_key, special_texts.get(feature_key, PANEL_TEXTS.get(feature_key, "")))
             feature_name = re.sub(r"<[^>]+>", "", feature_text).strip().split("\n", 1)[0]
-            result = InlineQueryResultArticle(
-                id=f"feature_{feature_key}",
-                title=f"باز کردن {feature_name[:50]}",
-                description="ورود مستقیم به بخش مربوط در پنل AtlasSelf",
-                input_message_content=InputTextMessageContent(
-                    message_text=feature_text,
-                    parse_mode=ParseMode.HTML
-                ),
-                reply_markup=(
+            _feature_kb = (
                     get_clock_menu(owner_id, load_db()) if feature_key == "p_clock" else
                     get_textmode_menu(owner_id, load_db()) if feature_key == "p_textmode" else
                     get_guardian_menu(owner_id, load_db()) if feature_key == "p_guard" else
@@ -1261,11 +1336,27 @@ async def inline_helper_query(inline_query: InlineQuery):
                     get_calculator_keyboard(owner_id) if feature_key == "calc_main" else
                     build_premium_emoji_view(owner_id, load_db())[1] if feature_key == "p_premium_emoji" else
                     get_back_button(owner_id)
-                )
+            )
+            try:
+                _fphoto = await build_panel_photo_result(owner_id, caption=feature_text, kb=_feature_kb, result_id=f"featphoto_{feature_key}")
+            except Exception as _pe:
+                _fphoto = None
+                _bug(f"[PANEL-IMG] عکس میانبر ناموفق: {_pe!r}")
+            if _fphoto is not None:
+                return await inline_query.answer([_fphoto], cache_time=0, is_personal=True)
+            result = InlineQueryResultArticle(
+                id=f"feature_{feature_key}",
+                title=f"باز کردن {feature_name[:50]}",
+                description="ورود مستقیم به بخش مربوط در پنل AtlasSelf",
+                input_message_content=InputTextMessageContent(
+                    message_text=feature_text,
+                    parse_mode=ParseMode.HTML
+                ),
+                reply_markup=_feature_kb
             )
             await inline_query.answer([result], cache_time=0, is_personal=True)
         except Exception as e:
-            print(f"[FEATURE-SHORTCUT] {e!r}", flush=True)
+            _bug(f"[FEATURE-SHORTCUT] {e!r}")
             await inline_query.answer([], cache_time=0)
 
     # --- 🟢 پیام تاییدیه‌ی ثبت (ایزوله، بدون اسکن عمومی emap تا با تریگرهای دیگه تداخل نکنه) ---
@@ -1400,12 +1491,16 @@ def substitute_premium_emoji(raw_text, emap):
 async def handle_chosen_inline(chosen):
     query_text = chosen.query
     # ثبت nonce پنل (قبل از هر کار دیگه، تا دکمه‌ی «بستن پنل» همیشه بتونه پیام درست رو پیدا کنه)
-    if chosen.inline_message_id and "@@" in query_text:
+    if chosen.inline_message_id and "#" in query_text:
         _n = _parse_nonce(query_text)
         if _n:
             if len(PANEL_NONCE) > 3000: PANEL_NONCE.clear()
             PANEL_NONCE[chosen.inline_message_id] = _n
 
+    _rid = getattr(chosen, "result_id", "") or ""
+    if _rid.startswith("featphoto_") and chosen.inline_message_id:
+        _PHOTO_MSGS.add(chosen.inline_message_id)
+        return
     if getattr(chosen, "result_id", "") in ("panel_main", "panel_photo") and chosen.inline_message_id:
         # تلگرام ایموجی پریمیومِ پیامی که «اکانت کاربر» می‌فرستد را حذف می‌کند (مخصوصاً اگر اکانت پریمیوم نباشد)،
         # پس پیام اول ساده فرستاده می‌شود و همین‌جا توسط خودِ ربات با ایموجی پریمیوم ادیت می‌شود.
@@ -1413,7 +1508,7 @@ async def handle_chosen_inline(chosen):
         try:
             await edit_atlas_message(chosen.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(chosen.from_user.id))
         except Exception as e:
-            print(f"[DEBUG] خطا در ادیت پیام اول پنل: {e}", flush=True)
+            _bug(f"[DEBUG] خطا در ادیت پیام اول پنل: {e}")
         return
 
     if query_text.startswith("raw_ent|"):
@@ -1445,7 +1540,7 @@ async def handle_chosen_inline(chosen):
         try:
             await bot.edit_message_text(inline_message_id=chosen.inline_message_id, text=final_html, parse_mode=ParseMode.HTML, reply_markup=None)
         except Exception as e:
-            print(f"[DEBUG] خطا در ادیت raw_ent: {e}", flush=True)
+            _bug(f"[DEBUG] خطا در ادیت raw_ent: {e}")
         return
 
     if query_text.startswith("confirm_reg|"):
@@ -1462,7 +1557,7 @@ async def handle_chosen_inline(chosen):
                 reply_markup=None
             )
         except Exception as e:
-            print(f"[DEBUG] خطا در ادیت confirm_reg: {e}", flush=True)
+            _bug(f"[DEBUG] خطا در ادیت confirm_reg: {e}")
         return
 
     if not query_text.startswith("p_send|"):
@@ -1500,13 +1595,13 @@ async def handle_chosen_inline(chosen):
             reply_markup=None  # دکمه‌ی موقت رو پاک می‌کنیم
         )
     except Exception as e:
-        print(f"[DEBUG] خطا در ادیت مستقیم p_send: {e}", flush=True)
+        _bug(f"[DEBUG] خطا در ادیت مستقیم p_send: {e}")
 
 def build_premium_emoji_view(owner_id, db):
     emap = db.get(str(owner_id), {}).get("premium_emoji_map", {})
     status = db.get(str(owner_id), {}).get("premium_emoji_status", False)
 
-    btn_text = "✔ روشن" if status else "✘ خاموش"
+    btn_text = "✓ روشن" if status else "✗ خاموش"
     btn_style = "success" if status else "danger"
     kb = [
         [InlineKeyboardButton(text=btn_text, callback_data=f"premium_emoji_tog|{owner_id}", style=btn_style)],
@@ -1582,7 +1677,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                         with open(res_fp, "r", encoding="utf-8") as f: result = json.load(f)
                     except Exception: result = None
                     try: os.remove(res_fp)
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                     if result is not None: break
             if result is None:
                 return await callback_query.answer("⚠️ بررسی انجام نشد، چند لحظه بعد دوباره امتحان کن.", show_alert=True)
@@ -1591,8 +1686,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             if callback_query.inline_message_id:
                 try:
                     await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text="✅ <b>عضویتت تایید شد!</b>\n\nحالا می‌تونی پیام بدی.", parse_mode=ParseMode.HTML)
-                except Exception:
-                    pass
+                except Exception as _swl:
+                    _swallowed(_swl)
             return await callback_query.answer("✅ عضو شدی!")
 
         owner_id = int(parts[1]) if len(parts) > 1 else clicker_id
@@ -1605,7 +1700,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             if action == "close": 
                 owner_peer, mid = decode_inline_id(callback_query.inline_message_id)
                 nonce = PANEL_NONCE.pop(callback_query.inline_message_id, None)
-                print(f"[PANEL-CLOSE] درخواست بستن: owner={owner_id} nonce={nonce} mid={mid} peer={owner_peer}", flush=True)
+                pass
                 if mid or nonce:
                     ipc_push(owner_id, {"type": "delete_panel", "msg_id": mid or 0, "owner_peer": owner_peer, "nonce": nonce})
                 return await callback_query.answer()
@@ -2090,20 +2185,20 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 
         await callback_query.answer()
     except Exception as e:
-        print(f"Panel Callback Error: {e}\n{traceback.format_exc()}")
+        _bug(f"Panel Callback Error: {e}")
 
 async def main():
-    print("🚀 Panel Bot is starting (Safe Styling Mode)...")
+    pass
     try:
         # همیشه قبل از polling، هر webhook قدیمی رو پاک می‌کنیم؛
         # اگه webhook فعال بمونه، polling هیچ آپدیتی دریافت نمی‌کنه (و هیچ خطایی هم نمی‌ده!)
         info = await bot.get_webhook_info()
         if info.url:
-            print(f"⚠️ Webhook فعال پیدا شد و حذف شد: {info.url}")
+            pass
             await bot.delete_webhook(drop_pending_updates=False)
         await dp.start_polling(bot)
     except Exception as e:
-        print(f"Panel Bot Polling Error: {e}\n{traceback.format_exc()}")
+        _bug(f"Panel Bot Polling Error: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -1,6 +1,10 @@
+from errlog import swallowed as _swallowed
+from errlog import bug as _bug, setup as _log_setup
+_log_setup()
 import asyncio
 import json
 import os
+import env_config as _env
 import time
 import threading
 import traceback
@@ -32,8 +36,8 @@ def _quote_find_entities(updates):
             ents = getattr(getattr(upd, "message", None), "entities", None)
             if ents:
                 found.extend(ents)
-    except Exception:
-        pass
+    except Exception as _swl:
+        _swallowed(_swl)
     return found
 
 
@@ -50,8 +54,8 @@ async def send_quote_raw(client, message, text, premium_ents=None, is_first=True
             try:
                 raw_ents.append(raw.types.MessageEntityCustomEmoji(
                     offset=pe.offset, length=pe.length, document_id=int(pe.custom_emoji_id)))
-            except Exception:
-                pass
+            except Exception as _swl:
+                _swallowed(_swl)
 
         peer = await client.resolve_peer(message.chat.id)
         if is_first:
@@ -64,17 +68,17 @@ async def send_quote_raw(client, message, text, premium_ents=None, is_first=True
 
         got = _quote_find_entities(res)
         if got and not any(type(e).__name__ == "MessageEntityBlockquote" for e in got):
-            print("[QUOTE] ⚠️ تلگرام پیام رو پذیرفت ولی نقل‌قول توی جوابش نبود.", flush=True)
+            _bug("[QUOTE] ⚠️ تلگرام پیام رو پذیرفت ولی نقل‌قول توی جوابش نبود.")
         else:
-            print("[QUOTE] ✅ نقل‌قول با raw API اعمال شد.", flush=True)
+            pass
         return True
     except FloodWait:
         raise  # بالادست مثل بقیه‌ی بخش‌ها صبر می‌کنه
     except Exception as e:
         if "MESSAGE_NOT_MODIFIED" in str(e).upper() or "MessageNotModified" in type(e).__name__:
             return True  # پیام از قبل همین شکلی بوده
-        print(f"[QUOTE] ❌ خطا در ارسال نقل‌قول: {type(e).__name__}: {e}", flush=True)
-        print(traceback.format_exc(), flush=True)
+        _bug(f"[QUOTE] ❌ خطا در ارسال نقل‌قول: {type(e).__name__}: {e}")
+        pass
         return False
 
 
@@ -98,14 +102,19 @@ def blockquote_entity(text):
         return MessageEntity(type=entity_type, offset=0, length=length)
     raise RuntimeError("نسخه‌ی Pyrogram نصب‌شده از entity نقل‌قول پشتیبانی نمی‌کند")
 
-API_ID = 34706012
-API_HASH = "3e389891943c1306d5fc9d5204d4f91d"
+API_ID = _env.require_int("API_ID")
+API_HASH = _env.require("API_HASH")
+
+# ───── تنظیمات اختیاری دانلودر (خالی = غیرفعال) ─────
+DL_PROXY = ""            # پروکسی دانلودر، مثلاً http://user:pass@host:port (ترجیحاً IP خانگی)
+IG_COOKIES_FILE = ""     # مسیر فایل کوکی اینستاگرام (فرمت cookies.txt)
+IG_COOKIES_B64 = ""      # یا محتوای همان فایل به‌صورت base64
 
 # ⚠️ بسیار مهم: یوزرنیم ربات پنل خودتان را (بدون @) دقیقاً داخل کوتیشن‌های پایین قرار دهید تا دستور .پنل کار کند!
 HELPER_BOT_USERNAME = "AtlasInlineBot" 
 
-REPO_ID = "SnowBig/SellerDB" 
-HF_TOKEN = os.environ.get("HF_TOKEN")
+REPO_ID = _env.get("HF_REPO_ID")
+HF_TOKEN = _env.get("HF_TOKEN") or None
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 USER_SETTINGS = {}
@@ -131,6 +140,92 @@ MODE_CODE_MAP = {
 ACTION_MAP = {"تایپ": enums.ChatAction.TYPING, "ویس": enums.ChatAction.RECORD_AUDIO, "عکس": enums.ChatAction.UPLOAD_PHOTO, "ویدیو": enums.ChatAction.UPLOAD_VIDEO, "گرد": enums.ChatAction.RECORD_VIDEO_NOTE, "سند": enums.ChatAction.UPLOAD_DOCUMENT, "بازی": enums.ChatAction.PLAYING, "استیکر": enums.ChatAction.CHOOSE_STICKER}
 
 # نگاشت نام فارسیِ زبان‌ها به کد ISO برای دستور .ترجمه (بیش از ۵۰ زبان)
+# ───────────── مترجم مقاوم: چند سرویس پشت‌سرهم + تکه‌تکه‌کردن متن بلند + تلاش مجدد ─────────────
+def _tr_chunks(text, size=1800):
+    parts, cur = [], ""
+    for line in text.split("\n"):
+        while len(line) > size:
+            cut = line.rfind(" ", 0, size); cut = cut if cut > size // 2 else size
+            if cur: parts.append(cur); cur = ""
+            parts.append(line[:cut]); line = line[cut:].lstrip()
+        if len(cur) + len(line) + 1 > size and cur:
+            parts.append(cur); cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur: parts.append(cur)
+    return parts
+
+def _tr_google_gtx(chunk, lang, host="translate.googleapis.com", client="gtx"):
+    r = requests.post(f"https://{host}/translate_a/single",
+                      params={"client": client, "sl": "auto", "tl": lang, "dt": "t", "ie": "UTF-8", "oe": "UTF-8"},
+                      data={"q": chunk}, headers={"User-Agent": _BROWSER_UA}, timeout=15)
+    r.raise_for_status()
+    data = r.json()
+    return "".join(seg[0] for seg in data[0] if seg and seg[0])
+
+def _tr_lingva(chunk, lang, host):
+    r = requests.get(f"https://{host}/api/v1/auto/{lang.split('-')[0]}/{urllib.parse.quote(chunk[:1500], safe='')}",
+                     headers={"User-Agent": _BROWSER_UA}, timeout=15)
+    r.raise_for_status()
+    t = r.json().get("translation") or ""
+    if not t: raise RuntimeError("lingva empty")
+    return t
+
+def _tr_mymemory(chunk, lang):
+    r = requests.get("https://api.mymemory.translated.net/get",
+                     params={"q": chunk[:480], "langpair": f"autodetect|{lang}"}, timeout=15)
+    r.raise_for_status()
+    j = r.json()
+    t = (j.get("responseData") or {}).get("translatedText") or ""
+    if not t or "MYMEMORY WARNING" in t.upper(): raise RuntimeError("mymemory")
+    return t
+
+async def _tr_gpy(chunk, lang):
+    res = await Translator().translate(chunk, targetlang=lang)
+    t = getattr(res, "text", "") or ""
+    if not t.strip(): raise RuntimeError("empty")
+    return t
+
+def _tr_same(a, b):
+    n = lambda x: re.sub(r"\s+", "", str(x or "")).lower()
+    return n(a) == n(b)
+
+async def translate_robust(text, lang):
+    """چند سرویس به‌ترتیب؛ جواب خالی یا «همان متن اصلی» (نشانه‌ی خطای بی‌صدا) قبول نمی‌شود."""
+    providers = (
+        ("gtx", lambda c: asyncio.to_thread(_tr_google_gtx, c, lang)),
+        ("gtx2", lambda c: asyncio.to_thread(_tr_google_gtx, c, lang, "translate.google.com", "dict-chrome-ex")),
+        ("gpy", lambda c: _tr_gpy(c, lang)),
+        ("lingva1", lambda c: asyncio.to_thread(_tr_lingva, c, lang, "lingva.ml")),
+        ("lingva2", lambda c: asyncio.to_thread(_tr_lingva, c, lang, "lingva.garudalinux.org")),
+        ("mymemory", lambda c: asyncio.to_thread(_tr_mymemory, c, lang)),
+    )
+    outs, same_fallback = [], False
+    for chunk in _tr_chunks(text.strip()):
+        if not chunk.strip():
+            outs.append(chunk); continue
+        last, done, echoed = None, None, None
+        for attempt in range(2):
+            for name, fn in providers:
+                try:
+                    t = await asyncio.wait_for(fn(chunk), timeout=20)
+                except Exception as e:
+                    last = e
+                    pass
+                    continue
+                if not t or not t.strip(): continue
+                if _tr_same(t, chunk):
+                    echoed = t   # ممکنه متن واقعاً همان زبان مقصد باشد؛ سرویس‌های بعدی هم امتحان می‌شوند
+                    continue
+                done = t; break
+            if done: break
+            await asyncio.sleep(0.8)
+        if not done:
+            if echoed is not None: done = echoed; same_fallback = True
+            else: raise last or RuntimeError("translate failed")
+        outs.append(done)
+    return "\n".join(outs)
+
 LANG_MAP = {
     "فارسی": "fa", "انگلیسی": "en", "عربی": "ar", "فرانسوی": "fr", "روسی": "ru",
     "المانی": "de", "آلمانی": "de", "ترکی": "tr", "اسپانیایی": "es", "ایتالیایی": "it",
@@ -207,7 +302,7 @@ def stash_psend_text(text):
             fp = os.path.join(PSEND_DIR, fn)
             try:
                 if now - os.path.getmtime(fp) > 1800: os.remove(fp)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
         token = uuid.uuid4().hex[:16]
         with open(os.path.join(PSEND_DIR, token + ".txt"), "w", encoding="utf-8") as f: f.write(text)
         return token
@@ -460,14 +555,9 @@ def compose_with_entities(segments):
 
 # ───────────── ارتباط بین ربات پنل و سلف‌ربات (صف فایلی) ─────────────
 IPC_DIR = "ipc_queue"
-PANEL_SECRET = os.environ.get("PANEL_SECRET", "AtlasSelf::panel::k9X2vQ7mLp4Rz8Wd")
-
 def sign_panel_query(uid, query):
-    """توکن امضاشده به کوئری پنل اضافه می‌شود تا فقط خودِ سلف بتواند پنل را باز کند."""
-    import hmac, hashlib
-    b = int(time.time()) // 30
-    tok = hmac.new(PANEL_SECRET.encode(), f"{uid}:{b}".encode(), hashlib.sha256).hexdigest()[:16]
-    return f"{query}@@{tok}"
+    """دیگر توکنی لازم نیست: ربات پنل خودش چک می‌کند کاربر سلف فعال دارد (شناسه‌ی کاربر را خود تلگرام تضمین می‌کند)."""
+    return query
 
 PANEL_MSGS = {}  # uid -> [(chat_id, msg_id, nonce)] پیام‌های پنل/گیت که همین سلف فرستاده (nonce برای پنل‌ها شناسهٔ یکتاست)
 
@@ -480,8 +570,8 @@ def _msg_id_from_updates(upd):
         for u in getattr(upd, "updates", []) or []:
             if u.__class__.__name__ == "UpdateMessageID":
                 return u.id
-    except Exception:
-        pass
+    except Exception as _swl:
+        _swallowed(_swl)
     return None
 
 async def send_inline_tracked(app, uid, chat_id, query, **kw):
@@ -489,10 +579,9 @@ async def send_inline_tracked(app, uid, chat_id, query, **kw):
     برای کوئری‌های پنل/قابلیت یه nonce یکتا هم به کوئری اضافه میشه؛ ربات پنل همین nonce رو
     موقع «بستن پنل» برمی‌گردونه و سلف دقیقاً همون پیام رو پاک می‌کنه (بدون حدس زدن آیدی)."""
     nonce = None
-    _base, _sep, _tok = query.rpartition("@@")
-    if _sep and (_base.lower() == "panel" or _base.startswith("feature|")):
+    if query.lower() == "panel" or query.startswith("feature|"):
         nonce = os.urandom(4).hex()
-        query = f"{_base}#{nonce}@@{_tok}"
+        query = f"{query}#{nonce}"
     results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, query)
     if not results or not results.results:
         return None
@@ -503,7 +592,7 @@ async def send_inline_tracked(app, uid, chat_id, query, **kw):
         lst.append((chat_id, mid, nonce))
         del lst[:-60]
     else:
-        print(f"[PANEL-TRACK] آیدی پیام پنل از جواب تلگرام پیدا نشد (uid={uid}, chat={chat_id})", flush=True)
+        _bug(f"[PANEL-TRACK] آیدی پیام پنل از جواب تلگرام پیدا نشد (uid={uid}, chat={chat_id})")
     return chat_id, mid
 
 async def _is_panel_msg(app, chat, mid):
@@ -513,8 +602,46 @@ async def _is_panel_msg(app, chat, mid):
         vb = getattr(m, "via_bot", None)
         return bool(vb and (vb.username or "").lower() == HELPER_BOT_USERNAME.lower())
     except Exception as e:
-        print(f"[PANEL-CLOSE] بررسی پیام {chat}/{mid} ناموفق: {e!r}", flush=True)
+        _bug(f"[PANEL-CLOSE] بررسی پیام {chat}/{mid} ناموفق: {e!r}")
         return False
+
+_FJ_OK_CACHE = {}          # (uid, user) -> زمان آخرین تایید عضویت
+_FJ_CHAT_IDS = {}          # لینک/یوزرنیم کانال -> chat id (برای اینکه هر بار resolve نشه)
+_FJ_OK_TTL = 600
+
+async def check_force_join_missing(app, s, user_id):
+    """لیست کانال‌های عضویت اجباری که کاربر هنوز عضوشون نیست؛ اگه عضو همه باشه لیست خالیه.
+    اگه چک یه کانال ممکن نباشه (مثلاً اکانت سلف توش ادمین/عضو نیست) اون کانال رد می‌شه تا کاربر بی‌دلیل قفل نشه."""
+    chans = s.get("force_join_channels") or []
+    key = (id(s), user_id)
+    if time.time() - _FJ_OK_CACHE.get(key, 0) < _FJ_OK_TTL:
+        return []
+    missing = []
+    for ch in chans:
+        link = str(ch.get("link", "")).strip()
+        if not link: continue
+        try:
+            ref = _FJ_CHAT_IDS.get(link)
+            if ref is None:
+                tgt = link
+                m = re.match(r"^(?:https?://)?(?:t|telegram)\.me/([A-Za-z0-9_]{4,})/?$", link)
+                if m and not m.group(1).startswith("+") and m.group(1).lower() != "joinchat": tgt = m.group(1)
+                elif link.startswith("@"): tgt = link[1:]
+                ref = (await app.get_chat(tgt)).id
+                _FJ_CHAT_IDS[link] = ref
+            member = await app.get_chat_member(ref, user_id)
+            if member.status in (enums.ChatMemberStatus.LEFT, enums.ChatMemberStatus.BANNED):
+                missing.append(ch)
+        except UserNotParticipant:
+            missing.append(ch)
+        except FloodWait:
+            continue
+        except Exception as e:
+            _bug(f"[FORCE-JOIN] چک کانال {link} ممکن نبود: {type(e).__name__}: {str(e)[:120]}")
+    if not missing:
+        _FJ_OK_CACHE[key] = time.time()
+        if len(_FJ_OK_CACHE) > 5000: _FJ_OK_CACHE.clear()
+    return missing
 
 async def delete_panel_message(app, uid, job):
     """پاک‌کردن پیام پنل بعد از زدن «بستن پنل». ترتیب: ۱) nonce یکتا  ۲) تطبیق آیدی پیام  ۳) آیدی استخراج‌شده از inline_message_id (با تأیید via_bot)."""
@@ -533,7 +660,7 @@ async def delete_panel_message(app, uid, job):
         if extra not in cands:
             cands.append(extra); verify.add(extra)
     if not cands:
-        print(f"[PANEL-CLOSE] هیچ کاندیدایی برای پاک‌کردن پیدا نشد (nonce={nonce}, mid={mid})", flush=True)
+        _bug(f"[PANEL-CLOSE] هیچ کاندیدایی برای پاک‌کردن پیدا نشد (nonce={nonce}, mid={mid})")
         return False
     for chat, m in cands:
         if (chat, m) in verify and not await _is_panel_msg(app, chat, m):
@@ -547,135 +674,10 @@ async def delete_panel_message(app, uid, job):
             try:
                 await app.delete_messages(chat, m); return True
             except Exception as e2:
-                print(f"[PANEL-CLOSE] حذف بعد از FloodWait ناموفق chat={chat} mid={m}: {e2!r}", flush=True)
+                _bug(f"[PANEL-CLOSE] حذف بعد از FloodWait ناموفق chat={chat} mid={m}: {e2!r}")
         except Exception as e:
-            print(f"[PANEL-CLOSE] حذف ناموفق chat={chat} mid={m}: {e!r}", flush=True)
+            _bug(f"[PANEL-CLOSE] حذف ناموفق chat={chat} mid={m}: {e!r}")
     return False
-
-# ───────────── ویس به متن (STT) ─────────────
-# سرویس‌ها به ترتیب اولویت امتحان می‌شن؛ هر کدوم که کلیدش در env باشه فعاله:
-#   1) Groq Whisper  → GROQ_API_KEY   (مدل پیش‌فرض whisper-large-v3، با GROQ_STT_MODEL قابل تغییر)
-#   2) OpenAI یا هر API سازگار → OPENAI_API_KEY (+ اختیاری OPENAI_STT_URL / OPENAI_STT_MODEL)
-#   3) رونویسی داخلی تلگرام → فقط برای اکانت‌های پریمیومِ واقعی، به‌عنوان آخرین راه
-STT_MAX_BYTES = 24 * 1024 * 1024      # سقف حجم فایل (سرویس‌ها معمولاً ۲۵MB)
-STT_TIMEOUT = 90
-STT_CHUNK = 3500                      # سقف طول هر پیام خروجی
-_STT_SEM = None                       # هم‌زمانی کل سرور (lazy، داخل event loop ساخته میشه)
-_STT_BUSY = set()                     # هر کاربر هم‌زمان فقط یک تبدیل
-
-class STTError(Exception):
-    """خطایی که پیامش مستقیم به کاربر نشون داده میشه."""
-
-def _stt_providers():
-    out = []
-    k = os.environ.get("GROQ_API_KEY")
-    if k:
-        out.append({"name": "groq", "key": k, "url": "https://api.groq.com/openai/v1/audio/transcriptions",
-                    "model": os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")})
-    k = os.environ.get("OPENAI_API_KEY")
-    if k:
-        out.append({"name": "openai", "key": k, "url": os.environ.get("OPENAI_STT_URL", "https://api.openai.com/v1/audio/transcriptions"),
-                    "model": os.environ.get("OPENAI_STT_MODEL", "whisper-1")})
-    return out
-
-def _stt_http(provider, data, filename, mime):
-    """یک درخواست تبدیل صدا به API سازگار با OpenAI (داخل thread اجرا میشه). متن برمی‌گردونه یا استثنا می‌ده."""
-    last = None
-    for attempt in range(2):
-        try:
-            r = requests.post(provider["url"], headers={"Authorization": f"Bearer {provider['key']}"},
-                              files={"file": (filename, data, mime)},
-                              data={"model": provider["model"], "response_format": "json", "temperature": "0"},
-                              timeout=STT_TIMEOUT)
-            if r.status_code == 200:
-                return (r.json().get("text") or "").strip()
-            last = RuntimeError(f"{provider['name']} HTTP {r.status_code}: {r.text[:200]}")
-            if r.status_code in (400, 401, 403, 404, 413, 422):
-                break                                   # تکرار فایده‌ای نداره
-            time.sleep(2 + attempt * 2 if r.status_code == 429 else 1)
-        except Exception as e:
-            last = e
-            time.sleep(1)
-    raise last
-
-async def _stt_telegram(client, msg):
-    """رونویسی داخلی تلگرام (اکانت پریمیوم)؛ اگه نسخه‌ی Pyrogram این متد رو نداشته باشه استثنا میده و رد میشه."""
-    fn = getattr(raw.functions.messages, "TranscribeAudio", None)
-    if fn is None:
-        raise RuntimeError("TranscribeAudio در این نسخه‌ی Pyrogram نیست")
-    peer = await client.resolve_peer(msg.chat.id)
-    res = await client.invoke(fn(peer=peer, msg_id=msg.id))
-    for _ in range(12):
-        if not getattr(res, "pending", False): break
-        await asyncio.sleep(1.5)
-        res = await client.invoke(fn(peer=peer, msg_id=msg.id))
-    return (getattr(res, "text", "") or "").strip()
-
-_STT_EXT = {"audio/ogg": ".ogg", "audio/opus": ".ogg", "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a",
-            "audio/x-m4a": ".m4a", "audio/m4a": ".m4a", "audio/aac": ".m4a", "audio/wav": ".wav", "audio/x-wav": ".wav",
-            "audio/flac": ".flac", "audio/webm": ".webm", "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mp4"}
-
-def _stt_ext(mime, default):
-    return _STT_EXT.get((mime or "").lower()) or mimetypes.guess_extension(mime or "") or default
-
-def _stt_media_of(rep):
-    """(media, filename, mime) برای ویس / فایل صوتی / ویدیو مسیج / ویدیو؛ در غیر این‌صورت None."""
-    if rep.voice: return rep.voice, "voice.ogg", "audio/ogg"
-    if rep.video_note: return rep.video_note, "video_note.mp4", "video/mp4"
-    if rep.audio:
-        mime = rep.audio.mime_type or "audio/mpeg"
-        return rep.audio, "audio" + _stt_ext(mime, ".mp3"), mime
-    if rep.video: return rep.video, "video.mp4", "video/mp4"
-    d = rep.document
-    if d and (d.mime_type or "").startswith(("audio/", "video/")):
-        return d, "file" + _stt_ext(d.mime_type, ".mp3"), d.mime_type
-    return None
-
-async def stt_transcribe(client, uid, rep):
-    found = _stt_media_of(rep)
-    if not found:
-        raise STTError("❌ روی یک ویس، فایل صوتی یا ویدیو مسیج ریپلای کن.")
-    media, filename, mime = found
-    if (getattr(media, "file_size", 0) or 0) > STT_MAX_BYTES:
-        raise STTError("❌ حجم این فایل زیاده (حداکثر ۲۴ مگابایت).")
-    providers = _stt_providers()
-    use_tg = bool(USER_SETTINGS.get(uid, {}).get("is_real_premium"))
-    if not providers and not use_tg:
-        print("[STT] هیچ سرویسی تنظیم نشده (GROQ_API_KEY / OPENAI_API_KEY در env نیست)", flush=True)
-        raise STTError("❌ سرویس تبدیل ویس به متن فعلاً در دسترس نیست.")
-    data = None
-    if providers:
-        res = await client.download_media(rep, in_memory=True)
-        if hasattr(res, "getvalue"):
-            data = res.getvalue()
-        elif isinstance(res, str) and os.path.exists(res):
-            with open(res, "rb") as f: data = f.read()
-            try: os.remove(res)
-            except Exception: pass
-        if not data:
-            raise STTError("❌ دانلود فایل ناموفق بود.")
-        if len(data) > STT_MAX_BYTES:
-            raise STTError("❌ حجم این فایل زیاده (حداکثر ۲۴ مگابایت).")
-    for p in providers:
-        try:
-            return await asyncio.to_thread(_stt_http, p, data, filename, mime)
-        except Exception as e:
-            print(f"[STT] {p['name']} ناموفق: {e!r}", flush=True)
-    if use_tg:
-        try:
-            return await _stt_telegram(client, rep)
-        except Exception as e:
-            print(f"[STT] telegram ناموفق: {e!r}", flush=True)
-    raise STTError("❌ تبدیل ویس به متن الان انجام نشد؛ چند لحظه بعد دوباره امتحان کن.")
-
-def _stt_split(text, size=STT_CHUNK):
-    parts = []
-    while len(text) > size:
-        cut = text.rfind(" ", 0, size)
-        cut = cut if cut > size // 2 else size
-        parts.append(text[:cut].strip()); text = text[cut:].strip()
-    if text: parts.append(text)
-    return parts or [""]
 
 async def ipc_worker(app, uid):
     os.makedirs(IPC_DIR, exist_ok=True)
@@ -704,10 +706,50 @@ async def ipc_worker(app, uid):
                             json.dump({"joined": not missing}, f)
                         os.replace(os.path.join(IPC_DIR, f"res_{job['req']}.json.tmp"), os.path.join(IPC_DIR, f"res_{job['req']}.json"))
                 except Exception as e:
-                    print(f"[IPC] {e!r}", flush=True)
-        except Exception:
-            pass
+                    _bug(f"[IPC] {e!r}")
+        except Exception as _swl:
+            _swallowed(_swl)
         await asyncio.sleep(0.4)
+
+_CLOCK_DIGIT_MAP = {}
+for _fid, _digits in FONTS.items():
+    for _i, _ch in enumerate(_digits): _CLOCK_DIGIT_MAP[ord(_ch)] = str(_i)
+_CLOCK_SHAPE_RE = re.compile(r"^\d{1,2}[^\w]{1,3}\d{2}$")
+def _is_clock_text(t):
+    """آیا این متن یک «ساعت» است؟ (با هر فونت/دو‌نقطه‌ای که ربات می‌سازد: ۱۲:۴۵، 𝟏𝟐⦂𝟒𝟓، ¹²:⁴⁵ ...)"""
+    import unicodedata
+    n = str(t or "").translate(_CLOCK_DIGIT_MAP)
+    n = unicodedata.normalize("NFKC", n).translate(_CLOCK_DIGIT_MAP)
+    n = re.sub(r"\s*(?:AM|PM)\s*$", "", n.strip(), flags=re.I).strip()
+    return bool(_CLOCK_SHAPE_RE.match(n))
+
+def _strip_clock_from_last(last):
+    """فامیل فعلی را برمی‌گرداند بدون بخش ساعت (اگه ساعتی از قبل توش باشد)."""
+    last = (last or "").strip()
+    if not last: return ""
+    if " | " in last:
+        head, _, tail = last.rpartition(" | ")
+        if _is_clock_text(tail): return head.strip()
+        return last
+    return "" if _is_clock_text(last) else last
+
+async def online_keeper(app, uid):
+    """همیشه آنلاین: حلقه‌ی مستقل (تا خطا یا خواب بقیه‌ی بخش‌ها جلوش را نگیرد). هر ~۴۰ ثانیه وضعیت آنلاین را تازه می‌کند."""
+    await asyncio.sleep(3 + (uid % 10))
+    fails = 0
+    while True:
+        if uid not in running_clients or running_clients[uid] is not app: break
+        try:
+            if getattr(app, "is_connected", True) and load_user(uid).get("always_online_status"):
+                await app.invoke(raw.functions.account.UpdateStatus(offline=False))
+                fails = 0
+        except FloodWait as e:
+            await asyncio.sleep(e.value + 2)
+        except Exception as e:
+            fails += 1
+            if fails in (1, 5) or fails % 50 == 0:
+                _bug(f"[ONLINE] {uid}: {e!r}")
+        await asyncio.sleep(40)
 
 async def background_tasks(app, uid):
     last_clock_time = None
@@ -736,29 +778,28 @@ async def background_tasks(app, uid):
                 if (not settings.get("clock_base_captured")) or settings.get("clock_session_seen") != _sess:
                     try:
                         me = await app.get_me()
-                        settings["base_first_name"] = (me.first_name or "User").split(" | ")[0].strip()
-                        settings["base_last_name"] = (me.last_name or "").split(" | ")[0].strip()
+                        # فقط فامیلِ فعلی گرفته می‌شود (اسم دست‌نخورده می‌ماند)؛ اگه ساعتی توش بود جدا می‌شود و همان ادامه پیدا می‌کند
+                        settings["base_last_name"] = _strip_clock_from_last(me.last_name or "")
                         settings["clock_base_captured"] = True
                         settings["clock_session_seen"] = _sess
                         last_clock_time = None
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                 _clock_key = (time_str, c_font, c_colon)
                 if settings.get("clock_base_captured") and _clock_key != last_clock_time:
                     ft = format_time(time_str, c_font, c_colon)
-                    base_first = settings.get("base_first_name", "User")
                     base_last = settings.get("base_last_name", "")
                     try:
-                        # ساعت همیشه روی فامیل (last name) قرار می‌گیره؛ اگه فامیل نداشت فقط ساعت توی بخش فامیل میاد و نام دست‌نخورده می‌مونه
-                        await app.update_profile(first_name=base_first, last_name=(f"{base_last} | {ft}" if base_last else ft))
+                        # ساعت همیشه جلوی فامیل (last name) قرار می‌گیره؛ اسم اصلاً دست نمی‌خورد
+                        await app.update_profile(last_name=(f"{base_last} | {ft}" if base_last else ft))
                         last_clock_time = _clock_key
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
             elif settings.get("clock_base_captured"):
                 # خاموش شد: اسم/فامیلِ اصلی برگردانده می‌شود و حافظه‌ی قبلی پاک می‌شود
                 try:
-                    await app.update_profile(first_name=settings.get("base_first_name") or "User", last_name=settings.get("base_last_name", ""))
+                    await app.update_profile(last_name=settings.get("base_last_name", ""))
                 except FloodWait as e: await asyncio.sleep(e.value + 2)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 settings["clock_base_captured"] = False
                 settings["clock_session_seen"] = None
                 settings["base_first_name"] = ""; settings["base_last_name"] = ""
@@ -770,22 +811,22 @@ async def background_tasks(app, uid):
                 if (not settings.get("bio_base_captured")) or settings.get("bio_session_seen") != _bsess:
                     try:
                         full = await app.invoke(raw.functions.users.GetFullUser(id=await app.resolve_peer("me")))
-                        settings["base_bio"] = (full.full_user.about or "").rsplit(" | ", 1)[0]
+                        settings["base_bio"] = _strip_clock_from_last(full.full_user.about or "")
                         settings["bio_base_captured"] = True
                         settings["bio_session_seen"] = _bsess
                         last_bio_time = None
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                 _bio_key = (time_str, b_font, c_colon)
                 if settings.get("bio_base_captured") and _bio_key != last_bio_time:
                     ft = format_time(time_str, b_font, c_colon)
                     bio = settings.get("base_bio", "")
                     try: await app.update_profile(bio=(f"{bio} | {ft}" if bio else ft)[:70]); last_bio_time = _bio_key
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
             elif settings.get("bio_base_captured"):
                 try: await app.update_profile(bio=settings.get("base_bio", ""))
                 except FloodWait as e: await asyncio.sleep(e.value + 2)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 settings["bio_base_captured"] = False
                 settings["bio_session_seen"] = None
                 settings["base_bio"] = ""
@@ -800,7 +841,7 @@ async def background_tasks(app, uid):
                         settings["meow_last"] = time.time()
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
                     except Exception as e:
-                        print(f"[MEOW] {uid}: {e!r}", flush=True)
+                        _bug(f"[MEOW] {uid}: {e!r}")
                         settings["meow_last"] = time.time()   # خطا (مثلاً بسته بودن چت): دور بعدی دوباره تلاش می‌کند
             else:
                 settings["meow_last"] = 0
@@ -870,14 +911,6 @@ async def background_tasks(app, uid):
 
             USER_SETTINGS[uid] = settings
 
-            if settings.get("always_online_status"):
-                last_online = settings.get("last_online_ping", 0)
-                if time.time() - last_online >= 50:
-                    try:
-                        await app.invoke(raw.functions.account.UpdateStatus(offline=False))
-                    except Exception: pass
-                    USER_SETTINGS[uid]["last_online_ping"] = time.time()
-
             if settings.get("tabchi_status") and has_perm(uid, "p_tabchi"):
                 banners = settings.get("tabchi_banners", {})
                 antirip = settings.get("tabchi_antirip", True)
@@ -940,10 +973,10 @@ async def background_tasks(app, uid):
                             except FloodWait as e:
                                 await asyncio.sleep(e.value)
                             except Exception as e:
-                                print(f"[DEBUG] خطا در ارسال بنر {bnum} به {chat_id_str}: {e}", flush=True)
+                                _bug(f"[DEBUG] خطا در ارسال بنر {bnum} به {chat_id_str}: {e}")
 
             current_time = time.time()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         await asyncio.sleep(1)
 
 # ───────────── دانلودر اینستاگرام / یوتیوب / تیک‌تاک (yt-dlp؛ بدون ربات تلگرامی) ─────────────
@@ -985,9 +1018,9 @@ def _social_extract_url(message):
 def _ig_cookie_source():
     """کوکی اینستاگرام (فرمت Netscape / cookies.txt) از اکانت دوم. اولویت:
     ۱) IG_COOKIES_FILE = مسیر فایل   ۲) IG_COOKIES_B64 = محتوای فایل به‌صورت base64   ۳) ig_cookies.txt کنار core_bot.py"""
-    p = os.environ.get("IG_COOKIES_FILE", "").strip()
+    p = IG_COOKIES_FILE.strip()
     if p and os.path.isfile(p): return ("file", p)
-    b64 = "".join(os.environ.get("IG_COOKIES_B64", "").split())
+    b64 = "".join(IG_COOKIES_B64.split())
     if b64: return ("b64", b64)
     local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ig_cookies.txt")
     if os.path.isfile(local): return ("file", local)
@@ -1006,11 +1039,109 @@ def _prepare_ig_cookies(workdir):
             import base64
             with open(dst, "wb") as f: f.write(base64.b64decode(src[1]))
         try: os.chmod(dst, 0o600)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         return dst
     except Exception as e:
-        print(f"[DL] خواندن کوکی اینستاگرام ناموفق بود: {e}", flush=True)
+        _bug(f"[DL] خواندن کوکی اینستاگرام ناموفق بود: {e}")
         return None
+
+
+_IG_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+def _ig_shortcode(url):
+    m = re.search(r"instagram\.com/(?:[\w.]+/)?(p|reel|reels|tv)/([\w-]+)", url or "", re.I)
+    return (m.group(1).lower(), m.group(2)) if m else (None, None)
+
+def _ig_media_id(code):
+    n = 0
+    for ch in code[:11] if len(code) > 28 else code:
+        n = n * 64 + _IG_ALPHA.index(ch)
+    return n
+
+def _ig_cookies_dict(cookiefile):
+    out = {}
+    try:
+        with open(cookiefile, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("#HttpOnly_"): line = line[len("#HttpOnly_"):]
+                elif line.startswith("#") or not line: continue
+                p = line.split("\t")
+                if len(p) >= 7 and "instagram" in p[0]: out[p[5]] = p[6]
+    except Exception as _swl: _swallowed(_swl)
+    return out
+
+def _ig_save_urls(urls, code, workdir):
+    h = {"User-Agent": _BROWSER_UA, "Referer": "https://www.instagram.com/"}
+    files = []
+    for i, u in enumerate(urls[:10], 1):
+        try:
+            r = requests.get(u, headers=h, timeout=30)
+            r.raise_for_status()
+            if len(r.content) < 2000: continue
+            low = u.lower().split("?")[0]
+            ext = ".mp4" if low.endswith(".mp4") else ".jpg"
+            path = os.path.join(workdir, f"{i:03d}_{code}{ext}")
+            with open(path, "wb") as f: f.write(r.content)
+            files.append(path)
+        except Exception as e:
+            _bug(f"[DL] IG media {i} دانلود نشد: {e!r}")
+    return files
+
+def _ig_photo_fallback(url, workdir, cookiefile=None):
+    """پست‌های عکس‌دار (تک‌عکس/اسلاید) که yt-dlp نمی‌گیرد: ۱) API با کوکی ۲) صفحه‌ی embed ۳) og:image. خروجی: (info, files) یا None."""
+    kind, code = _ig_shortcode(url)
+    if not code or kind != "p": return None
+    caption, urls = "", []
+    # ۱) API رسمیِ وب با کوکی اکانت دوم (کامل‌ترین؛ همه‌ی اسلایدها)
+    if cookiefile:
+        try:
+            ck = _ig_cookies_dict(cookiefile)
+            if ck.get("sessionid"):
+                r = requests.get(f"https://www.instagram.com/api/v1/media/{_ig_media_id(code)}/info/",
+                                 headers={"User-Agent": _BROWSER_UA, "X-IG-App-ID": "936619743392459",
+                                          "X-CSRFToken": ck.get("csrftoken", ""), "X-Requested-With": "XMLHttpRequest",
+                                          "Referer": f"https://www.instagram.com/p/{code}/"}, cookies=ck, timeout=20)
+                if r.status_code == 200:
+                    it = (r.json().get("items") or [{}])[0]
+                    caption = ((it.get("caption") or {}).get("text") or "")
+                    for node in (it.get("carousel_media") or [it]):
+                        if node.get("video_versions"): urls.append(node["video_versions"][0]["url"])
+                        else:
+                            c = (node.get("image_versions2") or {}).get("candidates") or []
+                            if c: urls.append(c[0]["url"])
+        except Exception as e:
+            pass
+    # ۲) صفحه‌ی embed (بدون لاگین)
+    if not urls:
+        try:
+            r = requests.get(f"https://www.instagram.com/p/{code}/embed/captioned/", headers={"User-Agent": _BROWSER_UA}, timeout=20)
+            body = r.text
+            seen = set()
+            for m in re.finditer(r'"display_url"\s*:\s*"(.*?)"', body):
+                try: u = json.loads('"' + m.group(1) + '"')
+                except Exception: continue
+                k = u.split("?")[0]
+                if k not in seen: seen.add(k); urls.append(u)
+            if not urls:
+                for m in re.finditer(r'class="EmbeddedMediaImage"[^>]*?src="(.*?)"', body):
+                    urls.append(html.unescape(m.group(1)))
+            cm = re.search(r'class="Caption".*?</a>(.*?)<div class="CaptionComments"', body, re.S)
+            if cm: caption = html.unescape(re.sub(r"<[^>]+>", " ", cm.group(1))).strip()
+        except Exception as e:
+            pass
+    # ۳) og:image (فقط عکس اول)
+    if not urls:
+        try:
+            r = requests.get(f"https://www.instagram.com/p/{code}/", headers={"User-Agent": "facebookexternalhit/1.1"}, timeout=20)
+            m = re.search(r'property="og:image"\s+content="(.*?)"', r.text) or re.search(r'content="(.*?)"\s+property="og:image"', r.text)
+            if m: urls.append(html.unescape(m.group(1)))
+        except Exception as e:
+            pass
+    if not urls: return None
+    files = _ig_save_urls(urls, code, workdir)
+    return ({"title": caption.strip()[:200]}, files) if files else None
+
 
 
 def _ytdlp_base_opts(platform, workdir):
@@ -1029,7 +1160,14 @@ def _ytdlp_base_opts(platform, workdir):
         "concurrent_fragment_downloads": 4, "max_filesize": DL_MAX_BYTES,
     }
     if has_ffmpeg: opts["merge_output_format"] = "mp4"
-    proxy = os.environ.get("DL_PROXY", "").strip()  # مثلاً http://user:pass@host:port  (پروکسی با IP خانگی)
+    opts["sleep_interval_requests"] = 1   # فاصله بین درخواست‌های داخلی؛ فشار کمتر = بلاک‌شدن کمتر
+    try:   # شبیه‌سازی مرورگر واقعی (با curl_cffi) تا پلتفرم‌ها ترافیک را «ربات» تشخیص ندهند
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        import curl_cffi  # noqa: F401
+        opts["impersonate"] = ImpersonateTarget("chrome")
+    except Exception as _swl:
+        _swallowed(_swl)
+    proxy = DL_PROXY.strip()  # مثلاً http://user:pass@host:port  (پروکسی با IP خانگی)
     if proxy: opts["proxy"] = proxy
     if platform == "YouTube":
         # حل چالش‌های جاوااسکریپتی یوتیوب به یک JS runtime روی سرور نیاز داره (deno / node / quickjs / bun)
@@ -1068,7 +1206,43 @@ def _tikwm_download(url, workdir):
     return {"title": d.get("title")}, [path]
 
 
+_DL_GATE = threading.Semaphore(2)          # حداکثر ۲ دانلود هم‌زمان در کل سرور
+_DL_LAST = {}                              # آخرین زمان درخواست هر پلتفرم
+_DL_LAST_LOCK = threading.Lock()
+_DL_MIN_GAP = {"Instagram": 8.0, "YouTube": 4.0, "TikTok": 3.0}
+
+def _dl_pace(platform):
+    """بین درخواست‌های پشت‌سرهم هر پلتفرم فاصله می‌اندازد تا IP سرور محدود (rate-limit) نشود."""
+    gap = _DL_MIN_GAP.get(platform, 4.0)
+    with _DL_LAST_LOCK:
+        now = time.time()
+        wait = max(0.0, _DL_LAST.get(platform, 0) + gap - now)
+        _DL_LAST[platform] = now + wait
+    if wait: time.sleep(wait)
+
+def _is_rate_limited(err):
+    t = _ANSI_RE.sub("", str(err)).lower()
+    return "429" in t or "too many requests" in t or ("rate" in t and "limit" in t)
+
 def _download_social(url, platform, workdir):
+    """(blocking) با صف و فاصله‌گذاری: حداکثر ۲ دانلود هم‌زمان؛ اگه محدودیت خورد با صبر دوباره تلاش می‌کند."""
+    with _DL_GATE:
+        last = None
+        for delay in (0, 6, 20):
+            if delay: time.sleep(delay)
+            _dl_pace(platform)
+            try:
+                return _download_social_once(url, platform, workdir)
+            except Exception as e:
+                last = e
+                if not _is_rate_limited(e): raise
+                pass
+                for f in os.listdir(workdir):
+                    try: os.remove(os.path.join(workdir, f))
+                    except Exception as _swl: _swallowed(_swl)
+        raise last
+
+def _download_social_once(url, platform, workdir):
     """(blocking) دانلود با yt-dlp و چند راه پشتیبان. خروجی: (info, [مسیر فایل‌ها])"""
     import yt_dlp
     attempts = []
@@ -1095,11 +1269,17 @@ def _download_social(url, platform, workdir):
             last_err = RuntimeError("فایلی دانلود نشد (احتمالاً حجمش بیشتر از حد مجازه).")
         except Exception as e:
             last_err = e
-            print(f"[DL] {platform} attempt شکست خورد: {_ANSI_RE.sub('', str(e))[:300]}", flush=True)
+            pass
+    if platform == "Instagram":
+        try:
+            res = _ig_photo_fallback(url, workdir, locals().get("ck"))
+            if res: return res
+        except Exception as e:
+            pass
     if platform == "TikTok":
         try: return _tikwm_download(url, workdir)
         except Exception as e:
-            print(f"[DL] TikWM هم شکست خورد: {e}", flush=True)
+            pass
     raise last_err or RuntimeError("دانلود ناموفق بود.")
 
 
@@ -1136,7 +1316,7 @@ def _video_meta(path, info=None):
             st = (j.get("streams") or [{}])[0]
             meta["width"] = int(st.get("width") or meta["width"]); meta["height"] = int(st.get("height") or meta["height"])
             meta["duration"] = int(float((j.get("format") or {}).get("duration") or meta["duration"]))
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
     if shutil.which("ffmpeg"):
         out = path + ".thumb.jpg"
         for ss in ("1", "0"):
@@ -1145,7 +1325,7 @@ def _video_meta(path, info=None):
                                 "-vf", "scale=320:-2", out], timeout=30, check=True, stdin=subprocess.DEVNULL)
                 if os.path.exists(out) and os.path.getsize(out) > 0:
                     meta["thumb"] = out; break
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
     return meta
 
 
@@ -1177,7 +1357,7 @@ def register_handlers(app, uid):
         text = str(text)
         if text.startswith(("⏳", "🔍", "🧠 در حال")):
             try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
             return
         command_lines = re.findall(r'(?m)^\s*(?:🔸|🎨|⌨️|🔗|❌|🗑|🧹|✅)\s*`?\.[\wآ-ی‌]+', text)
         if command_lines:
@@ -1193,7 +1373,7 @@ def register_handlers(app, uid):
                 await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
         except Exception:
             try: await message.edit_text(text, disable_web_page_preview=True, parse_mode=parse_mode)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
 
     async def locked_msg(message):
         await safe_edit(message, "🔒 **این قابلیت قفل است!**\nلطفاً برای استفاده، آن را از بخش 'مدیریت سلف من' در ربات فروشگاه فعال کنید.")
@@ -1211,7 +1391,7 @@ def register_handlers(app, uid):
         ".اکشن": "p_action", ".منشی": "p_monshi", ".فیلترکلمات": "p_filter",
         ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall",
         ".سین‌زن": "p_readall", ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
-        ".سکوت": "p_mute", ".هوش": "p_ai", ".کیوار": "p_qr", ".پروفایل": "p_profile",
+        ".هوش": "p_ai", ".کیوار": "p_qr", ".پروفایل": "p_profile",
         ".ترجمه": "p_translate", ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
         ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi", ".زماندار": "p_schedule",
         ".ایموجی پریمیوم": "p_premium_emoji", ".ماشین حساب": "calc_main", ".محتوا": "p_content"
@@ -1249,9 +1429,9 @@ def register_handlers(app, uid):
                 if proc.returncode == 0 and os.path.exists(out): send_path = out
             await client.send_video_note(message.chat.id, send_path, duration=dur, length=384, reply_to_message_id=rep.id)
             try: await message.delete()
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
         except Exception as e:
-            print(f"[ROUND-VIDEO] {e!r}", flush=True)
+            _bug(f"[ROUND-VIDEO] {e!r}")
             await safe_edit(message, "❌ ساخت ویدیو گرد ناموفق بود.")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1309,9 +1489,9 @@ def register_handlers(app, uid):
                 finally:
                     if path and os.path.exists(str(path)):
                         try: os.remove(path)
-                        except Exception: pass
+                        except Exception as _swl: _swallowed(_swl)
         except Exception as e:
-            print(f"[COPY-PROFILE] {e!r}", flush=True)
+            _bug(f"[COPY-PROFILE] {e!r}")
         if done:
             msg = "✅ " + " و ".join(done) + " کپی شد."
             if failed: msg += "\n⚠️ " + " و ".join(failed) + " کپی نشد (ندارد یا قابل دسترس نیست)."
@@ -1393,7 +1573,7 @@ def register_handlers(app, uid):
                     text_out = n_text
                     ents_out = [{"type": "CUSTOM_EMOJI", **e} for e in t_ents]
             except Exception as e:
-                print(f"[CONTENT] trigger {e!r}", flush=True)
+                _bug(f"[CONTENT] trigger {e!r}")
         has_custom = any(e.get("type") == "CUSTOM_EMOJI" for e in ents_out)
         try:
             if has_custom and not is_premium:
@@ -1415,10 +1595,10 @@ def register_handlers(app, uid):
                     except FloodWait as fw:
                         await asyncio.sleep(fw.value)
                     except Exception as e:
-                        print(f"[CONTENT] inline {e!r}", flush=True)
+                        _bug(f"[CONTENT] inline {e!r}")
                 if sent:
                     try: await message.delete()
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                 else:
                     await message.edit_text(text_out, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
             else:
@@ -1430,7 +1610,7 @@ def register_handlers(app, uid):
         except StopPropagation:
             raise
         except Exception as e:
-            print(f"[CONTENT] {e!r}", flush=True)
+            _bug(f"[CONTENT] {e!r}")
         raise StopPropagation
 
     @app.on_message(filters.me & filters.text, group=-2)
@@ -1457,20 +1637,20 @@ def register_handlers(app, uid):
         except StopPropagation:
             raise
         except Exception as e:
-            print(f"[PANEL-SHORTCUT] {matched}: {e!r}", flush=True)
+            _bug(f"[PANEL-SHORTCUT] {matched}: {e!r}")
             await safe_edit(message, "⚠️ بازکردن بخش موردنظر ناموفق بود.")
             raise StopPropagation
 
     @app.on_message(filters.me & filters.text & filters.regex(r"^(?:\.(?:پنل|panel|pnl)(?:\s[\s\S]*)?|(?:پنل|panel|pnl))\s*$", flags=re.IGNORECASE), group=-1)
     async def trigger_glass_panel(client, message):
-        print(f"🟣 [PANEL-CMD] درخواست پنل از {uid} دریافت شد", flush=True)
+        pass
         await safe_edit(message, "⏳ در حال ارتباط با پنل شیشه‌ای امکانات...")
         try:
             sent = await send_inline_tracked(app, uid, message.chat.id, sign_panel_query(uid, "panel"))
             if not sent: return await safe_edit(message, "❌ ارتباط با ربات پنل برقرار نشد. لطفاً مجدداً امتحان کنید.")
             await message.delete()
         except Exception as e:
-            print(f"🔴 [PANEL-CMD] خطا برای {uid}: {repr(e)}", flush=True)
+            _bug(f"🔴 [PANEL-CMD] خطا برای {uid}: {repr(e)}")
             await safe_edit(message, "⚠️ خطای ارتباطی! لطفاً لحظاتی بعد دوباره امتحان کنید.")
 
     @app.on_message(filters.me & filters.command("انقضا", prefixes="."))
@@ -1551,13 +1731,13 @@ def register_handlers(app, uid):
         msg = await message.edit_text(f"✅ پیام شما ذخیره شد و `{secs}` ثانیه دیگر ارسال می‌شود.")
         await asyncio.sleep(0.5) 
         try: await msg.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         
         await asyncio.sleep(max(secs - 0.5, 0))
         try:
             if entities: await app.send_message(message.chat.id, text, entities=entities, parse_mode=enums.ParseMode.DISABLED)
             else: await app.send_message(message.chat.id, text)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("اسکرین", prefixes="."))
     async def screen_msg(client, message):
@@ -1576,7 +1756,7 @@ def register_handlers(app, uid):
                     await message.delete()
                     # فقط همون دو پیام آخر (فورواردِ ما + جواب ربات) پاک می‌شن، نه کل چت با ربات
                     try: await app.delete_messages(bot_id, [fwd.id, bot_msg.id])
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                     return
             await safe_edit(message, "❌ دریافت اسکرین‌شات در حال حاضر امکان‌پذیر نیست.")
         except Exception as e:
@@ -1647,7 +1827,7 @@ def register_handlers(app, uid):
                     if msg.entities:
                         for ent in msg.entities:
                             if ent.type == enums.MessageEntityType.TEXT_LINK and ent.url and 'proxy?' in ent.url: results.append(ent.url)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
         results = list(dict.fromkeys(results))
 
         if results:
@@ -1684,7 +1864,7 @@ def register_handlers(app, uid):
                 db[str(uid)]["bio_clock_status"] = False
                 save_db(db)
                 try: await app.update_profile(bio=s.get("base_bio", ""))
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 await safe_edit(message, "❌ نمایش ساعت روی بیو غیرفعال شد.")
         elif target == "اسم":
             action = parts[2] if len(parts) > 2 else ""
@@ -1705,7 +1885,7 @@ def register_handlers(app, uid):
                 db[str(uid)]["clock_status"] = False
                 save_db(db)
                 try: await app.update_profile(first_name=s.get("base_first_name", "User"), last_name=s.get("base_last_name", ""))
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 await safe_edit(message, "❌ نمایش ساعت در اسم غیرفعال شد.")
 
     @app.on_message(filters.me & filters.command("میو", prefixes="."))
@@ -1768,7 +1948,7 @@ def register_handlers(app, uid):
         sync_spams_db()
 
         try: await message.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
         async def run_spam():
             for i in range(total):
@@ -1975,7 +2155,7 @@ def register_handlers(app, uid):
             info, files = await asyncio.to_thread(_download_social, url, platform, workdir)
             await safe_edit(message, "⏳ در حال آپلود...")
             title = str(info.get("title") or "").strip()
-            cap = f"📥 دانلود شده از {platform}" + (f"\n{title[:180]}" if title else "")
+            cap = f"📥 دانلود شده از {platform}" + (f"\n{title[:180]}" if title else "") + f"\n{url}\nAtlas Self"
 
             def kind_of(path):
                 low = path.lower()
@@ -2008,9 +2188,9 @@ def register_handlers(app, uid):
                     elif k == "audio": await _tg_call(app.send_audio, chat_id, f, caption=c, opt=opt)
                     else: await _tg_call(app.send_document, chat_id, f, caption=c, opt=opt)
             try: await message.delete()
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
         except Exception as e:
-            print(f"[DL] {platform} {url}\n{traceback.format_exc()}", flush=True)
+            _bug(f"[DL] {platform} {url}")
             await safe_edit(message, f"❌ {_dl_error_text(platform, e)}")
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -2145,8 +2325,16 @@ def register_handlers(app, uid):
         chat_ref = int(f"-100{chat_part}") if is_private else chat_part
         chat_id = message.chat.id
         opt = {}
-        if getattr(message, "message_thread_id", None):
-            opt["message_thread_id"] = message.message_thread_id
+        # تاپیک انجمن (فروم): ارسال باید داخل همان تاپیکی برود که دستور در آن زده شد.
+        thread_id = getattr(message, "message_thread_id", None)
+        if not thread_id and getattr(message.chat, "is_forum", False):
+            thread_id = getattr(message, "reply_to_top_message_id", None)
+        if thread_id:
+            import inspect
+            try: _supports_thread = "message_thread_id" in inspect.signature(app.send_message).parameters
+            except Exception: _supports_thread = True
+            if _supports_thread: opt["message_thread_id"] = thread_id
+            else: opt["reply_to_message_id"] = thread_id   # پایروگرام قدیمی: ریپلای به پیام ریشه‌ی تاپیک
 
         import shutil, tempfile
         from pyrogram.errors import PeerIdInvalid, ChannelPrivate, ChannelInvalid, MessageIdInvalid
@@ -2154,6 +2342,21 @@ def register_handlers(app, uid):
 
         tmp = tempfile.mkdtemp(prefix="tgdl_")
         state = {"t": 0.0}
+        stage = {"v": "fetch"}   # fetch/download → send ؛ برای تشخیص اینکه خطا مربوط به مبدأ است یا مقصد
+
+        async def _ensure_dest():
+            """نشست in_memory است؛ مطمئن می‌شویم چتِ مقصد (گروه) در کش پایروگرام شناخته‌شده است."""
+            try:
+                await app.resolve_peer(chat_id)
+                return
+            except Exception as _swl:
+                _swallowed(_swl)
+            try:
+                await app.get_chat(chat_id)
+                return
+            except Exception as _swl:
+                _swallowed(_swl)
+            await _tg_warm_peer(chat_id)
 
         async def prog(cur, total):
             now = time.time()
@@ -2191,12 +2394,14 @@ def register_handlers(app, uid):
                 if not items:
                     return await safe_edit(message, "❌ فرمت این آلبوم پشتیبانی نمی‌شود.")
                 await safe_edit(message, "⏳ در حال آپلود...")
+                stage["v"] = "send"; await _ensure_dest()
                 await _tg_call(app.send_media_group, chat_id, items, opt=opt)
 
             # ── پیام‌های دارای رسانه ──
             elif any(getattr(src, k, None) for k in TG_MEDIA_KINDS):
                 kind, obj, path, thumb = await _tg_download(src, tmp, prog)
                 await safe_edit(message, "⏳ در حال آپلود...")
+                stage["v"] = "send"; await _ensure_dest()
                 kw = _tg_media_kwargs(kind, obj, thumb, src)
                 o = dict(opt)
                 if getattr(src, "has_media_spoiler", False) and kind in ("photo", "video", "animation"):
@@ -2205,6 +2410,7 @@ def register_handlers(app, uid):
 
             # ── متن ساده ──
             elif src.text:
+                stage["v"] = "send"; await _ensure_dest()
                 kw = {"parse_mode": enums.ParseMode.DISABLED}
                 if src.entities: kw["entities"] = src.entities
                 await _tg_call(app.send_message, chat_id, str(src.text), opt=opt, **kw)
@@ -2222,14 +2428,18 @@ def register_handlers(app, uid):
                 return await safe_edit(message, "❌ نوع این پیام (نظرسنجی/بازی/...) پشتیبانی نمی‌شود.")
 
             try: await message.delete()
-            except Exception: pass
-        except (ChannelPrivate, ChannelInvalid, PeerIdInvalid):
-            await safe_edit(message, "❌ به این چت دسترسی ندارم؛ مطمئن شو اکانتت عضو همون گروه/کانال هست.")
+            except Exception as _swl: _swallowed(_swl)
+        except (ChannelPrivate, ChannelInvalid, PeerIdInvalid) as e:
+            _bug(f"[TG-DL] stage={stage['v']} {type(e).__name__}: {e}")
+            if stage["v"] == "send":
+                await safe_edit(message, "❌ ارسال به این چت ممکن نشد (دسترسی ارسال مدیا در این گروه/تاپیک را نداری یا چت شناخته نشد).")
+            else:
+                await safe_edit(message, "❌ به چتِ مبدأ لینک دسترسی ندارم؛ مطمئن شو اکانتت عضو همون گروه/کانال هست.")
         except MessageIdInvalid:
             await safe_edit(message, "❌ پیام پیدا نشد (شماره‌ی پیام در لینک نامعتبره).")
         except Exception as e:
-            print(f"[TG-DL] {traceback.format_exc()}", flush=True)
-            await safe_edit(message, f"❌ خطا: {e}")
+            pass
+            await safe_edit(message, f"❌ خطا ({type(e).__name__}): {str(e)[:200]}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -2243,7 +2453,7 @@ def register_handlers(app, uid):
             identity_note = "اگه در مورد نام، هویت یا اینکه چه هوش مصنوعی‌ای هستی پرسیدن، بگو اسمت «Atlas Self» هست. حالا به این پیام پاسخ بده: "
             url = f"https://text.pollinations.ai/prompt/{urllib.parse.quote(identity_note + query)}"
             res = await asyncio.to_thread(requests.get, url, headers={'User-Agent': 'Mozilla'}, timeout=20)
-            if res.status_code == 200: await safe_edit(message, f"🤖 **پاسخ:**\n\n{res.text}")
+            if res.status_code == 200: await safe_edit(message, f"🤖 **پاسخ:**\n\n{res.text}", brand_newline=True)
             else: await safe_edit(message, "❌ سرور هوش مصنوعی در دسترس نیست.")
         except Exception: await safe_edit(message, "❌ خطا در دریافت پاسخ از هوش مصنوعی.")
 
@@ -2291,7 +2501,7 @@ def register_handlers(app, uid):
             target_val = cfg["target"]
         emoji = cfg["emoji"]
         try: await message.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         attempts = 0
         while attempts < 30:
             try:
@@ -2360,7 +2570,7 @@ def register_handlers(app, uid):
                     try:
                         p = float(data[f'{sym}TMN']['stats']['lastPrice'])
                         out += f"{emoji} **{c_name}:** `{p:,.0f}` تومان\n"
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                 await safe_edit_nl(message, out)
             else:
                 if cmd in coins:
@@ -2374,20 +2584,26 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("ترجمه", prefixes="."))
     async def translate_text(client, message):
         if not has_perm(uid, "p_translate"): return await locked_msg(message)
-        if not message.reply_to_message or not message.reply_to_message.text:
+        rep = message.reply_to_message
+        src_text = ((rep.text or rep.caption) if rep else None) or ""
+        if not src_text.strip():
             return await safe_edit(message, "🌍 **مترجم آنلاین**\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه.\n\n🔸 `.ترجمه [زبان]` (با ریپلای)\n\nمثال: `.ترجمه انگلیسی`")
 
-        t_lang = message.command[1] if len(message.command) > 1 else "fa"
-        t_lang = LANG_MAP.get(t_lang, t_lang)
-
-        if len(t_lang) > 5:
-            return await safe_edit(message, "❌ زبان واردشده شناسایی نشد.")
+        raw_lang = " ".join(message.command[1:]).strip().lower()
+        if not raw_lang:   # بدون زبان: متن فارسی → انگلیسی، بقیه → فارسی
+            fa = len(re.findall(r"[\u0600-\u06FF]", src_text)); lat = len(re.findall(r"[A-Za-z]", src_text))
+            raw_lang = "en" if fa > lat else "fa"
+        t_lang = LANG_MAP.get(raw_lang, raw_lang)
+        if not re.fullmatch(r"[a-z]{2,3}(-[a-z]{2,4})?", t_lang):
+            return await safe_edit(message, "❌ زبان واردشده شناسایی نشد. مثال: `.ترجمه انگلیسی` یا `.ترجمه en`")
 
         await safe_edit(message, "⏳ در حال ترجمه...")
         try:
-            tr = await translator.translate(message.reply_to_message.text, targetlang=t_lang)
-            await safe_edit(message, f"🌍 **ترجمه ({t_lang}):**\n\n`{tr.text}`")
-        except Exception: await safe_edit(message, "❌ ترجمه متن با خطا مواجه شد.")
+            out = await translate_robust(src_text, t_lang)
+            await safe_edit(message, f"🌍 **ترجمه ({t_lang}):**\n\n`{out.replace(chr(96), chr(39))[:3800]}`\nAtlas Self", brand=False)
+        except Exception as e:
+            _bug(f"[TRANSLATE] {type(e).__name__}: {e}")
+            await safe_edit(message, "❌ ترجمه الان انجام نشد (سرویس ترجمه جواب نداد)؛ چند ثانیه بعد دوباره امتحان کن.")
 
     @app.on_message(filters.me & filters.command("ویس", prefixes="."))
     async def tts_voice(client, message):
@@ -2400,56 +2616,14 @@ def register_handlers(app, uid):
             await edge_tts.Communicate(text, "fa-IR-FaridNeural").save(vf)
             await app.send_voice(message.chat.id, voice=vf, reply_to_message_id=message.reply_to_message_id)
             try: await message.delete()
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
         except Exception as e:
-            print(f"[DEBUG] خطا در متن به ویس: {repr(e)}", flush=True)
+            _bug(f"[DEBUG] خطا در متن به ویس: {repr(e)}")
             await safe_edit(message, "❌ تبدیل متن به ویس انجام نشد.")
         finally:
             if os.path.exists(vf):
                 try: os.remove(vf)
-                except Exception: pass
-
-    @app.on_message(filters.me & filters.text & filters.regex(r"^\.متن\s*$"), group=-6)
-    async def stt_voice_cmd(client, message):
-        """ویس به متن: `.متن` با ریپلای روی ویس. (گروهِ جلوتر از «.متن کامنت …»؛ فقط وقتی هیچ آرگومانی نیست کار می‌کنه)"""
-        global _STT_SEM
-        if not has_perm(uid, "p_stt"):
-            await locked_msg(message); raise StopPropagation
-        rep = message.reply_to_message
-        if not rep:
-            await safe_edit(message, "🎙 **ویس به متن**\n\nهر ویس، فایل صوتی یا ویدیو مسیجی رو به متن تبدیل می‌کنه و همون‌جا جواب می‌ده.\n\n🔸 `.متن` (ریپلای روی ویس)")
-            raise StopPropagation
-        if uid in _STT_BUSY:
-            await safe_edit(message, "⏳ هنوز ویس قبلی در حال تبدیله؛ کمی صبر کن.")
-            raise StopPropagation
-        _STT_BUSY.add(uid)
-        try:
-            await safe_edit(message, "⏳ در حال تبدیل ویس به متن...")
-            if _STT_SEM is None: _STT_SEM = asyncio.Semaphore(4)
-            try:
-                async with _STT_SEM:
-                    text = await asyncio.wait_for(stt_transcribe(client, uid, rep), timeout=STT_TIMEOUT * 3)
-            except STTError as e:
-                await safe_edit(message, str(e), brand=False, quote=False)
-            except Exception as e:
-                print(f"[STT] خطای پیش‌بینی‌نشده: {e!r}\n{traceback.format_exc()}", flush=True)
-                await safe_edit(message, "❌ تبدیل ویس به متن انجام نشد.", brand=False, quote=False)
-            else:
-                if not text:
-                    await safe_edit(message, "❌ هیچ گفتاری در این ویس تشخیص داده نشد.", brand=False, quote=False)
-                else:
-                    chunks = _stt_split(text)
-                    await safe_edit(message, "📝 **ویس به متن**\n\n" + chunks[0])
-                    for extra in chunks[1:]:
-                        try:
-                            await client.send_message(message.chat.id, extra, entities=[blockquote_entity(extra)], parse_mode=None,
-                                                      reply_to_message_id=message.id)
-                        except Exception as e:
-                            print(f"[STT] ارسال بخش‌های بعدی ناموفق: {e!r}", flush=True)
-                            break
-        finally:
-            _STT_BUSY.discard(uid)
-        raise StopPropagation
+                except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("لینک", prefixes="."))
     async def file_to_link_cmd(client, message):
@@ -2514,7 +2688,7 @@ def register_handlers(app, uid):
                         if os.path.exists(path):
                             return path, info.get("title"), (info.get("artist") or info.get("uploader")), info.get("duration")
                 except Exception as e:
-                    print(f"[DEBUG] سرچ آهنگ با {search_prefix} شکست خورد: {repr(e)}", flush=True)
+                    pass
             return None, None, None, None
 
         path = None
@@ -2529,19 +2703,19 @@ def register_handlers(app, uid):
             )
             await message.delete()
         except Exception as e:
-            print(f"[DEBUG] خطا در ارسال آهنگ: {repr(e)}", flush=True)
+            _bug(f"[DEBUG] خطا در ارسال آهنگ: {repr(e)}")
             await safe_edit(message, "❌ اهنگ موردنظر یافت نشد.")
         finally:
             if path and os.path.exists(path):
                 try: os.remove(path)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("قلب", prefixes="."))
     async def anim_cmd(client, message):
         if not has_perm(uid, "p_anim"): return await locked_msg(message)
         for h in ["❤️", "🧡", "💛", "💚", "💙", "💜", "🤎", "🖤", "🤍", "💖"]:
             try: await message.edit_text(h); await asyncio.sleep(0.3)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("تگ", prefixes=".") & filters.group)
     async def tag_all_members(client, message):
@@ -2553,7 +2727,7 @@ def register_handlers(app, uid):
         reply_to = message.reply_to_message.id if message.reply_to_message else None
 
         try: await message.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         try:
             batch = []
             kwargs = {"reply_to_message_id": reply_to} if reply_to else {}
@@ -2565,7 +2739,7 @@ def register_handlers(app, uid):
                     if len(batch) == 5:
                         await app.send_message(cid, header + " ".join(batch), **kwargs); batch = []; await asyncio.sleep(1.5)
             if batch: await app.send_message(cid, header + " ".join(batch), **kwargs)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("حذف", prefixes="."))
     async def purge_msgs(client, message):
@@ -2671,17 +2845,17 @@ def register_handlers(app, uid):
         if len(message.command) < 2 or not message.command[1].isdigit(): return await safe_edit(message, "🧹 **حذف پیام‌ها**\n\n🔸 `.حذف 50`")
         count, deleted = int(message.command[1]), 0
         try: await message.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         async for msg in app.get_chat_history(message.chat.id, limit=count):
             if msg.from_user and msg.from_user.id == message.from_user.id:
                 try: await msg.delete(); deleted += 1
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
         result_text = f"✅ {deleted} پیام شما پاک شد. | AtlasSelf"
         result_entity = blockquote_entity(result_text)
         r = await app.send_message(message.chat.id, result_text, entities=[result_entity], parse_mode=enums.ParseMode.DISABLED)
         await asyncio.sleep(3)
         try: await r.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("قفل", prefixes="."))
     async def locks_cmd(client, message):
@@ -2791,8 +2965,8 @@ def register_handlers(app, uid):
                 c = await app.get_chat(e if isinstance(e, int) else (int(e) if str(e).isdigit() else e))
                 n = " ".join(x for x in [getattr(c, "first_name", None), getattr(c, "last_name", None)] if x) or getattr(c, "title", None) or (f"@{c.username}" if getattr(c, "username", None) else None)
                 if n: names[str(e)] = n
-            except Exception:
-                pass
+            except Exception as _swl:
+                _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("حذف", prefixes=".") & filters.regex(r"^\.حذف\s+استثنا(\s|$)"), group=-1)
     async def remove_lock_exception_cmd(client, message):
@@ -3066,33 +3240,33 @@ def register_handlers(app, uid):
                 elif mtype == enums.ChatType.CHANNEL and aseen.get("channels"): should_seen = True
                 if should_seen:
                     try: await app.read_chat_history(cid, max_id=message.id)
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
 
             if (has_perm(uid, "p_forcejoin") and mtype == enums.ChatType.PRIVATE and sender
                     and s.get("force_join_status") and s.get("force_join_channels")):
                 not_joined = await check_force_join_missing(app, s, sender)
                 if not_joined:
                     try: await message.delete()
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                     try:
                         labels = "|".join(f"{c['label']}::{c['link']}" for c in s["force_join_channels"])
                         await send_inline_tracked(app, uid, cid, f"fj_gate|{uid}|{labels}")
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                     return
 
             if has_perm(uid, "p_mute") and cid in s["muted_users"] and sender in s["muted_users"][cid]:
                 try: return await message.delete()
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
             if has_perm(uid, "p_locks"):
                 if cid in s["anti_spam_groups"] and sender:
                     now = time.time(); u_spam = s["spam_tracker"].setdefault(cid, {}).setdefault(sender, [])
                     u_spam.append(now); u_spam = [t for t in u_spam if now - t < 5]; s["spam_tracker"][cid][sender] = u_spam
                     if len(u_spam) >= 5:
                         try: return await message.delete()
-                        except Exception: pass
+                        except Exception as _swl: _swallowed(_swl)
                 if mtype == enums.ChatType.PRIVATE and s["locks"]["pv"] and sender not in s["locks"]["pv_exceptions"]:
                     try: return await message.delete()
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                 if mtype == enums.ChatType.PRIVATE and sender not in s["locks"]["pv_exceptions"]:
                     pv_types = s["locks"].get("pv_types", {})
                     should_delete = False
@@ -3106,12 +3280,12 @@ def register_handlers(app, uid):
                     if pv_types.get("فوروارد") and message.forward_date: should_delete = True
                     if should_delete:
                         try: return await message.delete()
-                        except Exception: pass
+                        except Exception as _swl: _swallowed(_swl)
             if has_perm(uid, "p_react") and s.get("auto_react_status") and sender and str(sender) in s["auto_react"]:
                 try:
                     react_info = s["auto_react"][str(sender)]
                     await app.send_reaction(cid, message.id, react_info["value"] if isinstance(react_info, dict) else react_info)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
             targets = [cid]
             if has_perm(uid, "p_forcejoin"):
                 for t in targets:
@@ -3127,7 +3301,7 @@ def register_handlers(app, uid):
                                 results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"fjoin_warn")
                                 warn = await app.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
                                 await asyncio.sleep(5); await warn.delete(); return
-                            except Exception: pass
+                            except Exception as _swl: _swallowed(_swl)
                             break 
             if has_perm(uid, "p_locks"):
                 for t in targets:
@@ -3141,19 +3315,19 @@ def register_handlers(app, uid):
                         if "ویدیو" in al and message.video: sd = True
                         if sd:
                             try: return await message.delete()
-                            except Exception: pass
+                            except Exception as _swl: _swallowed(_swl)
             if getattr(message, "text", None):
                 tl = message.text.lower()
                 if has_perm(uid, "p_filter") and s.get("filter_status") and s.get("global_filter_words"):
                     if any(bw in tl for bw in s["global_filter_words"]):
                         try: return await message.delete()
-                        except Exception: pass
+                        except Exception as _swl: _swallowed(_swl)
                 if has_perm(uid, "p_autoreply") and s.get("auto_reply_status") and s.get("auto_reply_words"):
                     _ar_reply = s["auto_reply_words"].get(tl.strip())
                     if _ar_reply:
                         try: await message.reply_text(_ar_reply)
-                        except Exception: pass
-        except Exception as e: print(f"Incoming Error: {e}")
+                        except Exception as _swl: _swallowed(_swl)
+        except Exception as e: _bug(f"Incoming Error: {e}")
 
     @app.on_message(filters.channel & ~filters.me, group=-1)
     async def auto_commenter(client, message):
@@ -3175,7 +3349,7 @@ def register_handlers(app, uid):
                 else:
                     await m.reply_text(s["first_comment_text"])
             except Exception as e:
-                print(f"[DEBUG] خطا در کامنت اول: {repr(e)}", flush=True)
+                _bug(f"[DEBUG] خطا در کامنت اول: {repr(e)}")
 
     @app.on_message(~filters.me, group=2)
     async def action_trigger(client, message):
@@ -3183,7 +3357,7 @@ def register_handlers(app, uid):
         s = USER_SETTINGS[uid]
         try:
             if message.chat.type == enums.ChatType.PRIVATE and s["action_pv"]: await app.send_chat_action(message.chat.id, ACTION_MAP[s["action_pv"]])
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.private & ~filters.me, group=3)
     async def monshi_responder(client, message):
@@ -3231,7 +3405,7 @@ def register_handlers(app, uid):
                 if not sent:
                     await message.reply_text(text)
                 s["monshi_cache"][cid] = time.time()
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(~filters.me, group=4)
     async def guardian_cacher_and_ttl(client, message):
@@ -3250,7 +3424,7 @@ def register_handlers(app, uid):
                     dl = await message.download()
                     await app.send_document("me", dl, caption=f"🔥 **زمان‌دار ذخیره شد!**\n👤 از: `{message.from_user.first_name}`")
                     os.remove(dl)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
 
     def get_media_fingerprint(m):
         for mt in ["photo", "video", "voice", "document", "animation", "video_note", "sticker"]:
@@ -3306,10 +3480,10 @@ def register_handlers(app, uid):
             text_out, ents_out = compose_with_entities(segs)
             try: await app.send_message("me", text_out, entities=ents_out, parse_mode=enums.ParseMode.DISABLED)
             except Exception as e:
-                print(f"[DEBUG] نوتیف ویرایش با entity ارسال نشد، ارسال ساده: {repr(e)}", flush=True)
+                pass
                 await app.send_message("me", text_out, parse_mode=enums.ParseMode.DISABLED)
         except Exception as e:
-            print(f"[DEBUG] خطا در نوتیف ویرایش: {repr(e)}", flush=True)
+            _bug(f"[DEBUG] خطا در نوتیف ویرایش: {repr(e)}")
         s["message_cache"][message.id] = message
 
     @app.on_deleted_messages()
@@ -3351,10 +3525,10 @@ def register_handlers(app, uid):
                         text_out, ents_out = compose_with_entities(segs)
                         try: await app.send_message("me", text_out, entities=ents_out, parse_mode=enums.ParseMode.DISABLED)
                         except Exception as e:
-                            print(f"[DEBUG] نوتیف حذف با entity ارسال نشد، ارسال ساده: {repr(e)}", flush=True)
+                            pass
                             await app.send_message("me", text_out, parse_mode=enums.ParseMode.DISABLED)
                 except Exception as e:
-                    print(f"[DEBUG] خطا در نوتیف حذف: {repr(e)}", flush=True)
+                    _bug(f"[DEBUG] خطا در نوتیف حذف: {repr(e)}")
 
     # --- 🔵 ثبت ایموجی پریمیوم: آیدی خودکار از پیام ریپلای‌شده استخراج میشه ---
     @app.on_message(filters.me & filters.command(["ثبت"], prefixes="."))
@@ -3406,7 +3580,7 @@ def register_handlers(app, uid):
                     banner["source_chat_id"] = "me"
                     banner["source_msg_id"] = saved.id
             except Exception as e:
-                print(f"[DEBUG] خطا در سیو بنر توی Saved Messages: {e}", flush=True)
+                _bug(f"[DEBUG] خطا در سیو بنر توی Saved Messages: {e}")
                 banner["media_type"], banner["file_id"] = None, None
                 banner["source_chat_id"], banner["source_msg_id"] = src.chat.id, src.id
 
@@ -3466,8 +3640,8 @@ def register_handlers(app, uid):
                 stickers = await client.get_custom_emoji_stickers(custom_emoji_ids=[custom_id])
                 if stickers and getattr(stickers[0], "emoji", None):
                     fallback_char = stickers[0].emoji
-            except Exception:
-                pass
+            except Exception as _swl:
+                _swallowed(_swl)
 
             emap[normal_word] = {"id": custom_id, "fallback": fallback_char}
 
@@ -3486,8 +3660,8 @@ def register_handlers(app, uid):
                     await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id, reply_to_message_id=reply_id)
                     await message.delete()
                     return
-            except Exception:
-                pass
+            except Exception as _swl:
+                _swallowed(_swl)
 
             await safe_edit(message, f"✨ **ثبت شد!**\nاما ارتباط با ربات اینلاین برای نمایش پریمیوم برقرار نشد.\n📌 فعال: {len(emap)}")
         else:
@@ -3505,29 +3679,19 @@ def register_handlers(app, uid):
     async def caption_premium_emoji(client, message):
         s = USER_SETTINGS[uid]
         emap = s.get("premium_emoji_map") or {}
-        if not (s.get("premium_emoji_status") and emap and s.get("is_real_premium", False)): return
+        _cap_has_prem = any(e.type == enums.MessageEntityType.CUSTOM_EMOJI for e in (message.caption_entities or []))
+        if not (s.get("premium_emoji_status") and emap and (s.get("is_real_premium", False) or _cap_has_prem)): return
         raw = message.caption or ""
         if not raw: return
 
-        out, ents, i, n, utf16_pos = [], [], 0, len(raw), 0
-        while i < n:
-            matched = False
-            for trigger, info in emap.items():
-                if not trigger or not raw.startswith(trigger, i): continue
-                if any(ch.isalpha() for ch in trigger):
-                    before_ok = (i == 0) or raw[i - 1].isspace()
-                    after_idx = i + len(trigger)
-                    after_ok = (after_idx >= n) or raw[after_idx].isspace()
-                    if not (before_ok and after_ok): continue
-                eid = info.get("id"); fb = info.get("fallback") or trigger
-                if eid:
-                    fb_len = len(fb.encode("utf-16-le")) // 2
-                    ents.append((utf16_pos, fb_len, eid))
-                    out.append(fb); utf16_pos += fb_len
-                    i += len(trigger); matched = True
-                    break
-            if not matched:
-                ch = raw[i]; out.append(ch); utf16_pos += len(ch.encode("utf-16-le")) // 2; i += 1
+        # ایموجی‌های پریمیومِ پیست‌شده حفظ میشن و فقط متنِ عادیِ منطبق با تریگر تبدیل میشه
+        try:
+            new_cap, cap_ents, _only, trig_hit = analyze_premium_text(raw, message.caption_entities, emap, True)
+        except Exception:
+            return
+        if not trig_hit: return
+        out = [new_cap]
+        ents = [(e["offset"], e["length"], e["custom_emoji_id"]) for e in cap_ents]
         if not ents: return
 
         from pyrogram.types import MessageEntity as PyroMessageEntity
@@ -3535,7 +3699,7 @@ def register_handlers(app, uid):
         try:
             await message.edit_caption("".join(out), caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
         except Exception as e:
-            print(f"[DEBUG] خطا در ایموجی پریمیوم روی کپشن مدیا: {repr(e)}", flush=True)
+            pass
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
     @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
@@ -3545,6 +3709,10 @@ def register_handlers(app, uid):
         txt = message.text
         emap = s.get("premium_emoji_map") or {}
         is_premium = bool(s.get("is_real_premium", False))
+        # اگه پیام خودش ایموجی پریمیوم واقعی داره، یعنی اکانت پریمیومه (حتی اگه تشخیص پرچم شکست خورده باشه)
+        # تا ایموجی پریمیومِ فرستاده‌شده توسط خود کاربر هیچ‌وقت با تریگر ثبت‌شده عوض نشه
+        if not is_premium and any(e.type == enums.MessageEntityType.CUSTOM_EMOJI for e in (message.entities or [])):
+            is_premium = True
         from pyrogram.types import MessageEntity as PyroMessageEntity
 
         # ── تحلیل پیام: ایموجی پریمیوم پیست‌شده + تریگرها + اینکه پیام «فقط ایموجی» هست یا نه ──
@@ -3635,10 +3803,10 @@ def register_handlers(app, uid):
                 # اگه وسط راه خطا شد، باقی متن بدون تبدیل ارسال میشه تا چیزی گم نشه
                 for piece in pieces[sent_count:]:
                     try: await client.send_message(message.chat.id, piece, disable_web_page_preview=True)
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                     await asyncio.sleep(0.5)
                 try: await message.delete()
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return
             # ارسال از طریق ربات ممکن نشد: میفته روی مسیر عادی (متن با ایموجی عادی + حالت)
 
@@ -3656,7 +3824,7 @@ def register_handlers(app, uid):
                             await client.send_message(message.chat.id, piece, **kw)
                             await asyncio.sleep(0.5)
                     except Exception as e:
-                        print(f"[DEBUG] خطا در ارسال ایموجی پریمیوم از اکانت: {repr(e)}", flush=True)
+                        pass
             return
 
         # اکانت پریمیوم: متن بعد از جایگزینی تریگرها + ایموجی‌های پریمیوم؛ اکانت عادی: متن اصلی
@@ -3679,7 +3847,7 @@ def register_handlers(app, uid):
                     await asyncio.sleep(fw.value)
                     return await _render(txt2, base_u16, is_first)
                 except Exception as e:
-                    print(f"[DEBUG] send_quote_raw خطا داد، رفتن سراغ فال‌بک: {repr(e)}", flush=True)
+                    pass
                 # فال‌بک‌های قبلی (بدون تغییر): blockquote_entity و بعد RAW
                 try:
                     await _out(
@@ -3692,7 +3860,7 @@ def register_handlers(app, uid):
                 except FloodWait as fw:
                     await asyncio.sleep(fw.value)
                 except Exception as e:
-                    print(f"[DEBUG] روش entity سازگار برای نقل‌قول شکست خورد: {repr(e)}", flush=True)
+                    pass
                 # فال‌بک: ارسال مستقیم با RAW API (بدون وابستگی به کلاس‌های Pyrogram)؛ ایموجی پریمیوم هم حفظ میشه
                 try:
                     raw_ents = [raw.types.MessageEntityBlockquote(offset=0, length=q_len)]
@@ -3704,7 +3872,7 @@ def register_handlers(app, uid):
                     else:
                         await client.invoke(raw.functions.messages.SendMessage(peer=peer_, message=txt2, random_id=int.from_bytes(os.urandom(7), "big"), entities=raw_ents, no_webpage=True))
                 except Exception as e2:
-                    print(f"[DEBUG] فال‌بک RAW نقل‌قول هم شکست خورد: {repr(e2)}", flush=True)
+                    _bug(f"[DEBUG] فال‌بک RAW نقل‌قول هم شکست خورد: {repr(e2)}")
                 return
 
             mode_entity_type = {
@@ -3724,13 +3892,13 @@ def register_handlers(app, uid):
             elif m == "اسپویلر":
                 # فال‌بک نادر: اگه نسخه‌ی پایروگرام نوع SPOILER رو نداشته باشه
                 try: await _out(f"||{txt2}||", parse_mode=enums.ParseMode.MARKDOWN, disable_web_page_preview=True)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return
 
             try:
                 await _out(txt2, entities=entities if entities else None, parse_mode=enums.ParseMode.DISABLED, disable_web_page_preview=True)
             except Exception as e:
-                print(f"[DEBUG] خطا در حالت متن ({m}): {e}", flush=True)
+                _bug(f"[DEBUG] خطا در حالت متن ({m}): {e}")
 
         _chunks = split_tg_text(full_text)
         for _idx, (_piece, _start) in enumerate(_chunks):
@@ -3753,17 +3921,17 @@ def is_dead_session_error(e):
 
 async def handle_revoked_session(uid, client=None):
     """نشست بسته شد: کلاینت متوقف، وضعیت کاربر به «متصل نیست» برمی‌گرده (دکمه‌ی ورود و فعال‌سازی) و دیگه میلی‌آمپر کم نمیشه."""
-    print(f"🟠 [SESSION-REVOKED] نشست کاربر {uid} توسط خودش/تلگرام بسته شده؛ سلف غیرفعال و وضعیت به «متصل نیست» برگشت.", flush=True)
+    pass
     cl = running_clients.pop(uid, None) or client
     t = bg_tasks.pop(uid, None)
     if t is not None:
         try: t.cancel()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
     if cl is not None:
         try: await cl.stop()
         except Exception:
             try: await cl.disconnect()
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
     try:
         db = load_db()
         u = db.get(str(uid))
@@ -3776,7 +3944,7 @@ async def handle_revoked_session(uid, client=None):
             u["session_revoked"] = True
             save_db(db)
     except Exception as e:
-        print(f"[SESSION-REVOKED] db error: {e!r}", flush=True)
+        _bug(f"[SESSION-REVOKED] db error: {e!r}")
 
 async def check_clients_health():
     """هر چرخه، سلامت نشست کلاینت‌های روشن رو چک می‌کنه؛ اگه نشست بسته شده بود کاربر رو به حالت اولیه برمی‌گردونه."""
@@ -3809,10 +3977,10 @@ async def _start_client(uid, data, loop):
         async with _start_sem:
             session_string = decrypt_session(data.get("session"))
             if not session_string:
-                print(f"⚠️ [NO-SESSION] برای {uid} فیلد session خالیه یا وجود نداره.", flush=True)
+                pass
                 _start_backoff[uid] = (1, time.time() + 300)
                 return
-            print(f"🔵 [START-ATTEMPT] تلاش برای روشن‌کردن کلاینت {uid} ...", flush=True)
+            pass
             client = None
             try:
                 client = Client(
@@ -3836,10 +4004,11 @@ async def _start_client(uid, data, loop):
                     USER_SETTINGS[uid]["is_real_premium"] = False
                 bg_tasks[uid] = loop.create_task(background_tasks(client, uid))
                 loop.create_task(ipc_worker(client, uid))
-                print(f"✅ [START-OK] کلاینت {uid} با موفقیت روشن و رجیستر شد.", flush=True)
+                loop.create_task(online_keeper(client, uid))
+                pass
                 if data.get("notify_on"):
                     try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
                     _db2 = load_db()
                     if str(uid) in _db2:
                         _db2[str(uid)]["notify_on"] = False
@@ -3851,16 +4020,16 @@ async def _start_client(uid, data, loop):
                     fails = _start_backoff.get(uid, (0, 0))[0] + 1
                     delay = min(900, 30 * (2 ** min(fails, 5)))
                     _start_backoff[uid] = (fails, time.time() + delay)
-                    print(f"❌ CORE START FAIL for {uid}: {repr(e)} (تلاش بعدی {delay} ثانیه دیگر)", flush=True)
+                    _bug(f"❌ CORE START FAIL for {uid}: {repr(e)} (تلاش بعدی {delay} ثانیه دیگر)")
     finally:
         _starting.discard(uid)
 
 async def main():
     loop = asyncio.get_event_loop()
     loop.set_exception_handler(hide_annoying_errors)
-    print("=====================================")
-    print("🚀 Smart Core SaaS Engine is Starting...")
-    print("=====================================")
+    pass
+    pass
+    pass
     while True:
         try:
             _stamp = core_wake_stamp()   # قبل از بررسی خوانده می‌شود تا سیگنالِ وسط کار از دست نرود
@@ -3906,10 +4075,11 @@ async def main():
 
             if needs_save: save_db(db)
 
+            _blocked = {str(x) for x in db.get("config", {}).get("blocked_users", [])}   # بلاک‌شده‌ها سلفشان اجرا نمی‌شود (و اگر روشن بود خاموش می‌شود)
             for uid_str, data in list(db.items()):
                 if uid_str in ["config", "reseller_market"]: continue
                 uid = int(uid_str)
-                if data.get("status") == "active":
+                if data.get("status") == "active" and uid_str not in _blocked:
                     if uid not in running_clients and uid not in _starting and time.time() >= _start_backoff.get(uid, (0, 0))[1]:
                         _starting.add(uid)
                         asyncio.create_task(_start_client(uid, dict(data), loop))
@@ -3917,12 +4087,12 @@ async def main():
                     if uid in running_clients:
                         try:
                             await running_clients[uid].stop()
-                        except Exception: pass
+                        except Exception as _swl: _swallowed(_swl)
                         del running_clients[uid]
                         _t = bg_tasks.pop(uid, None)
                         if _t is not None:
                             try: _t.cancel()
-                            except Exception: pass
+                            except Exception as _swl: _swallowed(_swl)
 
             global _last_health
             if time.time() - _last_health >= 60:
@@ -3933,7 +4103,7 @@ async def main():
                 await asyncio.sleep(0.5)
                 if core_wake_stamp() != _stamp: break
         except Exception as e:
-            print(f"Main Loop Error: {e}")
+            _bug(f"Main Loop Error: {e}")
             await asyncio.sleep(10)
 
 if __name__ == "__main__":

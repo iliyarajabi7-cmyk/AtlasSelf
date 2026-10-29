@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+env_variables.txt
+data/
+ipc_queue/
+database.json*
+*.session
+*.session-journal
+ig_cookies.txt
+__pycache__/
+.db_init.lock

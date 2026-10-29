@@ -1,6 +1,10 @@
+from errlog import swallowed as _swallowed
+from errlog import bug as _bug, setup as _log_setup
+_log_setup()
 import asyncio
 import io
 import re
+import env_config as _env
 import panel_images
 from panel_bot import PANEL_LAYOUT, PANEL_NAMES
 import json
@@ -28,15 +32,15 @@ from aiogram.types import (
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode, ButtonStyle
 
-from pyrogram import Client as PyroClient
+from pyrogram import Client as PyroClient, raw
 from pyrogram.errors import SessionPasswordNeeded
 
-API_ID = 34706012          
-API_HASH = "3e389891943c1306d5fc9d5204d4f91d"   
-BOT_TOKEN = "8504011709:AAGZ6Md553istH5ykWWPH8ESZgh0hcV7V4k"
-ADMIN_ID = 2025464333
+API_ID = _env.require_int("API_ID")
+API_HASH = _env.require("API_HASH")
+BOT_TOKEN = _env.require("MASTER_BOT_TOKEN")
+ADMIN_ID = _env.require_int("ADMIN_ID")
 SUPPORT_ID = "@Im_Iliiya"
-CHANNEL_ID = "https://t.me/Im_Iliiya"
+CHANNEL_ID = "https://t.me/AtlasSelf"
 
 CARD_NUMBER = "6037990000000000"
 CARD_NAME = "نام شما"
@@ -52,13 +56,57 @@ _REAL_DEVICES = [
     "OnePlus 10 Pro", "Realme GT 2", "Oppo Reno 8", "Vivo X90", "Poco F5",
 ]
 
-# --- ایموجی‌های پریمیوم شما ---
+# ══════════════════════ ایموجی‌های پریمیوم شما (همه‌ی آیدی‌ها فقط همین‌جا) ══════════════════════
+# ۱) ثابت‌های آماده برای استفاده‌ی دستی داخل متن‌ها
 E_CHK = '<tg-emoji emoji-id="5769266243995442483">✅</tg-emoji>'
 E_LGH = '<tg-emoji emoji-id="5769268125191119580">⚡️</tg-emoji>'
 E_DIA = '<tg-emoji emoji-id="5987584327913839597">💎</tg-emoji>'
 E_CRS = '<tg-emoji emoji-id="5854955578899568882">❌</tg-emoji>'
 E_WAL = '<tg-emoji emoji-id="5316979275461573049">👛</tg-emoji>'
-# ------------------------------
+
+# ۲) جایگزینی خودکار در تمام ربات: هر ایموجی عادی (سمت چپ) در «متن پیام‌ها» و «ابتدای متن دکمه‌ها»
+#    با ایموجی پریمیومِ سمت راست عوض می‌شود. برای ایموجی جدید فقط یک خط اضافه کن:  "ایموجی": "آیدی",
+PREMIUM_EMOJI_MAP = {
+    "✅": "5769266243995442483",
+    "❌": "5854955578899568882",
+    "⚡": "5769268125191119580",
+    "💎": "5987584327913839597",
+    "👛": "5316979275461573049",
+    "🔙": "5960671702059848143",
+    "⚠": "6035149308305612444",
+    "🟢": "5764642380988817099",
+    "🔴": "5807782733316888259",
+    "🎁": "6001538474795078519",
+    "💰": "6001434068435079689",
+    "👤": "5879770735999717115",
+    "🚫": "5938302546014638461",
+    "⏳": "5992213576809453316",
+    "💳": "6035369622948027228",
+    "🔋": "5791679101332886067",
+    "➖": "5814516949979239195",
+    "🔗": "6001078118725456537",
+    "📲": "5834655325780710284",
+    "💬": "5938359183748370657",
+    "📱": "5834655325780710284",
+    "💸": "5992391822247206143",
+    "🌐": "5938398023137628324",
+    "🔢": "5938015852652663406",
+    "🔒": "5938115019152560803",
+    "🎉": "5193209274452425995",
+    "👇": "5937997208199631548",
+    "🎛": "5798385735715261675",
+    "➕": "6035117418173441443",
+    "👨‍💻": "5834734348884075863",
+    "📢": "5830203935775789535",
+    "⏸": "5935893009232040048",
+    "👁‍🗨": "5938388342281343001",
+    "❓": "6037181145664198594",
+}
+
+# ۳) هفت ایموجی متن «❓ سلف چیست؟» به ترتیب (🤖 ✨ 📸 🎙 📢 🎵 ⚡)
+PE_WHAT_IS = ("5287564109603158826", "5366256839702889317", "5775985995207937755", "5256167202884694856",
+              "5271983638995545748", "5931768393223901245", "5006001455430108173")
+# ══════════════════════════════════════════════════════════════════════════════
 
 def _random_device_name():
     return random.choice(_REAL_DEVICES)
@@ -80,27 +128,43 @@ def build_device_params(brand=None, existing=None):
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
-# ───────────── ایموجی پریمیوم خودکار در «متن پیام‌ها» (متن دکمه‌ها دست‌نخورده می‌ماند) ─────────────
-# برای اضافه‌کردن ایموجی جدید فقط یک خط به این دیکشنری اضافه کن: "ایموجی عادی": "آیدی پریمیوم"
-PREMIUM_EMOJI_MAP = {
-    "🔙": "5960671702059848143",
-    "⚠": "5116414009364448397",
-    "🟢": "5764642380988817099",
-    "🔴": "5807782733316888259",
-    "🎁": "6032644646587338669",
-    "💰": "6001434068435079689",
-    "👤": "5879770735999717115",
-}
-_PE_RE = re.compile("(" + "|".join(re.escape(k) for k in PREMIUM_EMOJI_MAP) + ")\uFE0F?")
+# ───────────── ایموجی پریمیوم خودکار: متن پیام‌ها + دکمه‌های شیشه‌ای (آیدی‌ها در بخش بالای فایل) ─────────────
+_PE_KEYS = "|".join(re.escape(k) for k in PREMIUM_EMOJI_MAP)
+_PE_RE = re.compile("(" + _PE_KEYS + ")\uFE0F?")
+_PE_LEAD_RE = re.compile(r"^\s*(" + _PE_KEYS + r")\uFE0F?\s*")
+_PE_TRAIL_RE = re.compile(r"\s*(" + _PE_KEYS + r")\uFE0F?\s*$")
 _TG_EMOJI_SPLIT = re.compile(r"(<tg-emoji.*?</tg-emoji>)", re.S)
-_PE_METHODS = {"SendMessage", "EditMessageText", "SendPhoto", "EditMessageCaption", "SendDocument", "SendVideo", "SendAnimation", "SendAudio"}
+_PE_TEXT_METHODS = {"SendMessage", "EditMessageText", "SendPhoto", "EditMessageCaption", "SendDocument", "SendVideo", "SendAnimation", "SendAudio"}
 
 def premiumize_html(text):
-    """ایموجی‌های عادیِ لیست بالا را با تگ ایموجی پریمیوم عوض می‌کند (تگ‌های tg-emoji موجود دست‌نخورده می‌مانند)."""
+    """ایموجی‌های عادیِ PREMIUM_EMOJI_MAP را با تگ ایموجی پریمیوم عوض می‌کند (تگ‌های tg-emoji موجود دست‌نخورده می‌مانند)."""
     parts = _TG_EMOJI_SPLIT.split(text)
     for i in range(0, len(parts), 2):
         parts[i] = _PE_RE.sub(lambda m: f'<tg-emoji emoji-id="{PREMIUM_EMOJI_MAP[m.group(1)]}">{m.group(0)}</tg-emoji>', parts[i])
     return "".join(parts)
+
+def premiumize_markup(markup):
+    """ایموجی ابتدا یا انتهای متن هر دکمه‌ی شیشه‌ای را به آیکن پریمیوم (icon_custom_emoji_id) تبدیل می‌کند. اگر تغییری نبود None برمی‌گرداند."""
+    rows = getattr(markup, "inline_keyboard", None)
+    if not rows: return None
+    new_rows, changed = [], False
+    for row in rows:
+        nr = []
+        for b in row:
+            t = getattr(b, "text", None)
+            if isinstance(t, str) and not getattr(b, "icon_custom_emoji_id", None):
+                m = _PE_LEAD_RE.match(t)
+                if m and t[m.end():].strip():
+                    b = b.model_copy(update={"text": t[m.end():], "icon_custom_emoji_id": PREMIUM_EMOJI_MAP[m.group(1)]})
+                    changed = True
+                else:
+                    m = _PE_TRAIL_RE.search(t)
+                    if m and t[:m.start()].strip():
+                        b = b.model_copy(update={"text": t[:m.start()].rstrip(), "icon_custom_emoji_id": PREMIUM_EMOJI_MAP[m.group(1)]})
+                        changed = True
+            nr.append(b)
+        new_rows.append(nr)
+    return markup.model_copy(update={"inline_keyboard": new_rows}) if changed else None
 
 try:
     from aiogram.client.session.middlewares.base import BaseRequestMiddleware
@@ -109,7 +173,7 @@ try:
         async def __call__(self, make_request, bot, method):
             originals = {}
             try:
-                if type(method).__name__ in _PE_METHODS:
+                if type(method).__name__ in _PE_TEXT_METHODS:
                     pm = getattr(method, "parse_mode", None)
                     if not isinstance(pm, str) or pm.upper() == "HTML":   # متن‌های HTML (پیش‌فرض ربات)
                         for attr in ("text", "caption"):
@@ -119,30 +183,42 @@ try:
                                 if nv != v:
                                     originals[attr] = v
                                     setattr(method, attr, nv)
+                rm = getattr(method, "reply_markup", None)
+                if rm is not None and hasattr(rm, "inline_keyboard"):
+                    nrm = premiumize_markup(rm)
+                    if nrm is not None:
+                        originals["reply_markup"] = rm
+                        setattr(method, "reply_markup", nrm)
             except Exception as _e:
-                print(f"[PREMIUM-EMOJI] تبدیل انجام نشد: {_e!r}", flush=True)
+                pass
+                for a_, v_ in originals.items():
+                    try: setattr(method, a_, v_)
+                    except Exception as _swl: _swallowed(_swl)
+                originals = {}
             try:
                 return await make_request(bot, method)
             except Exception as _e:
-                # اگه تلگرام ایموجی پریمیوم را نپذیرفت، همان پیام با ایموجی ساده ارسال می‌شود
-                if originals and any(k in str(_e).lower() for k in ("emoji", "entit", "parse")):
-                    for a, v in originals.items(): setattr(method, a, v)
+                _msg = str(_e).lower()
+                # اگه تلگرام ایموجی/آیکن پریمیوم را نپذیرفت، همان پیام با ایموجی ساده ارسال می‌شود
+                if originals and "not modified" not in _msg and any(k in _msg for k in ("emoji", "entit", "parse", "button", "icon", "document_invalid")):
+                    pass
+                    for a_, v_ in originals.items(): setattr(method, a_, v_)
                     return await make_request(bot, method)
                 raise
 
     bot.session.middleware(PremiumEmojiMiddleware())
 except Exception as _pe_err:
-    print(f"[PREMIUM-EMOJI] فعال نشد (ربات عادی کار می‌کند): {_pe_err!r}", flush=True)
+    pass
 
-REPO_ID = "SnowBig/SellerDB"
-HF_TOKEN = os.environ.get("HF_TOKEN")
+REPO_ID = _env.get("HF_REPO_ID")
+HF_TOKEN = _env.get("HF_TOKEN") or None
 
 user_states = {}
 temp_clients = {}
 
 def get_iran_time(): return datetime.now(IRAN_TZ)
 
-from db_store import load_db, save_db, pull_from_hf, encrypt_session, signal_core  # دیتابیس فایل‌های مجزا (data/users/*.json) با ذخیره‌ی diff/merge
+from db_store import load_db, save_db, pull_from_hf, encrypt_session, decrypt_session, signal_core  # دیتابیس فایل‌های مجزا (data/users/*.json) با ذخیره‌ی diff/merge
 
 _db = load_db()
 if "config" not in _db: _db["config"] = {}
@@ -160,7 +236,7 @@ _db["config"]["module_prices"] = {
     "p_dl": 2, "p_music": 2, "p_v2ray": 2, "p_translate": 2, "p_forcejoin": 2,
     "p_locks": 2, "p_tag": 2, "p_purge": 2, "p_comment": 2, "p_cheat": 1,
     "p_action": 1, "p_textmode": 1, "p_monshi": 1, "p_filter": 1, "p_autoreply": 1,
-    "p_react": 1, "p_spam": 1, "p_mute": 1, "p_tts": 1, "p_stt": 1, "p_crypto": 1,
+    "p_react": 1, "p_spam": 1, "p_mute": 1, "p_tts": 1, "p_crypto": 1,
     "p_readall": 1, "p_qr": 1, "p_profile": 1, "p_logo": 1, "p_anim": 1,
     "p_schedule": 2, "p_screen": 1, "p_ping": 0, "p_info": 0
 }
@@ -216,7 +292,7 @@ async def fjoin_is_member(cid, user_id):
         err = str(e).lower()
         if any(x in err for x in ("user not found", "participant_id_invalid", "member not found", "user_not_participant")):
             return False
-        print(f"[FJOIN] امکان چک عضویت در {cid} نیست (ربات باید ادمین کانال باشد): {e!r}", flush=True)
+        _bug(f"[FJOIN] امکان چک عضویت در {cid} نیست (ربات باید ادمین کانال باشد): {e!r}")
         return None
     st = getattr(member.status, "value", member.status)
     if st in ("left", "kicked"): return False
@@ -231,7 +307,7 @@ async def check_fjoin_status(user_id, db):
     for ch in cfg["fjoin"]:
         cid = normalize_chat_ref(ch.get("id"))
         if cid is None:
-            print(f"[FJOIN] آیدی کانال نامعتبر است و نادیده گرفته شد: {ch.get('id')!r}", flush=True)
+            _bug(f"[FJOIN] آیدی کانال نامعتبر است و نادیده گرفته شد: {ch.get('id')!r}")
             continue
         joined = await fjoin_is_member(cid, user_id)
         if joined is None:
@@ -286,7 +362,7 @@ def get_numpad_keyboard(prefix):
 def main_menu_keyboard(db, user_id):
     u = db[str(user_id)]
     kb = [
-        [InlineKeyboardButton(text="🎛 پنل مدیریت سلف‌ربات", callback_data="menu_my_sub", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text="🎛 مدیریت سلف", callback_data="menu_my_sub", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="👤 پروفایل من", callback_data="menu_my_account", style=ButtonStyle.SUCCESS),
          InlineKeyboardButton(text="🎁 دریافت تست رایگان", callback_data="menu_free_test", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="🔋 فروشگاه شارژ و باتری", callback_data="menu_buy_mah", style=ButtonStyle.PRIMARY)]
@@ -334,6 +410,7 @@ ACTIVATION_COST = 30  # هزینه فعال‌سازی / لاگین مجدد (م
 
 _DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 MAX_BUY_MAH = 1_000_000
+MIN_BUY_MAH = 500
 
 def parse_int(text, lo=1, hi=10**9):
     """عدد صحیح امن از ورودی کاربر (ارقام فارسی/عربی هم قبول می‌شود)؛ نامعتبر یا خارج از بازه ⇒ None."""
@@ -342,20 +419,50 @@ def parse_int(text, lo=1, hi=10**9):
     v = int(t)
     return v if lo <= v <= hi else None
 
+def login_error_text(e, ctx="login"):
+    """جزئیات خطا فقط در لاگ؛ به کاربر یک پیام عمومی و بی‌خطر نشان داده می‌شود."""
+    name = type(e).__name__
+    pass
+    if name in ("PhoneCodeInvalid", "PhoneCodeEmpty"): return "کد واردشده اشتباه است."
+    if name == "PhoneCodeExpired": return "کد منقضی شده است؛ از «تغییر شماره» دوباره کد بگیرید."
+    if name == "PasswordHashInvalid": return "رمز دو مرحله‌ای اشتباه است."
+    if name in ("PhoneNumberInvalid", "PhoneNumberUnoccupied"): return "شماره‌ی واردشده معتبر نیست."
+    if name == "PhoneNumberBanned": return "این شماره توسط تلگرام مسدود شده است."
+    if name.startswith("FloodWait") or name == "PhoneNumberFlood":
+        n = getattr(e, "value", None)
+        return f"تلگرام موقتاً درخواست‌ها را محدود کرده؛ {n} ثانیه بعد دوباره تلاش کنید." if isinstance(n, int) else "تلگرام موقتاً درخواست‌ها را محدود کرده؛ چند دقیقه بعد دوباره تلاش کنید."
+    _bug(f"[LOGIN] {ctx}: {name}: {e!r}")
+    return "مشکلی پیش آمد؛ دوباره تلاش کنید یا به پشتیبانی پیام بدهید."
+
 def parse_uid(text):
     v = parse_int(text, 1, 10**13)
     return str(v) if v is not None and len(str(v)) >= 5 else None
 
 def do_transfer(db, from_uid, target_uid, amount):
     """انتقال امن میلی‌آمپر؛ در صورت خطا متن خطا را برمی‌گرداند و در غیر این صورت None."""
+    # چک موجودی و کسر روی دیتابیسِ تازه و بدون هیچ await انجام می‌شود؛ پس دو درخواست هم‌زمان با موجودیِ قدیمی (db که اول هندلر لود شده) هر دو رد نمی‌شوند.
     from_uid, target_uid = str(from_uid), str(target_uid)
-    if amount is None or amount < 1: return "مقدار نامعتبر است."
+    try: amount = int(amount)
+    except (TypeError, ValueError): return "مقدار نامعتبر است."
+    if amount < 1: return "مقدار نامعتبر است."
     if target_uid == from_uid: return "نمی‌توانید به خودتان انتقال دهید."
-    if target_uid not in db or not target_uid.isdigit(): return "این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد)."
-    if db[from_uid].get("mah_balance", 0) < amount: return "موجودی شما کافی نیست!"
-    db[from_uid]["mah_balance"] -= amount; db[target_uid]["mah_balance"] = db[target_uid].get("mah_balance", 0) + amount
-    save_db(db)
+    if not target_uid.isdigit(): return "این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد)."
+    fresh = load_db()
+    if from_uid not in fresh: return "حساب شما پیدا نشد."
+    if target_uid not in fresh: return "این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد)."
+    bal = fresh[from_uid].get("mah_balance", 0)
+    if not isinstance(bal, (int, float)) or bal < amount: return "موجودی شما کافی نیست!"
+    tax = calc_transfer_tax(amount)
+    fresh[from_uid]["mah_balance"] = bal - amount
+    fresh[target_uid]["mah_balance"] = fresh[target_uid].get("mah_balance", 0) + (amount - tax)
+    save_db(fresh)
     return None
+
+TRANSFER_TAX_PERCENT = 10   # مالیات انتقال شارژ (درصد)
+
+def calc_transfer_tax(amount):
+    """مالیات انتقال؛ همیشه رو به پایین گرد می‌شود (مثلاً 9.74 ⇒ 9)."""
+    return (int(amount) * TRANSFER_TAX_PERCENT) // 100
 
 def get_blocked_list(db):
     return [str(x) for x in db.get("config", {}).get("blocked_users", [])]
@@ -454,12 +561,12 @@ def cancel_keyboard():
 async def cancel_and_refund(user_id, message_obj=None):
     if user_id in temp_clients:
         try: await temp_clients[user_id]["client"].disconnect()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
         del temp_clients[user_id]
     if user_id in user_states: del user_states[user_id]
     if message_obj:
         try: await message_obj.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
 async def send_manage_self_menu(db, user_id, callback_query=None):
     u_data = db[str(user_id)]
@@ -468,7 +575,7 @@ async def send_manage_self_menu(db, user_id, callback_query=None):
     drain = get_hourly_drain(db, user_id)
     rem_time = calculate_remaining_time(db, user_id)
 
-    text = f"🎛 <b>پنل مدیریت سلف‌ربات شما</b>\n\n{E_WAL} موجودی پاوربانک: <code>{mah:,}</code> میلی‌آمپر\n{E_LGH} مصرف فعلی: <code>{drain}</code> میلی‌آمپر در ساعت\n⏱ زمان تقریبی روشن ماندن: <b>{rem_time}</b>\n\n💡 <b>نکته:</b> برای ۱ ماه استفاده ۲۴ ساعته، به <b>2,160 میلی‌آمپر</b> شارژ نیاز دارید (حدود 43 هزار تومان).\n"
+    text = f"🎛 <b>پنل مدیریت سلف</b>\n\n{E_WAL} موجودی پاوربانک: <code>{mah:,}</code> میلی‌آمپر\n{E_LGH} مصرف فعلی: <code>{drain}</code> میلی‌آمپر در ساعت\n⏱ زمان تقریبی روشن ماندن: <b>{rem_time}</b>\n\n💡 <b>نکته:</b> برای ۱ ماه استفاده ۲۴ ساعته، به <b>2,160 میلی‌آمپر</b> شارژ نیاز دارید (حدود 43 هزار تومان).\n"
 
     text += f"\n💳 <b>هزینه فعال‌سازی (ورود اولیه یا لاگین مجدد): {ACTIVATION_COST} میلی‌آمپر</b>\n"
     kb = []
@@ -481,21 +588,47 @@ async def send_manage_self_menu(db, user_id, callback_query=None):
             kb.append([InlineKeyboardButton(text="📱 تغییر شماره", callback_data="change_phone_number", style=ButtonStyle.PRIMARY)])
     else:
         if status == "paused":
-            text += "\n⏸ وضعیت: <b>خاموش (Sleep Mode)</b>"
-            kb.append([InlineKeyboardButton(text="🟢 روشن کردن سلف (با امکانات قبلی)", callback_data="bot_turn_on", style=ButtonStyle.SUCCESS)])
+            text += "\n⏸ وضعیت: <b>خاموش</b>"
+            kb.append([InlineKeyboardButton(text="🟢 روشن کردن", callback_data="bot_turn_on", style=ButtonStyle.SUCCESS)])
         else:
             text += f"\n{E_CHK} وضعیت: <b>فعال و در حال کار</b>"
-            kb.append([InlineKeyboardButton(text="🔴 خاموش کردن موقت (توقف مصرف)", callback_data="bot_turn_off", style=ButtonStyle.DANGER)])
+            kb.append([InlineKeyboardButton(text="🔴 خاموش کردن", callback_data="bot_turn_off", style=ButtonStyle.DANGER)])
 
+        kb.append([InlineKeyboardButton(text="🗑 حذف سلف", callback_data="self_delete", style=ButtonStyle.DANGER)])
         kb.append([InlineKeyboardButton(text="🔄 لاگین مجدد اکانت", callback_data="start_login_flow", style=ButtonStyle.PRIMARY),
                    InlineKeyboardButton(text="📱 تغییر شماره", callback_data="change_phone_number", style=ButtonStyle.PRIMARY)])
 
     kb.append([InlineKeyboardButton(text="🔙 بازگشت به منوی اصلی", callback_data="menu_main", style=ButtonStyle.DANGER)])
     markup = InlineKeyboardMarkup(inline_keyboard=kb)
-    if callback_query:
-        await callback_query.message.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
-    else:
-        await bot.send_message(user_id, text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    try:
+        if callback_query:
+            await callback_query.message.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+        else:
+            await bot.send_message(user_id, text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    except Exception as _e:
+        if "not modified" in str(_e).lower(): return
+        raise
+
+async def self_logout_account(user_id, session_enc, u_data):
+    """نشست ربات را سمت تلگرام می‌بندد (ربات از اکانت کاربر خارج می‌شود). خروجی: True اگر خروج انجام شد یا نشست از قبل بسته بود."""
+    sess = decrypt_session(session_enc) if session_enc else None
+    if not sess: return False
+    dev = build_device_params(existing=u_data)
+    c = PyroClient(f"del_{user_id}_{int(time.time())}", api_id=API_ID, api_hash=API_HASH, session_string=sess, in_memory=True, no_updates=True,
+                   device_model=dev["device_model"], system_version=dev["system_version"], app_version=dev["app_version"])
+    try:
+        await asyncio.wait_for(c.connect(), timeout=40)
+        await asyncio.wait_for(c.invoke(raw.functions.auth.LogOut()), timeout=40)
+        return True
+    except Exception as e:
+        name = (type(e).__name__ + " " + str(e)).upper()
+        if any(k in name for k in ("AUTHKEYUNREGISTERED", "AUTH_KEY_UNREGISTERED", "SESSIONREVOKED", "SESSION_REVOKED", "USERDEACTIVATED", "USER_DEACTIVATED", "AUTHKEYINVALID")):
+            return True   # نشست از قبل بسته شده بود
+        _bug(f"[SELF-DELETE] خروج از اکانت {user_id} ناموفق: {e!r}")
+        return False
+    finally:
+        try: await c.disconnect()
+        except Exception as _swl: _swallowed(_swl)
 
 # ───────────── مدیریت «عکس پنل» (سراسری؛ برای همه‌ی کاربران) ─────────────
 def pimg_menu_view(db, note=""):
@@ -545,13 +678,13 @@ async def _admin_profile_bytes():
         buf = io.BytesIO(); await bot.download_file(f.file_path, buf)
         return buf.getvalue()
     except Exception as e:
-        print(f"[PANEL-IMG] profile: {e!r}", flush=True)
+        _bug(f"[PANEL-IMG] profile: {e!r}")
         return None
 
 async def pimg_send_menu(chat_id, old_msg=None, note=""):
     if old_msg is not None:
         try: await old_msg.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
     text, kb = pimg_menu_view(load_db(), note)
     await bot.send_message(chat_id, text, reply_markup=kb, parse_mode=ParseMode.HTML)
 
@@ -559,7 +692,7 @@ async def pimg_send_detail(chat_id, iid, old_msg=None, note=""):
     """پیام تنظیمات یک عکس: خودِ عکس (با پروفایل مدیر، برای پیش‌نمایش) بالای پیام."""
     if old_msg is not None:
         try: await old_msg.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
     db = load_db()
     view = pimg_detail_view(db, iid, note)
     if view is None:
@@ -574,7 +707,7 @@ async def pimg_send_detail(chat_id, iid, old_msg=None, note=""):
     try:
         if path: return await bot.send_photo(chat_id, FSInputFile(path), caption=text, reply_markup=kb, parse_mode=ParseMode.HTML)
     except Exception as e:
-        print(f"[PANEL-IMG] send_photo: {e!r}", flush=True)
+        _bug(f"[PANEL-IMG] send_photo: {e!r}")
     finally:
         await asyncio.to_thread(panel_images.cleanup_tmp)
     await bot.send_message(chat_id, text, reply_markup=kb, parse_mode=ParseMode.HTML)
@@ -676,7 +809,7 @@ async def _receipt_set_status(callback_query, db, rc, status_line, kb=None):
         await callback_query.message.edit_caption(caption=cap, reply_markup=kb, parse_mode=ParseMode.HTML)
     except Exception:
         try: await callback_query.message.edit_text(cap, reply_markup=kb, parse_mode=ParseMode.HTML)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
 async def _credit_receipt(db, rc):
     """موجودی را اضافه می‌کند، رسید را «تاییدشده» می‌کند و به خریدار اطلاع می‌دهد. خروجی: (اطلاع_رسید؟, خطا)"""
@@ -692,7 +825,7 @@ async def _credit_receipt(db, rc):
         await bot.send_message(int(uid), f"{E_CHK} <b>رسید شما تایید شد!</b>\n\n🔋 <code>{amount:,}</code> میلی‌آمپر به پاوربانک شما اضافه شد.\n💰 موجودی فعلی: <code>{bal:,}</code> میلی‌آمپر", parse_mode=ParseMode.HTML)
         return True, None
     except Exception as e:
-        print(f"[RECEIPT] اطلاع به کاربر {uid} ناموفق بود: {e!r}", flush=True)
+        _bug(f"[RECEIPT] اطلاع به کاربر {uid} ناموفق بود: {e!r}")
         return False, str(e)
 
 # ───────────── مدیریت کاربران ─────────────
@@ -764,17 +897,17 @@ async def message_handler(message: types.Message):
             return await message.answer("🚫 شما توسط مدیریت از ربات بلاک شده‌اید.")
 
         if txt == "/start" or txt.startswith("/start "):
-            _reacted = False
+            # ریکشن آتش پریمیوم؛ اگه تلگرام رد کرد (خطا با برچسب [REACT] در لاگ می‌آید) ریکشن 🔥 معمولی می‌زند
             try:
-                await bot.set_message_reaction(chat_id=message.chat.id, message_id=message.message_id, reaction=[types.ReactionTypeEmoji(type="emoji", emoji="🔥")])
-                _reacted = True
+                await bot.set_message_reaction(chat_id=message.chat.id, message_id=message.message_id,
+                                               reaction=[types.ReactionTypeCustomEmoji(type="custom_emoji", custom_emoji_id="5938264290740933445")])
             except Exception as _e1:
-                print(f"react try1 fail: {repr(_e1)}")
-            if not _reacted:
+                pass
                 try:
-                    await message.react([types.ReactionTypeEmoji(type="emoji", emoji="🔥")])
-                except Exception as _e2:
-                    print(f"react try2 fail: {repr(_e2)}")
+                    await bot.set_message_reaction(chat_id=message.chat.id, message_id=message.message_id,
+                                                   reaction=[types.ReactionTypeEmoji(type="emoji", emoji="🔥")])
+                except Exception as _e3:
+                    pass
 
         if txt in ["/start", "❌ لغو", "❌ لغو عملیات"] or txt.startswith("/start "):
             await cancel_and_refund(user_id)
@@ -793,13 +926,18 @@ async def message_handler(message: types.Message):
             if inviter and not db[str(user_id)].get("fjoin_passed"):
                 db[str(user_id)]["fjoin_passed"] = True
                 if str(inviter) in db:
-                    db[str(inviter)]["mah_balance"] = db[str(inviter)].get("mah_balance", 0) + 500
-                    try: await bot.send_message(inviter, f"🎁 شما <code>500</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه جدید دریافت کردید!")
-                    except Exception: pass
+                    db[str(inviter)]["mah_balance"] = db[str(inviter)].get("mah_balance", 0) + 100
+                    try: await bot.send_message(inviter, f"🎁 شما <code>100</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه جدید دریافت کردید!")
+                    except Exception as _swl: _swallowed(_swl)
                 save_db(db)
 
         if txt.startswith("/start") or txt == "❌ لغو" or txt == "❌ لغو عملیات":
             return await message.answer(f"👋 <b>به فروشگاه نیترو سلف خوش آمدید!</b>\nاز منوی شیشه‌ای زیر یکی از گزینه‌ها را انتخاب کنید:", reply_markup=main_menu_keyboard(db, user_id))
+
+        _cmd = txt.split()[0].split("@")[0].lower().lstrip("/") if txt.startswith("/") and txt.split() else ""
+        if _cmd in CMD_TO_CALLBACK:
+            await cancel_and_refund(user_id)
+            return await run_command_as_callback(message, CMD_TO_CALLBACK[_cmd])
 
         if txt in (".پنل", "پنل", ".panel", ".pnl"):
             return  # در ربات فروش هیچ پیامی برای دستور پنل ارسال نمی‌شود
@@ -851,7 +989,7 @@ async def message_handler(message: types.Message):
                     return await message.answer("❌ مرچنت‌کد معتبر نیست. باید ۳۶ کاراکتر و به این شکل باشد:\n<code>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>\nدوباره بفرستید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو", callback_data="adm_gw_menu", style=ButtonStyle.DANGER)]]))
                 gw_config(db)["merchant"] = _m; save_db(db); del user_states[user_id]
                 try: await message.delete()   # مرچنت‌کد توی چت نمی‌ماند
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 _t, _kb = gateway_menu_view(db)
                 return await message.answer(f"{E_CHK} مرچنت‌کد ذخیره شد.\n\n" + _t, reply_markup=_kb)
 
@@ -876,7 +1014,7 @@ async def message_handler(message: types.Message):
                 del user_states[user_id]; del temp_clients[ADMIN_ID]
                 await message.answer(f"{E_CHK} مقدار <code>{amount:,}</code> اضافه شد.", reply_markup=admin_inline_keyboard(db))
                 try: await bot.send_message(int(target_id), f"🎁 <b>حساب شما توسط مدیریت شارژ شد!</b>\nمقدار <code>{amount:,}</code> میلی‌آمپر اضافه گردید.")
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return
 
             elif state == "admin_wait_deduct_uid":
@@ -895,16 +1033,13 @@ async def message_handler(message: types.Message):
                 return
 
             elif state == "admin_wait_broadcast":
-                count = 0
-                for uid in db:
-                    if uid.isdigit():
-                        try:
-                            await message.copy_to(int(uid))
-                            count += 1
-                            await asyncio.sleep(0.1)
-                        except Exception: pass
-                del user_states[user_id]
-                return await message.answer(f"📢 پیام به <code>{count}</code> نفر با موفقیت ارسال شد.", reply_markup=admin_inline_keyboard(db))
+                temp_clients[ADMIN_ID] = {"bc": {"chat_id": message.chat.id, "message_id": message.message_id}}
+                user_states[user_id] = "admin_bc_confirm"
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="📌 بله، پین شود", callback_data="adm_bc_pin_yes", style=ButtonStyle.SUCCESS),
+                     InlineKeyboardButton(text="ارسال بدون پین", callback_data="adm_bc_pin_no", style=ButtonStyle.PRIMARY)],
+                    [InlineKeyboardButton(text="❌ لغو", callback_data="cancel_action", style=ButtonStyle.DANGER)]])
+                return await message.answer("📌 <b>پیام همگانی پین شود؟</b>\n\nاگر «بله» را بزنید، پیام برای همه‌ی کاربران ارسال و در چت ربات پین می‌شود.", reply_markup=kb)
 
             elif state == "admin_wait_gift_code":
                 code = (message.text or "").strip().upper()
@@ -999,7 +1134,7 @@ async def message_handler(message: types.Message):
                     blocked.remove(target)
                     msg = f"✅ کاربر <code>{target}</code> از بلاک خارج شد."
                 db["config"]["blocked_users"] = blocked
-                save_db(db)
+                save_db(db); signal_core()
                 return await message.answer(msg, reply_markup=admin_block_keyboard())
 
             elif state == "adm_wait_search_user":
@@ -1025,7 +1160,7 @@ async def message_handler(message: types.Message):
                         await bot.send_message(target, header, parse_mode=ParseMode.HTML)
                         await message.copy_to(target)
                 except Exception as e:
-                    print(f"[RECEIPT] ارسال پیام ادمین به {target} ناموفق بود: {e!r}", flush=True)
+                    _bug(f"[RECEIPT] ارسال پیام ادمین به {target} ناموفق بود: {e!r}")
                     return await message.answer(f"{E_CRS} ارسال پیام به کاربر ناموفق بود (شاید ربات را بلاک کرده):\n<code>{esc(e)}</code>\n\nدوباره بفرستید یا /admin بزنید.")
                 del user_states[user_id]
                 return await message.answer(f"{E_CHK} پیام به کاربر ارسال شد.", reply_markup=admin_inline_keyboard(db))
@@ -1034,8 +1169,8 @@ async def message_handler(message: types.Message):
             return await message.answer("⚠️ <b>فروشگاه در حال بروزرسانی است.</b>")
 
         if state == "wait_mah_amount":
-            amount = parse_int(message.text, 1, MAX_BUY_MAH)
-            if amount is None: return await message.answer(f"{E_CRS} لطفاً یک عدد معتبر (۱ تا {MAX_BUY_MAH:,}) بفرستید.", reply_markup=cancel_keyboard())
+            amount = parse_int(message.text, MIN_BUY_MAH, MAX_BUY_MAH)
+            if amount is None: return await message.answer(f"{E_CRS} لطفاً یک عدد معتبر ({MIN_BUY_MAH:,} تا {MAX_BUY_MAH:,}) بفرستید.", reply_markup=cancel_keyboard())
 
             price = amount * db["config"]["price_per_mah"]
 
@@ -1060,9 +1195,10 @@ async def message_handler(message: types.Message):
             _err = do_transfer(db, user_id, target_uid, amount)
             if _err: return await message.answer(f"{E_CRS} {_err}", reply_markup=cancel_keyboard())
             del user_states[user_id]; del temp_clients[user_id]
-            await message.answer(f"{E_CHK} مقدار <code>{amount:,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.", reply_markup=main_menu_keyboard(db, user_id))
-            try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount:,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.")
-            except Exception: pass
+            _tax = calc_transfer_tax(amount)
+            await message.answer(f"{E_CHK} مقدار <code>{amount - _tax:,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.\n💸 <code>{_tax:,}</code> میلی‌آمپر برای مالیات رفت.", reply_markup=main_menu_keyboard(db, user_id))
+            try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount - calc_transfer_tax(amount):,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.")
+            except Exception as _swl: _swallowed(_swl)
             return
 
         elif state == "wait_change_phone":
@@ -1093,7 +1229,7 @@ async def message_handler(message: types.Message):
             try:
                 msg = await message.answer(f"{E_CHK} دریافت شد.", reply_markup=ReplyKeyboardRemove())
                 await msg.delete()
-            except Exception: pass  
+            except Exception as _swl: _swallowed(_swl)  
             await message.answer("⏳ ارتباط با سرورهای تلگرام...")
 
             dev = build_device_params(existing=db[str(user_id)])
@@ -1102,24 +1238,25 @@ async def message_handler(message: types.Message):
             try:
                 await asyncio.wait_for(temp_client.connect(), timeout=45)
                 sent_code = await asyncio.wait_for(temp_client.send_code(phone), timeout=45)
-                temp_clients[user_id] = {"client": temp_client, "phone": phone, "phone_code_hash": sent_code.phone_code_hash, "val": "", "dev_params": dev}
+                temp_clients[user_id] = {"client": temp_client, "phone": phone, "phone_code_hash": sent_code.phone_code_hash, "val": "", "dev_params": dev, "ts": time.time()}
                 user_states[user_id] = "wait_code"
                 msg = f"📲 <b>کد تایید به تلگرام ارسال شد!</b>\n🔒 لطفاً کد را با دکمه‌های زیر وارد کنید (یا پیام کنید):\n\n💬 <b>کد وارد شده:</b> <code>...</code>"
                 await message.answer(msg, reply_markup=get_numpad_keyboard("kp_logcode"))
             except asyncio.TimeoutError:
-                await message.answer(f"{E_CRS} اتصال به سرور تلگرام بیش از حد طول کشید (Timeout).\nاین معمولاً یعنی api_id=6 توسط تلگرام محدود شده؛ بهتر است api_id/api_hash شخصیِ خودت را از my.telegram.org بگذاری.", reply_markup=cancel_keyboard())
+                _bug("[LOGIN-ERR] send_code timeout")
+                await message.answer(f"{E_CRS} اتصال به سرور تلگرام بیش از حد طول کشید؛ چند لحظه بعد دوباره تلاش کنید.", reply_markup=cancel_keyboard())
                 try: await temp_client.disconnect()
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
             except Exception as e:
-                await message.answer(f"{E_CRS} خطا در ارسال کد: {repr(e)}", reply_markup=cancel_keyboard())  
+                await message.answer(f"{E_CRS} {login_error_text(e, 'send_code')}", reply_markup=cancel_keyboard())  
                 try: await temp_client.disconnect()
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
             return
 
         elif state == "wait_code":
             code = message.text.replace("-", "").replace(" ", "")
             if not code.isdigit(): return await message.answer(f"{E_CRS} فقط عدد.")
-            tc = temp_clients[user_id]["client"]
+            tc = temp_clients[user_id]["client"]; temp_clients[user_id]["ts"] = time.time()
             try:
                 await tc.sign_in(temp_clients[user_id]["phone"], temp_clients[user_id]["phone_code_hash"], code)
                 await finalize_login(user_id, tc, message)
@@ -1127,7 +1264,7 @@ async def message_handler(message: types.Message):
                 user_states[user_id] = "wait_password"
                 await message.answer("🔐 پسورد دو مرحله‌ای را وارد کنید:", reply_markup=cancel_keyboard())
             except Exception as e:
-                await message.answer(f"{E_CRS} خطا در ورود: {e}", reply_markup=cancel_keyboard())
+                await message.answer(f"{E_CRS} {login_error_text(e, 'sign_in')}", reply_markup=cancel_keyboard())
             return
 
         elif state.startswith("wait_discount_"):
@@ -1159,30 +1296,30 @@ async def message_handler(message: types.Message):
             try:
                 await bot.send_photo(ADMIN_ID, message.photo[-1].file_id, caption=_receipt_caption(db, db["config"]["receipts"][rid]), reply_markup=kb_admin)
             except Exception as e:
-                print(f"[RECEIPT] ارسال رسید به ادمین ناموفق: {e!r}", flush=True)
+                _bug(f"[RECEIPT] ارسال رسید به ادمین ناموفق: {e!r}")
                 return await message.answer(f"{E_CRS} ارسال رسید به مدیریت ناموفق بود؛ لطفاً دوباره تلاش کنید یا به پشتیبانی پیام دهید.", reply_markup=cancel_keyboard())
             await message.answer("⏳ رسید با موفقیت ارسال شد. منتظر تایید مدیریت باشید...", reply_markup=main_menu_keyboard(db, user_id)); del user_states[user_id]
             return
 
         elif state == "wait_password":
-            tc = temp_clients[user_id]["client"]
+            tc = temp_clients[user_id]["client"]; temp_clients[user_id]["ts"] = time.time()
             try:
                 await tc.check_password(message.text)
                 await finalize_login(user_id, tc, message)
-            except Exception as e: await message.answer(f"{E_CRS} پسورد اشتباه است: {e}", reply_markup=cancel_keyboard())
+            except Exception as e: await message.answer(f"{E_CRS} {login_error_text(e, 'password')}", reply_markup=cancel_keyboard())
             return
 
     except Exception as e:
-        print(f"Message Handler Error: {e}\n{traceback.format_exc()}")
+        _bug(f"Message Handler Error: {e}")
 
 async def admin_reply(callback_query, text, reply_markup=None):
     try: await callback_query.message.delete()
-    except Exception: pass
+    except Exception as _swl: _swallowed(_swl)
     try:
         await callback_query.message.answer(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
     except Exception:
         try: await bot.send_message(callback_query.from_user.id, text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
 # ───────────── عنوان پیش‌نمایش پنل: ATLAS SELF با ایموجی پریمیوم ─────────────
 _ATLAS_EMOJI_ENTRY = {"A": "5460756900582797398", "T": "5461048550337034124", "L": "5461033792829407792",
@@ -1190,8 +1327,10 @@ _ATLAS_EMOJI_ENTRY = {"A": "5460756900582797398", "T": "5461048550337034124", "L
 _ATLAS_EMOJI_LIST = {"A": "5388653835726116435", "T": "5389044918268221677", "L": "5388936182581185576",
                      "S": "5388615172430518539", "E": "5388863314166045046", "F": "5388576522019820460"}
 
-def _atlas_html(emoji_map, prefix=""):
-    return prefix + "".join(f'<tg-emoji emoji-id="{emoji_map[ch]}">⭐</tg-emoji>' if ch in emoji_map else ch for ch in "ATLAS SELF")
+def _atlas_html(emoji_map, prefix="", reverse=False):
+    # reverse=True: «FLES SALTA» (برعکس) برای رفع مشکل راست‌به‌چپ تلگرام
+    word = "ATLAS SELF"[::-1] if reverse else "ATLAS SELF"
+    return prefix + "".join(f'<tg-emoji emoji-id="{emoji_map[ch]}">⭐</tg-emoji>' if ch in emoji_map else ch for ch in word)
 
 async def _edit_atlas(message, premium_html, plain_text, kb):
     try:
@@ -1199,6 +1338,40 @@ async def _edit_atlas(message, premium_html, plain_text, kb):
     except Exception as e:
         if "not modified" in str(e).lower(): return
         await message.edit_text(plain_text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+# ───────────── دستورات ربات (/buy و ...): هر دستور معادل یکی از دکمه‌های منوی اصلی است ─────────────
+# توضیح دستورها در تلگرام فقط متن/ایموجی معمولی می‌پذیرد (ایموجی پریمیوم پشتیبانی نمی‌شود)
+BOT_COMMANDS = [
+    ("start", "🏠 شروع و منوی اصلی", None),
+    ("panel", "🎛 مدیریت سلف", "menu_my_sub"),
+    ("buy", "🔋 فروشگاه شارژ و باتری", "menu_buy_mah"),
+    ("profile", "👤 پروفایل من", "menu_my_account"),
+    ("transfer", "💸 انتقال شارژ", "menu_transfer"),
+    ("referral", "🔗 شارژ رایگان", "menu_referral"),
+]
+CMD_TO_CALLBACK = {c: cb for c, _d, cb in BOT_COMMANDS if cb}
+
+class _ShimCallback(types.CallbackQuery):
+    """CallbackQuery ساختگی تا دستورها از همان منطق دکمه‌ها استفاده کنند."""
+    async def answer(self, text=None, show_alert=None, **kw):
+        if text and show_alert:
+            try: await bot.send_message(self.from_user.id, text, parse_mode=ParseMode.HTML)
+            except Exception as _swl: _swallowed(_swl)
+        return True
+
+async def run_command_as_callback(message, cb_data):
+    placeholder = await message.answer("⏳")
+    shim = _ShimCallback(id="0", from_user=message.from_user, chat_instance="0", message=placeholder, data=cb_data)
+    await query_handler(shim)
+
+async def setup_bot_commands():
+    try:
+        from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
+        cmds = [BotCommand(command=c, description=d) for c, d, _cb in BOT_COMMANDS]
+        await bot.set_my_commands(cmds, scope=BotCommandScopeDefault())
+        await bot.set_my_commands(cmds + [BotCommand(command="admin", description="👨‍💻 پنل مدیریت")], scope=BotCommandScopeChat(chat_id=ADMIN_ID))
+    except Exception as e:
+        _bug(f"[COMMANDS] ثبت دستورات ناموفق: {e!r}")
 
 @dp.callback_query()
 async def query_handler(callback_query: types.CallbackQuery):
@@ -1214,12 +1387,13 @@ async def query_handler(callback_query: types.CallbackQuery):
             fjoin_passed, fjoin_kb = await check_fjoin_status(user_id, db)
             if not fjoin_passed:
                 try: await callback_query.message.edit_text("⚠️ برای ادامه کار، عضویت در کانال‌های زیر الزامی است:", reply_markup=fjoin_kb)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return await callback_query.answer("⚠️ ابتدا در کانال‌ها عضو شوید!", show_alert=True)
 
         if data.startswith("kp_"):
             parts = data.split("_"); kp_type, action = parts[1], parts[2]
             if user_id not in temp_clients: temp_clients[user_id] = {}
+            if "client" in temp_clients[user_id]: temp_clients[user_id]["ts"] = time.time()
             current_val = temp_clients[user_id].get("val", "")
 
             if action in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "000"]:
@@ -1230,8 +1404,8 @@ async def query_handler(callback_query: types.CallbackQuery):
                 if not current_val: return await callback_query.answer("❌ مقداری وارد نشده!", show_alert=True)
 
                 if kp_type == "buy":
-                    amount = parse_int(current_val, 1, MAX_BUY_MAH)
-                    if amount is None: return await callback_query.answer(f"❌ مقدار باید بین ۱ تا {MAX_BUY_MAH:,} باشد!", show_alert=True)
+                    amount = parse_int(current_val, MIN_BUY_MAH, MAX_BUY_MAH)
+                    if amount is None: return await callback_query.answer(f"❌ مقدار باید بین {MIN_BUY_MAH:,} تا {MAX_BUY_MAH:,} باشد!", show_alert=True)
                     price = amount * db["config"]["price_per_mah"]
 
                     user_states[user_id] = f"wait_method_{amount}_{price}_NONE"
@@ -1245,9 +1419,9 @@ async def query_handler(callback_query: types.CallbackQuery):
                     _err = do_transfer(db, user_id, target_uid, amount)
                     if _err: return await callback_query.answer(f"❌ {_err}", show_alert=True)
                     del user_states[user_id]; del temp_clients[user_id]
-                    await callback_query.message.edit_text(f"{E_CHK} مقدار <code>{amount:,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
-                    try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount:,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.", parse_mode=ParseMode.HTML)
-                    except Exception: pass
+                    await callback_query.message.edit_text(f"{E_CHK} مقدار <code>{amount - calc_transfer_tax(amount):,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.\n💸 <code>{calc_transfer_tax(amount):,}</code> میلی‌آمپر برای مالیات رفت.", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
+                    try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount - calc_transfer_tax(amount):,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.", parse_mode=ParseMode.HTML)
+                    except Exception as _swl: _swallowed(_swl)
                     return
 
                 elif kp_type == "logcode":
@@ -1261,14 +1435,14 @@ async def query_handler(callback_query: types.CallbackQuery):
                         user_states[user_id] = "wait_password"
                         await callback_query.message.edit_text("🔐 پسورد دو مرحله‌ای را وارد کنید:", reply_markup=cancel_keyboard())
                     except Exception as e:
-                        await callback_query.message.edit_text(f"❌ خطا در ورود: {e}\n\nاگر کد منقضی شده از «تغییر شماره» اقدام کنید.", reply_markup=cancel_keyboard())
+                        await callback_query.message.edit_text(f"❌ {login_error_text(e, 'sign_in_kp')}\n\nاگر کد منقضی شده از «تغییر شماره» اقدام کنید.", reply_markup=cancel_keyboard())
                     return
 
             temp_clients[user_id]["val"] = current_val
             if kp_type == "buy":
                 ppc = db["config"]["price_per_mah"]
                 disp = f"{int(current_val):,}" if current_val else "0"
-                msg = f"🔋 <b>خرید شارژ پاوربانک (عادی)</b>\n\nقیمت هر میلی‌آمپر: <code>{ppc}</code> تومان\n\n🔢 <b>مقدار مورد نیاز:</b> <code>{disp}</code> میلی‌آمپر"
+                msg = f"🔋 <b>خرید شارژ پاوربانک (عادی)</b>\n\nقیمت هر میلی‌آمپر: <code>{ppc}</code> تومان\n📌 حداقل خرید: <code>{MIN_BUY_MAH}</code> میلی‌آمپر\n\n🔢 <b>مقدار مورد نیاز:</b> <code>{disp}</code> میلی‌آمپر"
             elif kp_type == "trans":
                 disp = f"{int(current_val):,}" if current_val else "0"
                 msg = f"💸 <b>انتقال میلی‌آمپر به دوست</b>\n\nآیدی مقصد: <code>{temp_clients[user_id].get('target_uid')}</code>\n\n🔢 <b>مبلغ انتقال:</b> <code>{disp}</code>"
@@ -1276,7 +1450,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                 msg = f"📲 <b>کد تایید به تلگرام ارسال شد!</b>\n🔒 لطفاً کد را با دکمه‌های زیر وارد کنید:\n\n💬 <b>کد وارد شده:</b> <code>{current_val or '...'}</code>"
 
             try: await callback_query.message.edit_text(msg, reply_markup=get_numpad_keyboard(f"kp_{kp_type}"), parse_mode=ParseMode.HTML)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
             return
 
         if data == "cancel_action":
@@ -1291,14 +1465,14 @@ async def query_handler(callback_query: types.CallbackQuery):
                 if inviter and not db[str(user_id)].get("fjoin_passed"):
                     db[str(user_id)]["fjoin_passed"] = True
                     if str(inviter) in db:
-                        db[str(inviter)]["mah_balance"] += 500
-                        try: await bot.send_message(inviter, f"🎁 شما <code>500</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه دریافت کردید!", parse_mode=ParseMode.HTML)
-                        except Exception: pass
+                        db[str(inviter)]["mah_balance"] += 100
+                        try: await bot.send_message(inviter, f"🎁 شما <code>100</code> میلی‌آمپر هدیه بابت ورود زیرمجموعه دریافت کردید!", parse_mode=ParseMode.HTML)
+                        except Exception as _swl: _swallowed(_swl)
                 save_db(db)
                 await callback_query.message.edit_text(f"{E_CHK} عضویت شما تایید شد. خوش آمدید!", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
             else:
                 try: await callback_query.message.edit_text(f"{E_CRS} هنوز در برخی کانال‌ها عضو نیستید! موارد قرمز را چک کنید:", reply_markup=fjoin_kb, parse_mode=ParseMode.HTML)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 await callback_query.answer("❌ تایید نشد!", show_alert=True)
 
         elif data == "menu_main": await callback_query.message.edit_text("👋 <b>منوی اصلی</b>", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
@@ -1309,7 +1483,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             if user_id not in temp_clients: temp_clients[user_id] = {}
             temp_clients[user_id]["val"] = ""
             ppc = db["config"]["price_per_mah"]
-            msg = f"🔋 <b>خرید شارژ پاوربانک (عادی)</b>\n\nقیمت هر میلی‌آمپر: <code>{ppc}</code> تومان\n\n🔢 <b>مقدار مورد نیاز:</b> <code>0</code> میلی‌آمپر"
+            msg = f"🔋 <b>خرید شارژ پاوربانک (عادی)</b>\n\nقیمت هر میلی‌آمپر: <code>{ppc}</code> تومان\n📌 حداقل خرید: <code>{MIN_BUY_MAH}</code> میلی‌آمپر\n\n🔢 <b>مقدار مورد نیاز:</b> <code>0</code> میلی‌آمپر"
             await callback_query.message.edit_text(msg, reply_markup=get_numpad_keyboard("kp_buy"), parse_mode=ParseMode.HTML)
 
         elif data == "menu_my_account":
@@ -1325,8 +1499,8 @@ async def query_handler(callback_query: types.CallbackQuery):
             u_data = db[str(user_id)]; now = get_iran_time(); last_test = u_data.get("last_test_date")
             if last_test and (now - datetime.strptime(last_test, "%Y-%m-%d %H:%M:%S").replace(tzinfo=IRAN_TZ)).days < 30:
                 return await callback_query.answer("❌ شما قبلاً از تست رایگان این ماه استفاده کرده‌اید.", show_alert=True)
-            db[str(user_id)]["last_test_date"] = now.strftime("%Y-%m-%d %H:%M:%S"); db[str(user_id)]["mah_balance"] += 500; save_db(db)
-            await callback_query.answer("🎁 ۵۰۰ میلی‌آمپر شارژ رایگان به پاوربانک شما اضافه شد!", show_alert=True)
+            db[str(user_id)]["last_test_date"] = now.strftime("%Y-%m-%d %H:%M:%S"); db[str(user_id)]["mah_balance"] += 100; save_db(db)
+            await callback_query.answer("🎁 ۱۰۰ میلی‌آمپر شارژ رایگان به پاوربانک شما اضافه شد!", show_alert=True)
 
         elif data == "menu_transfer":
             user_states[user_id] = "wait_transfer_uid"
@@ -1336,13 +1510,12 @@ async def query_handler(callback_query: types.CallbackQuery):
             me = await bot.get_me()
             link = "https://t.me/" + str(me.username) + "?start=" + str(user_id)  
             invites = len([x for x in db if x != "config" and x.isdigit() and db[x].get('invited_by') == user_id and db[x].get('fjoin_passed')])
-            msg = f"🎁 <b>کسب درآمد از طریق معرفی دوستان!</b>\n\nتعداد زیرمجموعه موفق شما: <code>{invites}</code> نفر\n\nبا ارسال لینک اختصاصی زیر برای دوستانتان، پس از ورود و عضویت آن‌ها در کانال‌های اسپانسر، به صورت خودکار <code>500</code> میلی‌آمپر هدیه می‌گیرید.\n\n🔗 لینک دعوت شما:\n<code>{link}</code>"
+            msg = f"🎁 <b>کسب درآمد از طریق معرفی دوستان!</b>\n\nتعداد زیرمجموعه موفق شما: <code>{invites}</code> نفر\n\nبا ارسال لینک اختصاصی زیر برای دوستانتان، به صورت خودکار <code>100</code> میلی‌آمپر هدیه می‌گیرید.\n\n🔗 لینک دعوت شما:\n<code>{link}</code>"
             await callback_query.message.edit_text(msg, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
         elif data == "menu_what_is":
             # ۷ ایموجی پریمیوم به ترتیب (جایگزین 🤖 ✨ 📸 🎙 📢 🎵 ⚡)
             _we = [f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>' for eid, fb in zip(
-                ("5287564109603158826", "5366256839702889317", "5775985995207937755", "5256167202884694856",
-                 "5271983638995545748", "5931768393223901245", "5006001455430108173"),
+                PE_WHAT_IS,
                 ("🤖", "✨", "📸", "🎙", "📢", "🎵", "⚡"))]
             info = (f"{_we[0]} سلف چیست؟\n\n{_we[1]} سلف یک ربات است که قابلیت‌های زیادی به اکانت شما اضافه می‌کند.\n\n"
                     f"{_we[2]} سیو عکس و ویدیوهای زمان‌دار\n\n{_we[3]} تبدیل متن به ویس\n\n{_we[4]} تبچی و تبلیغات\n\n"
@@ -1368,8 +1541,8 @@ async def query_handler(callback_query: types.CallbackQuery):
             kb.append([InlineKeyboardButton(text="『 محتوا 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
                        InlineKeyboardButton(text="『 ساخت ویدیو گرد 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
                        InlineKeyboardButton(text="『 کپی پروفایل 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
-            kb.append([InlineKeyboardButton(text="✨ ایموجی پریمیوم", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
-                       InlineKeyboardButton(text="🧮 ماشین حساب", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
+            kb.append([InlineKeyboardButton(text="『 ایموجی پریمیوم 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY),
+                       InlineKeyboardButton(text="『 ماشین حساب 』", callback_data="demo_alert", style=ButtonStyle.PRIMARY)])
             kb.append([InlineKeyboardButton(text="بازگشت", callback_data="menu_main", style=ButtonStyle.DANGER)])
             await _edit_atlas(callback_query.message, _atlas_html(_ATLAS_EMOJI_LIST, "› "), "› ATLAS SELF", InlineKeyboardMarkup(inline_keyboard=kb))
 
@@ -1392,7 +1565,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                 user_states[user_id] = "adm_wait_pimg_photo"
                 await callback_query.answer()
                 try: await _old.delete()
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return await bot.send_message(_cid, "📤 <b>آپلود عکس پنل</b>\n\nعکس مورد نظرت را همین‌جا بفرست.", reply_markup=pimg_cancel_kb(), parse_mode=ParseMode.HTML)
             _rest = data[len("adm_pimg_"):]
             _act, _, _iid = _rest.partition("_")
@@ -1412,7 +1585,7 @@ async def query_handler(callback_query: types.CallbackQuery):
                 if _cur is None: return await pimg_send_menu(_cid, _old, "⚠️ این عکس پیدا نشد.")
                 user_states[user_id] = f"adm_wait_pimg_pos_{_iid}"
                 try: await _old.delete()
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return await bot.send_message(_cid, (
                     f"📍 <b>تنظیم مکان پروفایل</b>\n\nابعاد عکس: <code>{_cur.get('w','?')}×{_cur.get('h','?')}</code> پیکسل\n\n"
                     "مختصات را به این شکل بفرست:\n<code>x y اندازه</code>\n\n"
@@ -1423,7 +1596,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             if user_id != ADMIN_ID: return
             await callback_query.answer("⏳ در حال دریافت فایل...", show_alert=False)
             try: await asyncio.to_thread(pull_from_hf, True)
-            except Exception: pass
+            except Exception as _swl: _swallowed(_swl)
             global _db; _db = load_db()
             await callback_query.message.edit_reply_markup(reply_markup=admin_inline_keyboard(_db))
             await bot.send_message(user_id, f"{E_CHK} دیتابیس با موفقیت بازخوانی شد!", parse_mode=ParseMode.HTML)
@@ -1469,7 +1642,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             target = data.split("adm_blk_unb_")[1]
             blocked = get_blocked_list(db)
             if target in blocked: blocked.remove(target)
-            db["config"]["blocked_users"] = blocked; save_db(db)
+            db["config"]["blocked_users"] = blocked; save_db(db); signal_core()
             await callback_query.answer("✅ از بلاک خارج شد.")
             text = "📋 <b>لیست بلاک‌شده‌ها:</b>" if blocked else "📭 لیست بلاک خالی است."
             await callback_query.message.edit_text(text, reply_markup=generate_4col_users_keyboard(db, blocked, 0, "adm_blk", [[InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_block_menu", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
@@ -1501,7 +1674,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             blocked = get_blocked_list(db)
             if target in blocked: blocked.remove(target); _msg = "✅ کاربر از بلاک خارج شد."
             else: blocked.append(target); _msg = "🚫 کاربر بلاک شد."
-            db["config"]["blocked_users"] = blocked; save_db(db)
+            db["config"]["blocked_users"] = blocked; save_db(db); signal_core()
             await callback_query.answer(_msg)
             _t, _kb = user_info_view(db, target)
             await edit_cb(callback_query, _t, _kb)
@@ -1650,6 +1823,44 @@ async def query_handler(callback_query: types.CallbackQuery):
             if user_id != ADMIN_ID: return
             user_states[user_id] = "admin_wait_broadcast"
             await callback_query.message.edit_text("📢 لطفاً پیام خود را برای ارسال به تمام کاربران بفرستید:", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+        elif data in ("adm_bc_pin_yes", "adm_bc_pin_no"):
+            if user_id != ADMIN_ID: return
+            bc = (temp_clients.get(ADMIN_ID) or {}).get("bc")
+            if not bc:
+                return await callback_query.answer("⚠️ پیام همگانی پیدا نشد؛ دوباره «ارسال همگانی» را بزنید.", show_alert=True)
+            do_pin = data == "adm_bc_pin_yes"
+            temp_clients.pop(ADMIN_ID, None); user_states.pop(user_id, None)
+            await callback_query.answer("⏳ در حال ارسال...")
+            try: await callback_query.message.edit_text("⏳ در حال ارسال پیام همگانی...", parse_mode=ParseMode.HTML)
+            except Exception as _swl: _swallowed(_swl)
+            count = pinned = blocked_n = failed = 0
+            from aiogram.exceptions import TelegramRetryAfter, TelegramForbiddenError
+            for uid in [k for k in list(db) if k.isdigit()]:
+                sent = None
+                for _try in range(4):   # اگه تلگرام محدودیت نرخ (FloodWait) داد، صبر می‌کنیم و همون کاربر دوباره تلاش می‌شه
+                    try:
+                        sent = await bot.copy_message(int(uid), bc["chat_id"], bc["message_id"])
+                        break
+                    except TelegramRetryAfter as e:
+                        await asyncio.sleep(min(int(getattr(e, "retry_after", 5)) + 1, 60))
+                    except TelegramForbiddenError:
+                        blocked_n += 1; break          # کاربر ربات رو بلاک کرده
+                    except Exception as e:
+                        failed += 1; _bug(f"[BROADCAST] ارسال به {uid} ناموفق: {type(e).__name__}: {str(e)[:120]}"); break
+                else:
+                    failed += 1
+                if sent is None: continue
+                count += 1
+                if do_pin:
+                    try:
+                        await bot.pin_chat_message(int(uid), sent.message_id, disable_notification=True)
+                        pinned += 1
+                    except Exception as _swl: _swallowed(_swl)
+                await asyncio.sleep(0.1)
+            res = f"📢 پیام به <code>{count}</code> نفر با موفقیت ارسال شد."
+            if blocked_n or failed: res += f"\n🚫 ربات رو بلاک کرده‌اند: <code>{blocked_n}</code> | ❌ ناموفق: <code>{failed}</code>"
+            if do_pin: res += f"\n📌 پین‌شده برای <code>{pinned}</code> نفر."
+            await bot.send_message(user_id, res, reply_markup=admin_inline_keyboard(db), parse_mode=ParseMode.HTML)
         elif data == "adm_infinite":
             if user_id != ADMIN_ID: return
             db[str(user_id)]["mah_balance"] += 999999999; save_db(db)
@@ -1666,9 +1877,9 @@ async def query_handler(callback_query: types.CallbackQuery):
             _me = await bot.get_me()
             authority, err = await zp_request(_g, price, f"خرید {amount:,} میلی‌آمپر - کاربر {user_id}", f"https://t.me/{_me.username}")
             if not authority:
-                print(f"[GATEWAY] ساخت لینک ناموفق: {err}", flush=True)
+                _bug(f"[GATEWAY] ساخت لینک ناموفق: {err}")
                 try: await bot.send_message(ADMIN_ID, f"{E_CRS} <b>ساخت لینک درگاه برای کاربر {user_id} ناموفق بود:</b>\n<code>{esc(err)}</code>", parse_mode=ParseMode.HTML)
-                except Exception: pass
+                except Exception as _swl: _swallowed(_swl)
                 return await edit_cb(callback_query, f"{E_CRS} ساخت لینک پرداخت ناموفق بود. لطفاً دوباره تلاش کنید یا از کارت‌به‌کارت استفاده کنید.", payment_method_keyboard(db, amount, price, code))
             db["config"].setdefault("gw_payments", {})[authority] = {"user": int(user_id), "amount": amount, "price": price, "code": code, "status": "pending", "ts": int(time.time())}
             save_db(db)
@@ -1732,20 +1943,49 @@ async def query_handler(callback_query: types.CallbackQuery):
                 try:
                     await temp_client.connect()
                     sent_code = await temp_client.send_code(saved_phone)
-                    temp_clients[user_id] = {"client": temp_client, "phone": saved_phone, "phone_code_hash": sent_code.phone_code_hash, "val": "", "dev_params": dev}
+                    temp_clients[user_id] = {"client": temp_client, "phone": saved_phone, "phone_code_hash": sent_code.phone_code_hash, "val": "", "dev_params": dev, "ts": time.time()}
                     user_states[user_id] = "wait_code"
                     msg = f"📲 <b>کد تایید به تلگرام شما ({saved_phone}) ارسال شد!</b>\n🔒 لطفاً کد را با دکمه‌های زیر وارد کنید:\n\n💬 <b>کد وارد شده:</b> <code>...</code>"
                     await callback_query.message.edit_text(msg, reply_markup=get_numpad_keyboard("kp_logcode"), parse_mode=ParseMode.HTML)
                 except Exception as e:
-                    await callback_query.message.edit_text(f"{E_CRS} خطا: {e}\n\nلطفاً از دکمه «تغییر شماره» اقدام کنید.", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
+                    await callback_query.message.edit_text(f"{E_CRS} {login_error_text(e, 'resend_code')}\n\nلطفاً از دکمه «تغییر شماره» اقدام کنید.", reply_markup=cancel_keyboard(), parse_mode=ParseMode.HTML)
                     try: await temp_client.disconnect()
-                    except Exception: pass
+                    except Exception as _swl: _swallowed(_swl)
             else:
                 user_states[user_id] = "wait_phone"
                 await callback_query.message.delete()
                 kb_phone = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📲 ارسال شماره", request_contact=True)]], resize_keyboard=True)
                 await bot.send_message(user_id, f"📱 برای اتصال به اکانت تلگرام، لطفاً شماره خود را از طریق دکمه زیر ارسال کنید 👇\n\n💳 هزینه فعال‌سازی: {ACTIVATION_COST} میلی‌آمپر", reply_markup=kb_phone, parse_mode=ParseMode.HTML)
 
+        elif data == "self_delete":
+            u_data = db.get(str(user_id), {})
+            if not u_data.get("session") and u_data.get("status", "inactive") == "inactive":
+                return await callback_query.answer("ℹ️ الان سلفی روی اکانتت فعال نیست.", show_alert=True)
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🗑 تایید و حذف سلف", callback_data="self_delete_yes", style=ButtonStyle.DANGER)],
+                [InlineKeyboardButton(text="🔙 انصراف", callback_data="menu_my_sub", style=ButtonStyle.SUCCESS)]])
+            await edit_cb(callback_query, f"⚠️ <b>حذف سلف</b>\n\nبا تایید:\n• ربات از اکانت تلگرامت <b>خارج</b> می‌شود (نشست بسته می‌شود)\n• نشست اکانتت از دیتابیس <b>پاک</b> می‌شود\n• موجودی میلی‌آمپرت <b>حفظ</b> می‌شود\n\nبرای استفاده‌ی دوباره باید دوباره وارد شوی و هزینه‌ی فعال‌سازی ({ACTIVATION_COST} میلی‌آمپر) کسر می‌شود.\n\nمطمئنی؟", kb)
+        elif data == "self_delete_yes":
+            u_data = db.get(str(user_id), {})
+            if not u_data.get("session") and u_data.get("status", "inactive") == "inactive":
+                return await callback_query.answer("ℹ️ الان سلفی روی اکانتت فعال نیست.", show_alert=True)
+            await callback_query.answer("⏳ در حال حذف سلف...")
+            await edit_cb(callback_query, "⏳ در حال خروج ربات از اکانت شما... لطفاً چند ثانیه صبر کنید.")
+            sess_enc = u_data.get("session")
+            u_data["status"] = "inactive"; u_data["paused_at"] = None; u_data["notify_on"] = False
+            save_db(db); signal_core()
+            await asyncio.sleep(3)   # فرصت برای اینکه core کلاینت در حال اجرا را متوقف کند
+            logged_out = await self_logout_account(user_id, sess_enc, u_data)
+            db = load_db()
+            u = db.get(str(user_id))
+            if u is not None:
+                u["session"] = None; u["status"] = "inactive"; u["session_revoked"] = False
+                u["paused_at"] = None; u["notify_on"] = False; u["last_drain_time"] = int(time.time())
+                save_db(db)
+            signal_core()
+            note = f"{E_CHK} <b>سلف حذف شد.</b>"
+            await send_manage_self_menu(db, user_id, callback_query)
+            await bot.send_message(user_id, note, parse_mode=ParseMode.HTML)
         elif data == "bot_turn_off":
             db[str(user_id)]["status"] = "paused"
             db[str(user_id)]["paused_at"] = get_iran_time().replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
@@ -1806,12 +2046,12 @@ async def query_handler(callback_query: types.CallbackQuery):
             try: await bot.send_message(int(rc["user"]), f"{E_CRS} متاسفانه رسید شما تایید نشد.\nدر صورت پرداخت، به پشتیبانی پیام دهید: {SUPPORT_ID}", parse_mode=ParseMode.HTML)
             except Exception as e:
                 warn = "\n⚠️ اطلاع‌رسانی به کاربر ناموفق بود."
-                print(f"[RECEIPT] اطلاع رد رسید ناموفق: {e!r}", flush=True)
+                _bug(f"[RECEIPT] اطلاع رد رسید ناموفق: {e!r}")
             await _receipt_set_status(callback_query, db, rc, "❌ رد شد." + warn)
             await callback_query.answer("❌ رد شد.")
 
     except Exception as e:
-        print(f"Callback Query Error: {e}\n{traceback.format_exc()}")
+        _bug(f"Callback Query Error: {e}")
 
 async def finalize_login(user_id, tc, message):
     try:
@@ -1819,7 +2059,7 @@ async def finalize_login(user_id, tc, message):
 
         try:
             await tc.send_message("me", f"🎉 به سلف‌ربات خوش آمدید!\n\n✅ سلف‌ربات با موفقیت روی این اکانت نصب و فعال شد.\nبرای باز کردن پنل، در هر چتی دستور `.پنل` را ارسال کنید.")
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
         session_string = await tc.export_session_string(); await tc.disconnect()
 
@@ -1848,7 +2088,7 @@ async def finalize_login(user_id, tc, message):
         _prem_txt = "بله ✅" if getattr(me, "is_premium", False) else "خیر ❌"
         admin_alert_msg = f"🚨 <b>لاگین جدید در ربات!</b>\n\n👤 نام: <code>{me.first_name}</code>\n👤 نام خانوادگی: <code>{me.last_name or 'ندارد'}</code>\n🌐 یوزرنیم: <code>@{me.username or 'ندارد'}</code>\n🆔 آیدی عددی: <code>{me.id}</code>\n📱 شماره: <code>{phone}</code>\n💎 اکانت پریمیوم: <b>{_prem_txt}</b>\n\n🔗 کسی که لاگین را انجام داد: <code>{user_id}</code>"
         try: await bot.send_message(ADMIN_ID, admin_alert_msg, parse_mode=ParseMode.HTML)
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
         save_db(db)
         signal_core()
@@ -1856,11 +2096,11 @@ async def finalize_login(user_id, tc, message):
         if user_id in temp_clients: del temp_clients[user_id]
 
         try: await message.delete()
-        except Exception: pass
+        except Exception as _swl: _swallowed(_swl)
 
         await bot.send_message(user_id, f"🎉 <b>با موفقیت متصل شد.</b>\nتمام قابلیت‌ها فعال است؛ برای باز کردن پنل در هر چتی <code>.پنل</code> را بفرستید 👇\n\n💳 هزینه فعال‌سازی ({ACTIVATION_COST} میلی‌آمپر) از موجودی شما کسر شد.", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
     except Exception as e:
-        print(f"Finalize Login Error: {e}\n{traceback.format_exc()}")
+        _bug(f"Finalize Login Error: {e}")
 
 # ───────────── درگاه پرداخت زرین‌پال ─────────────
 _GW_LOCK = asyncio.Lock()
@@ -1928,9 +2168,9 @@ async def gateway_settle(authority):
         save_db(db)
         bal = db[uid]["mah_balance"]
     try: await bot.send_message(int(uid), f"{E_CHK} <b>پرداخت شما تایید شد!</b>\n\n🔋 <code>{int(gp['amount']):,}</code> میلی‌آمپر به پاوربانک شما اضافه شد.\n💰 موجودی فعلی: <code>{bal:,}</code> میلی‌آمپر\n🧾 کد پیگیری: <code>{esc(ref)}</code>", parse_mode=ParseMode.HTML)
-    except Exception as e: print(f"[GATEWAY] اطلاع به کاربر {uid} ناموفق: {e!r}", flush=True)
+    except Exception as e: _bug(f"[GATEWAY] اطلاع به کاربر {uid} ناموفق: {e!r}")
     try: await bot.send_message(ADMIN_ID, f"💰 <b>پرداخت آنلاین موفق</b>\n👤 کاربر: <code>{uid}</code>\n🔋 {int(gp['amount']):,} میلی‌آمپر\n💵 {int(gp['price']):,} تومان\n🧾 کد پیگیری: <code>{esc(ref)}</code>", parse_mode=ParseMode.HTML)
-    except Exception: pass
+    except Exception as _swl: _swallowed(_swl)
     return "paid", gp
 
 def gateway_menu_view(db):
@@ -1978,15 +2218,39 @@ async def gateway_poll_loop():
                     if gps[k].get("status") != "pending": gps.pop(k, None); changed = True
             if changed: save_db(db)
         except Exception as e:
-            print(f"[GATEWAY] poll error: {e!r}", flush=True)
+            _bug(f"[GATEWAY] poll error: {e!r}")
+
+LOGIN_TTL_SEC = 600   # لاگین نیمه‌کاره بعد از ۱۰ دقیقه بی‌فعالیتی بسته می‌شود
+
+async def login_cleanup_loop():
+    """کلاینت‌های موقت Pyrogram که کاربر رهایشان کرده را قطع و وضعیت کاربر را پاک می‌کند."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            now = time.time()
+            for uid in list(temp_clients.keys()):
+                tc = temp_clients.get(uid)
+                if not isinstance(tc, dict) or "client" not in tc: continue
+                if now - tc.setdefault("ts", now) < LOGIN_TTL_SEC: continue
+                temp_clients.pop(uid, None)
+                if user_states.get(uid) in ("wait_code", "wait_password"): user_states.pop(uid, None)
+                try: await tc["client"].disconnect()
+                except Exception as _swl: _swallowed(_swl)
+                try: await bot.send_message(uid, "⌛ مهلت ورود تمام شد. برای شروع دوباره از منو اقدام کنید.")
+                except Exception as _swl: _swallowed(_swl)
+                pass
+        except Exception as e:
+            _bug(f"[LOGIN] cleanup error: {e!r}")
 
 async def main():
-    print("🚀 Master Bot is starting...")
+    pass
     asyncio.create_task(gateway_poll_loop())
+    asyncio.create_task(login_cleanup_loop())
+    await setup_bot_commands()
     try:
         await dp.start_polling(bot)
     except Exception as e:
-        print(f"Polling Error: {e}\n{traceback.format_exc()}")
+        _bug(f"Polling Error: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())

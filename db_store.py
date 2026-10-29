@@ -14,9 +14,12 @@
   • مقدار mah_balance به‌صورت «اختلاف» اعمال می‌شود (مثلاً کسر ساعتی و شارژ ادمین همزمان، هر دو حفظ می‌شوند).
   • همگام‌سازی با HuggingFace فقط برای فایل‌های تغییرکرده و به‌صورت دسته‌ای (با تأخیر ~۱۵ ثانیه و با سقف ساعتی commit) انجام می‌شود.
 """
+from errlog import swallowed as _swallowed
+from errlog import bug as _bug
 import atexit
 import json
 import os
+import env_config as _env
 import threading
 import time
 
@@ -33,8 +36,8 @@ LOCK_FILE = os.path.join(DATA_DIR, ".lock")
 INIT_LOCK_FILE = ".db_init.lock"
 LEGACY_FILE = "database.json"
 
-REPO_ID = "SnowBig/SellerDB"
-HF_TOKEN = os.environ.get("HF_TOKEN")
+REPO_ID = _env.get("HF_REPO_ID")
+HF_TOKEN = _env.get("HF_TOKEN") or None
 
 # فیلدهایی که به‌صورت «اختلاف» (delta) merge می‌شوند
 DELTA_FIELDS = {"mah_balance"}
@@ -262,10 +265,10 @@ def save_db(db):
                     new_snap.pop(key, None)
             try:
                 db._snap = new_snap
-            except Exception:
-                pass
+            except Exception as _swl:
+                _swallowed(_swl)
     except Exception as e:
-        print(f"[DB] Save Error: {e!r}", flush=True)
+        _bug(f"[DB] Save Error: {e!r}")
 
 
 # ───────────────────────── همگام‌سازی HuggingFace ─────────────────────────
@@ -310,7 +313,7 @@ def _hf_worker():
         _hf_commit_times[:] = [t for t in _hf_commit_times if now - t < 3600]
         if len(_hf_commit_times) >= HF_MAX_COMMITS_PER_HOUR:
             wait = 3600 - (now - _hf_commit_times[0]) + 1
-            print(f"[DB] سقف commit ساعتی پر شد؛ آپلود {int(wait)} ثانیه عقب افتاد.", flush=True)
+            pass
             time.sleep(max(1, wait))
         if flush_hf():
             _hf_commit_times.append(time.time())
@@ -339,7 +342,7 @@ def flush_hf():
                                   commit_message="DB update", token=HF_TOKEN)
             return True
     except Exception as e:
-        print(f"[DB] HF sync error: {e!r}", flush=True)
+        _bug(f"[DB] HF sync error: {e!r}")
         with _hf_lock:
             _dirty_add.update(adds)
             _dirty_del.update(dels)
@@ -366,8 +369,8 @@ try:
                     os.kill(os.getpid(), signum)
 
         _signal.signal(_signal.SIGTERM, _on_term)
-except Exception:
-    pass
+except Exception as _swl:
+    _swallowed(_swl)
 
 
 def pull_from_hf(force=False):
@@ -383,7 +386,7 @@ def pull_from_hf(force=False):
             _cache["full"] = None
         return True
     except Exception as e:
-        print(f"[DB] HF pull error: {e!r}", flush=True)
+        _bug(f"[DB] HF pull error: {e!r}")
         return False
 
 
@@ -407,7 +410,7 @@ def migrate_legacy():
         os.replace(LEGACY_FILE, LEGACY_FILE + ".migrated")
     except OSError:
         pass
-    print(f"[DB] مهاجرت انجام شد: {n} فایل از database.json ساخته شد.", flush=True)
+    pass
     return True
 
 # ───────────────────────── سیگنال بیدارباش core ─────────────────────────
@@ -420,8 +423,8 @@ def signal_core():
         _ensure_dirs()
         with open(WAKE_FILE, "w") as f:
             f.write(str(time.time()))
-    except Exception:
-        pass
+    except Exception as _swl:
+        _swallowed(_swl)
 
 
 def core_wake_stamp():
@@ -434,7 +437,7 @@ def core_wake_stamp():
 # ───────────────────────── رمزنگاری session string ─────────────────────────
 # اگه متغیر محیطی SESSION_KEY (یک رشته‌ی دلخواه و طولانی) تنظیم شده باشد، سشن‌ها به‌صورت رمزنگاری‌شده
 # (Fernet) داخل دیتابیس و مخزن HuggingFace ذخیره می‌شوند. بدون آن مثل قبل متنی ذخیره می‌شود.
-SESSION_KEY = os.environ.get("SESSION_KEY")
+SESSION_KEY = _env.get("SESSION_KEY") or None
 _ENC_PREFIX = "enc:"
 _fernet = None
 _warned = False
@@ -456,11 +459,11 @@ def encrypt_session(s):
     try:
         f = _get_fernet()
     except Exception as e:
-        print(f"[DB] cryptography در دسترس نیست: {e!r}", flush=True)
+        _bug(f"[DB] cryptography در دسترس نیست: {e!r}")
         f = None
     if f is None:
         if not _warned:
-            print("⚠️ [DB] SESSION_KEY تنظیم نشده؛ سشن‌ها بدون رمزنگاری ذخیره می‌شوند.", flush=True)
+            _bug("⚠️ [DB] SESSION_KEY تنظیم نشده؛ سشن‌ها بدون رمزنگاری ذخیره می‌شوند.")
             _warned = True
         return s
     return _ENC_PREFIX + f.encrypt(str(s).encode()).decode()
@@ -472,11 +475,11 @@ def decrypt_session(s):
     try:
         f = _get_fernet()
         if f is None:
-            print("❌ [DB] سشن رمزنگاری‌شده است ولی SESSION_KEY تنظیم نشده.", flush=True)
+            _bug("❌ [DB] سشن رمزنگاری‌شده است ولی SESSION_KEY تنظیم نشده.")
             return None
         return f.decrypt(str(s)[len(_ENC_PREFIX):].encode()).decode()
     except Exception as e:
-        print(f"❌ [DB] رمزگشایی سشن ناموفق (SESSION_KEY اشتباه؟): {e!r}", flush=True)
+        _bug(f"❌ [DB] رمزگشایی سشن ناموفق (SESSION_KEY اشتباه؟): {e!r}")
         return None
 
 
@@ -494,7 +497,7 @@ def encrypt_existing_sessions():
                 changed = True
     if changed:
         save_db(db)
-        print("🔐 [DB] سشن‌های موجود رمزنگاری شدند.", flush=True)
+        pass
 
 
 def init_store():
@@ -508,7 +511,7 @@ def init_store():
                 migrate_legacy()
             encrypt_existing_sessions()
     except Exception as e:
-        print(f"[DB] init error: {e!r}", flush=True)
+        _bug(f"[DB] init error: {e!r}")
 
 
 init_store()

@@ -8,6 +8,7 @@
 فایل عکس‌ها: data/panelimg/<id>.jpg   (با HuggingFace هم sync می‌شوند)
 عکس‌های ساخته‌شده‌ی موقت: data/panelimg_tmp/<random>.jpg
 """
+from errlog import bug as _bug
 import io
 import os
 import time
@@ -121,7 +122,7 @@ def compose(iid, entry, profile_bytes=None):
             p, mask = _circle(profile_bytes, size)
             im.paste(p, (int(entry["x"]), int(entry["y"])), mask)
         except Exception as e:
-            print(f"[PANEL-IMG] جایگذاری پروفایل ناموفق: {e!r}", flush=True)
+            _bug(f"[PANEL-IMG] جایگذاری پروفایل ناموفق: {e!r}")
     os.makedirs(TMP_DIR, exist_ok=True)
     name = uuid.uuid4().hex[:16] + ".jpg"
     im.save(os.path.join(TMP_DIR, name), "JPEG", quality=90)
