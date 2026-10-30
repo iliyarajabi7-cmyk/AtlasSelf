@@ -899,17 +899,22 @@ async def message_handler(message: types.Message):
             return await message.answer("🚫 شما توسط مدیریت از ربات بلاک شده‌اید.")
 
         if txt == "/start" or txt.startswith("/start "):
+            # ایموجی پریمیوم تکی، قبل از هر پیام دیگه‌ی استارت (ریکشن پریمیوم توی چت خصوصی معمولاً از طرف تلگرام رد می‌شه؛ این راه مطمئن‌تره)
+            try:
+                await message.answer('<tg-emoji emoji-id="6298535785436022911">⭐</tg-emoji>')
+            except Exception as _e0:
+                _bug(f"[START_EMOJI] ارسال ایموجی پریمیوم تکی ناموفق بود: {_e0!r}")
             # ریکشن آتش پریمیوم؛ اگه تلگرام رد کرد (خطا با برچسب [REACT] در لاگ می‌آید) ریکشن 🔥 معمولی می‌زند
             try:
                 await bot.set_message_reaction(chat_id=message.chat.id, message_id=message.message_id,
                                                reaction=[types.ReactionTypeCustomEmoji(type="custom_emoji", custom_emoji_id="5938264290740933445")])
             except Exception as _e1:
-                pass
+                _bug(f"[REACT] ریکشن پریمیوم رد شد: {_e1!r}")
                 try:
                     await bot.set_message_reaction(chat_id=message.chat.id, message_id=message.message_id,
                                                    reaction=[types.ReactionTypeEmoji(type="emoji", emoji="🔥")])
                 except Exception as _e3:
-                    pass
+                    _bug(f"[REACT] ریکشن 🔥 هم رد شد: {_e3!r}")
 
         if txt in ["/start", "❌ لغو", "❌ لغو عملیات"] or txt.startswith("/start "):
             await cancel_and_refund(user_id)
