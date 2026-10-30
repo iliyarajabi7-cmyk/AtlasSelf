@@ -3909,7 +3909,8 @@ running_clients = {}
 bg_tasks = {}  
 
 _DEAD_SESSION_MARKERS = ("AUTH_KEY_UNREGISTERED", "AUTHKEYUNREGISTERED", "SESSION_REVOKED", "SESSIONREVOKED",
-                         "SESSION_EXPIRED", "SESSIONEXPIRED", "USER_DEACTIVATED", "USERDEACTIVATED", "AUTH_KEY_INVALID", "AUTHKEYINVALID")
+                         "SESSION_EXPIRED", "SESSIONEXPIRED", "USER_DEACTIVATED", "USERDEACTIVATED", "AUTH_KEY_INVALID", "AUTHKEYINVALID",
+                         "AUTH_KEY_DUPLICATED", "AUTHKEYDUPLICATED")
 
 def is_dead_session_error(e):
     """True اگه خطا یعنی نشست تلگرام کاربر بسته شده (ربات از اکانتش اخراج شده / اکانت حذف یا مسدود شده)."""
@@ -4062,7 +4063,11 @@ async def main():
                 last_drain = data["last_drain_time"]
 
                 if status == "active":
-                    if now_ts - last_drain >= 3600:
+                    if now_ts - last_drain >= 3600 and uid not in running_clients:
+                        # سلف واقعاً روشن نیست (مثلاً راه‌اندازی شکست خورده یا هنوز بالا نیامده) ⇒ شارژ کم نمی‌شود
+                        data["last_drain_time"] = now_ts
+                        needs_save = True
+                    elif now_ts - last_drain >= 3600:
                         drain = get_hourly_drain(db, uid_str)
                         if data["mah_balance"] >= drain:
                             data["mah_balance"] -= drain
