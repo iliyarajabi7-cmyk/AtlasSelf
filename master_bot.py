@@ -42,8 +42,8 @@ ADMIN_ID = _env.require_int("ADMIN_ID")
 SUPPORT_ID = "@Im_Iliiya"
 CHANNEL_ID = "https://t.me/AtlasSelf"
 
-CARD_NUMBER = "6219861950309475"
-CARD_NAME = "ایلیا رجبی"
+CARD_NUMBER = _env.get("CARD_NUMBER", "6037990000000000")   # بهتر است در .env بگذاری تا برای تغییرش نیاز به آپلود دوباره‌ی کد نباشد
+CARD_NAME = _env.get("CARD_NAME", "نام شما")
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
@@ -1381,6 +1381,9 @@ async def query_handler(callback_query: types.CallbackQuery):
         data = callback_query.data
         user_id = callback_query.from_user.id
         db = load_db()
+        if str(user_id) not in db:   # دیتابیس ریست/جابه‌جا شده یا کاربر هیچ‌وقت /start نزده: به‌جای خطا، حساب ساخته می‌شود
+            init_user(db, user_id)
+            save_db(db)
 
         if user_id != ADMIN_ID and is_blocked(db, user_id):
             return await callback_query.answer("🚫 شما توسط مدیریت بلاک شده‌اید.", show_alert=True)

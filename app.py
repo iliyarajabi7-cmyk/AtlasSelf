@@ -62,6 +62,8 @@ def panel_image(name):
     return send_from_directory(os.path.abspath(os.path.join("data", "panelimg_tmp")), name, mimetype="image/jpeg")
 
 if __name__ == "__main__":
+    import backup
+    backup.start()   # اگر دیتابیس خالی شده بود از آخرین بکاپ برمی‌گردد (قبل از اجرای ربات‌ها)
     threading.Thread(target=run_master, daemon=True).start()
     threading.Thread(target=run_core, daemon=True).start()
     threading.Thread(target=run_panel, daemon=True).start()

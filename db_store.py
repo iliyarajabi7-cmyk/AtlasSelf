@@ -342,7 +342,7 @@ def flush_hf():
                                   commit_message="DB update", token=HF_TOKEN)
             return True
     except Exception as e:
-        _bug(f"[DB] HF sync error: {e!r}")
+        _bug(_hf_err_text("آپلود", e))
         with _hf_lock:
             _dirty_add.update(adds)
             _dirty_del.update(dels)
@@ -373,6 +373,16 @@ except Exception as _swl:
     _swallowed(_swl)
 
 
+def _hf_err_text(what, e):
+    msg = str(e)
+    if "404" in msg or "RepositoryNotFound" in type(e).__name__ or "Repository Not Found" in msg:
+        return (f"[DB] HF {what} ناموفق (404): مخزن «{REPO_ID}» پیدا نشد. HF_REPO_ID باید به شکل username/نام-مخزن باشد، "
+                f"مخزن از نوع Dataset باشد و توکن HF_TOKEN دسترسی Write داشته باشد. تا درست نشود هیچ بکاپی روی HuggingFace نیست!")
+    if "401" in msg or "403" in msg:
+        return f"[DB] HF {what} ناموفق ({'401' if '401' in msg else '403'}): توکن HF_TOKEN نامعتبر است یا دسترسی Write ندارد."
+    return f"[DB] HF {what} ناموفق: {type(e).__name__}: {' '.join(msg.split())[:120]}"
+
+
 def pull_from_hf(force=False):
     """دانلود فایل‌های دیتابیس از HuggingFace. با force=True فایل‌های محلی بازنویسی می‌شوند."""
     if not (HF_TOKEN and REPO_ID):
@@ -386,7 +396,7 @@ def pull_from_hf(force=False):
             _cache["full"] = None
         return True
     except Exception as e:
-        _bug(f"[DB] HF pull error: {e!r}")
+        _bug(_hf_err_text("دانلود", e))
         return False
 
 

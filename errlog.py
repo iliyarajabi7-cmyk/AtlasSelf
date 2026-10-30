@@ -84,6 +84,8 @@ def setup():
     import warnings
 
     warnings.filterwarnings("ignore")
+    for _n in ("huggingface_hub", "httpx", "httpcore", "urllib3", "asyncio"):   # لاگ‌های خودِ کتابخانه؛ پیام کوتاه خودمان کافی است
+        logging.getLogger(_n).setLevel(logging.CRITICAL)
 
     class _OneLine(logging.Formatter):
         def format(self, record):
