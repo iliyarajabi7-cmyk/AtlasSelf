@@ -112,7 +112,6 @@ IG_COOKIES_FILE = _env.get("IG_COOKIES_FILE")      # مسیر فایل کوکی 
 IG_COOKIES_B64 = _env.get("IG_COOKIES_B64")        # یا محتوای همان فایل به‌صورت base64
 YT_COOKIES_FILE = _env.get("YT_COOKIES_FILE")      # مسیر فایل کوکی یوتیوب (فرمت cookies.txt) — جایگزین پروکسی
 YT_COOKIES_B64 = _env.get("YT_COOKIES_B64")        # یا محتوای همان فایل به‌صورت base64
-ADMIN_ID_ENV = (_env.get("ADMIN_ID", "") or "").strip()   # فقط برای دستورهای مخصوص ادمین (مثل .کوکی)
 ODESLI_API_KEY = (_env.get("ODESLI_API_KEY", "") or "").strip()   # اختیاری: کلید song.link (Odesli) برای حذف محدودیت ۱۰ درخواست در دقیقه
 MUSIC_PLAYLIST_MAX = int(_env.get("MUSIC_PLAYLIST_MAX", "100") or 100)  # سقف تعداد آهنگ در هر پلی‌لیست
 
@@ -1265,63 +1264,6 @@ def _ytdlp_base_opts(platform, workdir):
     return opts
 
 
-_FFM_LOCK = threading.Lock()
-
-def _ensure_ffmpeg():
-    """اگه ffmpeg روی سرور نیست، خودش کنار پروژه (پوشه‌ی .runtime) نصبش می‌کنه و به PATH اضافه می‌کنه (بدون نیاز به ترمینال).
-    روش ۱: باینری استاتیک؛ روش ۲ (اگه دانلود مستقیم نشد): پکیج pip به اسم imageio-ffmpeg. هر خطایی بی‌صدا رد می‌شه."""
-    try:
-        if shutil.which("ffmpeg"): return
-        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".runtime")
-        exe = os.path.join(base, "ffmpeg")
-        if os.path.isfile(exe):
-            os.environ["PATH"] = base + os.pathsep + os.environ.get("PATH", "")
-            return
-        import platform as _pf, io, tarfile, sys as _sys
-        if _pf.system() != "Linux": return
-        with _FFM_LOCK:
-            if shutil.which("ffmpeg"): return
-            os.makedirs(base, exist_ok=True)
-            def _ok():
-                try: return subprocess.run([exe, "-version"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL).returncode == 0
-                except Exception: return False
-            arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(_pf.machine().lower())
-            if arch:
-                try:
-                    r = requests.get(f"https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-{arch}-static.tar.xz",
-                                     headers={"User-Agent": _BROWSER_UA}, timeout=400)
-                    r.raise_for_status()
-                    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:xz") as tf:
-                        for m in tf.getmembers():
-                            nm = os.path.basename(m.name)
-                            if m.isfile() and nm in ("ffmpeg", "ffprobe"):
-                                with open(os.path.join(base, nm), "wb") as f: f.write(tf.extractfile(m).read())
-                                os.chmod(os.path.join(base, nm), 0o755)
-                except Exception as _swl: _swallowed(_swl)
-            if not (os.path.isfile(exe) and _ok()):
-                try:
-                    import glob
-                    lib = os.path.join(base, "pylib")
-                    for extra in ([], ["--break-system-packages"]):
-                        r = subprocess.run([_sys.executable, "-m", "pip", "install", "--no-input", "--quiet", "--target", lib, "imageio-ffmpeg"] + extra,
-                                           capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
-                        if r.returncode == 0: break
-                    bins = glob.glob(os.path.join(lib, "imageio_ffmpeg", "binaries", "ffmpeg*"))
-                    if bins:
-                        shutil.copyfile(bins[0], exe); os.chmod(exe, 0o755)
-                except Exception as _swl: _swallowed(_swl)
-            if os.path.isfile(exe) and _ok():
-                os.environ["PATH"] = base + os.pathsep + os.environ.get("PATH", "")
-            elif os.path.isfile(exe):
-                try: os.remove(exe)
-                except Exception as _swl: _swallowed(_swl)
-    except Exception as _swl:
-        _swallowed(_swl)
-
-try: threading.Thread(target=_ensure_ffmpeg, daemon=True, name="ensure-ffmpeg").start()   # توی پس‌زمینه؛ ربات منتظرش نمی‌مونه
-except Exception as _swl: _swallowed(_swl)
-
-
 _JSRT_LOCK = threading.Lock()
 _JSRT_TRIED = [0.0]
 
@@ -1518,7 +1460,7 @@ def _video_meta(path, info=None):
 # اسپاتیفای فایل قابل‌دانلود نمی‌ده؛ پس مشخصات آهنگ (اسم/خواننده/مدت) از اسپاتیفای خونده می‌شه و بهترین نسخه‌ی مشابه از یوتیوب/ساندکلاد دانلود می‌شه.
 # برای اضافه‌کردن پلتفرم جدید: ۱) regex لینکش رو به MUSIC_URL_RE اضافه کن ۲) توی _music_platform تشخیصش بده
 # ۳) یه تابع مثل _spotify_fetch بنویس که {"kind","name","tracks":[{"title","artist","duration","cover"}]} برگردونه و توی _music_fetch_meta صدا بزن.
-MUSIC_URL_RE = re.compile(r'(?:https?://)?(?:open\.spotify\.com|play\.spotify\.com|spotify\.link|music\.apple\.com|itunes\.apple\.com|music\.youtube\.com|(?:www\.|m\.|on\.)?soundcloud\.com|snd\.sc)/[^\s<>"\']+|spotify:(?:track|playlist|album):[A-Za-z0-9]{22}', re.I)
+MUSIC_URL_RE = re.compile(r'(?:https?://)?(?:open\.spotify\.com|play\.spotify\.com|spotify\.link|music\.apple\.com|itunes\.apple\.com|(?:www\.|m\.|on\.)?soundcloud\.com|snd\.sc)/[^\s<>"\']+|spotify:(?:track|playlist|album):[A-Za-z0-9]{22}', re.I)
 _SP_ID_RE = re.compile(r'(?:open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?|play\.spotify\.com/|spotify:)(track|playlist|album)[/:]([A-Za-z0-9]{22})', re.I)
 MUSIC_MAX_BYTES = 80 * 1024 * 1024
 _MUSIC_BAD_WORDS = ("live", "remix", "cover", "karaoke", "slowed", "sped up", "speed up", "reverb", "8d", "nightcore", "instrumental", "mashup", "reaction", "tutorial")
@@ -1534,7 +1476,6 @@ def _music_platform(url):
     if "spotify" in u: return "Spotify"
     if "soundcloud.com" in u or "snd.sc" in u: return "SoundCloud"
     if "music.apple.com" in u or "itunes.apple.com" in u: return "Apple Music"
-    if "music.youtube.com" in u: return "YouTube Music"
     return None
 
 
@@ -1694,7 +1635,6 @@ def _music_fetch_meta(url, platform):
     if platform == "Spotify": return _spotify_fetch(url)
     if platform == "SoundCloud": return _soundcloud_fetch(url)
     if platform == "Apple Music": return _apple_fetch(url)
-    if platform == "YouTube Music": return _ytdlp_music_fetch(url, "YouTube Music")
     raise _MusicError("این پلتفرم هنوز پشتیبانی نمی‌شه.")
 
 
@@ -1816,47 +1756,26 @@ def _odesli_links(url):
     return _songlink_page_links(url)
 
 def _soundcloud_fetch(url):
-    return _ytdlp_music_fetch(url, "SoundCloud")
-
-
-def _ytdlp_music_fetch(url, platform):
-    """ساندکلاد / یوتیوب موزیک: آهنگ تکی یا پلی‌لیست. هر آهنگ لینک خودش رو داره و مستقیم از خود همون پلتفرم دانلود می‌شه (بدون سرچ).
-    اسم/خواننده/کاور واقعی هر آهنگ موقع دانلود از خودِ اطلاعات پلتفرم جایگزین می‌شه (لیست‌ها معمولاً این فیلدها رو کامل نمی‌دن)."""
+    """ساندکلاد: آهنگ تکی یا پلی‌لیست (set). هر آهنگ لینک خودش رو داره و مستقیم از خود ساندکلاد دانلود می‌شه (بدون سرچ)."""
     import yt_dlp
-    sc = platform == "SoundCloud"
-    if sc and ("on.soundcloud.com" in url.lower() or "snd.sc" in url.lower()):   # لینک کوتاه
+    if "on.soundcloud.com" in url.lower() or "snd.sc" in url.lower():   # لینک کوتاه
         try: url = requests.get(url, headers={"User-Agent": _BROWSER_UA}, timeout=20, allow_redirects=True).url
         except Exception as _swl: _swallowed(_swl)
     opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True,
             "socket_timeout": 25, "playlistend": MUSIC_PLAYLIST_MAX + 1}
-    wd = None
-    if not sc:
-        opts["noplaylist"] = "watch?v=" in url   # لینک آهنگِ داخل رادیو/میکس فقط همان یک آهنگ
-        try:
-            wd = tempfile.mkdtemp(prefix="ytm_")
-            ck = _prepare_yt_cookies(wd)
-            if ck: opts["cookiefile"] = ck
-        except Exception as _swl: _swallowed(_swl)
-    if DL_PROXY.strip() and (DL_PROXY_ALL or not sc): opts["proxy"] = DL_PROXY.strip()
+    if DL_PROXY.strip() and DL_PROXY_ALL: opts["proxy"] = DL_PROXY.strip()
     try:
         with yt_dlp.YoutubeDL(opts) as ydl: info = ydl.extract_info(url, download=False)
     except Exception as e:
-        raise _MusicError(f"خواندن لینک {platform} ناموفق بود: {_dl_error_text('SoundCloud' if sc else 'YouTube', e)}")
-    finally:
-        if wd: shutil.rmtree(wd, ignore_errors=True)
+        raise _MusicError(f"خواندن لینک ساندکلاد ناموفق بود: {_dl_error_text('SoundCloud', e)}")
     def cover(e):
-        th = [z for z in (e.get("thumbnails") or []) if isinstance(z, dict) and z.get("url")]
-        if th: return max(th, key=lambda z: (z.get("width") or 0) * (z.get("height") or 0))["url"]
-        return e.get("thumbnail")
+        th = e.get("thumbnails") or []
+        return (th[-1].get("url") if th and isinstance(th[-1], dict) else None) or e.get("thumbnail")
     def mk(e, fallback_url=None):
         u = e.get("webpage_url") or e.get("url") or fallback_url
-        if not sc and (not u or not str(u).startswith("http")) and e.get("id"): u = "https://www.youtube.com/watch?v=" + e["id"]
         if not u or not str(u).startswith("http"): return None
-        if not sc: u = u.replace("music.youtube.com", "www.youtube.com")
-        art = (e.get("artist") or e.get("uploader") or e.get("channel") or "").strip()
-        art = re.sub(r"\s*-\s*Topic$", "", art)
-        return {"title": (e.get("track") or e.get("title") or "").strip() or ("SoundCloud" if sc else "YouTube Music"), "artist": art,
-                "duration": int(e.get("duration") or 0), "cover": cover(e), "url": u, "id": None, "src": "SoundCloud" if sc else "YouTube"}
+        return {"title": (e.get("title") or "SoundCloud").strip(), "artist": (e.get("uploader") or e.get("artist") or "").strip(),
+                "duration": int(e.get("duration") or 0), "cover": cover(e), "url": u, "id": None}
     info = info or {}
     ents = [e for e in (info.get("entries") or []) if e]
     if ents:
@@ -1864,32 +1783,16 @@ def _ytdlp_music_fetch(url, platform):
         kind = "playlist"
     else:
         t = mk(info, url); tracks = [t] if t else []; kind = "track"
-    if not tracks: raise _MusicError(f"آهنگی توی این لینک {platform} پیدا نشد (ممکنه خصوصی باشه).")
-    return {"platform": platform, "kind": kind, "name": (info.get("title") or platform).strip(), "tracks": tracks}
+    if not tracks: raise _MusicError("آهنگی توی این لینک ساندکلاد پیدا نشد (ممکنه خصوصی باشه).")
+    return {"platform": "SoundCloud", "kind": kind, "name": (info.get("title") or "SoundCloud").strip(), "tracks": tracks}
 
 
 def _music_download_direct(tr, workdir):
-    """(blocking) دانلود مستقیم از لینک خودِ آهنگ (ساندکلاد / یوتیوب موزیک). خروجی: مسیر فایل صوتی.
-    اسم، خواننده، مدت و کاور واقعی از اطلاعاتی که موقع دانلود از خود پلتفرم گرفته شده جایگزین می‌شه."""
-    src = tr.get("src") or "SoundCloud"
+    """(blocking) دانلود مستقیم از لینک خودِ آهنگ (ساندکلاد). خروجی: مسیر فایل صوتی."""
     with _DL_GATE:
-        _dl_pace(src)
+        _dl_pace("SoundCloud")
         sub = tempfile.mkdtemp(dir=workdir, prefix="d_")
-        inf = {}
-        path = _music_to_mp3(_music_download_url(tr["url"], src, sub, inf))
-    try:
-        if inf:
-            t = (inf.get("track") or inf.get("title") or "").strip()
-            a = (inf.get("artist") or ", ".join(inf.get("artists") or []) or inf.get("uploader") or inf.get("channel") or "").strip()
-            a = re.sub(r"\s*-\s*Topic$", "", a)
-            if t: tr["title"] = t
-            if a: tr["artist"] = a
-            if inf.get("duration"): tr["duration"] = int(inf["duration"])
-            th = [z for z in (inf.get("thumbnails") or []) if isinstance(z, dict) and z.get("url")]
-            c = max(th, key=lambda z: (z.get("width") or 0) * (z.get("height") or 0))["url"] if th else inf.get("thumbnail")
-            if c: tr["cover"] = c
-    except Exception as _swl: _swallowed(_swl)
-    return path
+        return _music_to_mp3(_music_download_url(tr["url"], "SoundCloud", sub))
 
 
 def _music_tokens(txt):
@@ -1949,7 +1852,7 @@ def _music_search(prefix, query, proxy, cookiefile=None):
     return out
 
 
-def _music_download_url(url, src, workdir, info_out=None):
+def _music_download_url(url, src, workdir):
     import yt_dlp
     opts = _ytdlp_base_opts("YouTube" if src == "YouTube" else src, workdir)
     opts.update({"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True, "max_filesize": MUSIC_MAX_BYTES})
@@ -1957,8 +1860,7 @@ def _music_download_url(url, src, workdir, info_out=None):
         yck = _prepare_yt_cookies(workdir)
         if yck: opts["cookiefile"] = yck
     with yt_dlp.YoutubeDL(opts) as ydl:
-        _inf = ydl.extract_info(url, download=True)
-    if info_out is not None and isinstance(_inf, dict): info_out.update(_inf)
+        ydl.extract_info(url, download=True)
     exts = _AUDIO_EXTS + (".webm", ".mp4", ".mkv")
     files = [os.path.join(workdir, n) for n in sorted(os.listdir(workdir))
              if n.lower().endswith(exts) and os.path.getsize(os.path.join(workdir, n)) > 0]
@@ -1988,7 +1890,7 @@ def _audio_duration(path):
         _swallowed(_swl); return 0
 
 
-def _music_cover(url, workdir, size=320, name="cover.jpg"):
+def _music_cover(url, workdir):
     """کاور اسپاتیفای → تامبنیل jpg کوچیک برای آهنگ تلگرام (اگه نشد None)."""
     if not url: return None
     try:
@@ -1997,57 +1899,12 @@ def _music_cover(url, workdir, size=320, name="cover.jpg"):
         r = requests.get(url, headers={"User-Agent": _BROWSER_UA}, timeout=15)
         if r.status_code != 200 or len(r.content) < 1000: return None
         im = Image.open(io.BytesIO(r.content)).convert("RGB")
-        im.thumbnail((size, size))
-        p = os.path.join(workdir, name)
+        im.thumbnail((320, 320))
+        p = os.path.join(workdir, "cover.jpg")
         im.save(p, "JPEG", quality=85)
         return p
     except Exception as _swl:
         _swallowed(_swl); return None
-
-
-def _music_finalize(path, tr, cover_path=None):
-    """فایل صوتی رو برای ذخیره توی «موزیک‌های گوشی» آماده می‌کنه: تگ‌های واقعی (اسم، خواننده، کاور) داخل خودِ فایل نوشته می‌شه
-    و اسم فایل «Artist - Title» می‌شه (قبلاً اسم عددیِ yt-dlp بود و تگی نداشت). اگه ffmpeg نبود یا شکست خورد، فقط اسم فایل عوض می‌شه."""
-    try:
-        title = (tr.get("title") or "").strip(); artist = (tr.get("artist") or "").strip()
-        if not title: return path
-        ext = os.path.splitext(path)[1].lower() or ".mp3"
-        base = f"{artist} - {title}" if artist else title
-        base = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", base)
-        base = re.sub(r"\s+", " ", base).strip(" .")[:110] or "music"
-        out = os.path.join(os.path.dirname(path), base + ext)
-        if out == path: return path
-        done = False
-        if shutil.which("ffmpeg") and ext in (".mp3", ".m4a"):
-            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path]
-            use_cov = bool(cover_path and os.path.isfile(cover_path))
-            if use_cov: cmd += ["-i", cover_path]
-            cmd += ["-map", "0:a"] + (["-map", "1:v"] if use_cov else []) + ["-map_metadata", "-1", "-c", "copy"]
-            if ext == ".mp3":
-                cmd += ["-id3v2_version", "3"]
-                if use_cov: cmd += ["-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]
-            elif use_cov:
-                cmd += ["-disposition:v:0", "attached_pic"]
-            cmd += ["-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}", out]
-            try:
-                subprocess.run(cmd, timeout=120, check=True, stdin=subprocess.DEVNULL, capture_output=True)
-                done = os.path.exists(out) and os.path.getsize(out) > 0
-            except Exception as _swl:
-                _swallowed(_swl)
-                if use_cov:   # بدون کاور هم تلاش کن (بعضی فایل‌ها کاور رو قبول نمی‌کنن)
-                    try:
-                        c2 = ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-map", "0:a", "-map_metadata", "-1", "-c", "copy"] + (["-id3v2_version", "3"] if ext == ".mp3" else []) + \
-                             ["-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}", out]
-                        subprocess.run(c2, timeout=120, check=True, stdin=subprocess.DEVNULL, capture_output=True)
-                        done = os.path.exists(out) and os.path.getsize(out) > 0
-                    except Exception as _swl2: _swallowed(_swl2)
-        if not done:
-            shutil.copyfile(path, out)
-        try: os.remove(path)
-        except Exception as _swl: _swallowed(_swl)
-        return out
-    except Exception as _swl:
-        _swallowed(_swl); return path
 
 
 def _yt_blocked(err):
@@ -2186,7 +2043,6 @@ def _yt_cookie_check():
             ejs = "نصب‌شده"
         except Exception: ejs = "نصب نیست (از گیت‌هاب گرفته می‌شه)"
         L.append(f"🧩 yt-dlp {yt_dlp.version.__version__} | JS runtime: " + (", ".join(rts) if rts else "❌ هیچ‌کدوم نصب نیست") + f" | yt-dlp-ejs: {ejs}")
-        L.append("🎬 ffmpeg: " + ("نصب است" if shutil.which("ffmpeg") else "❌ نصب نیست (تگ و کاور آهنگ‌ها و ادغام ویدیو کار نمی‌کند؛ چند دقیقه بعد از اجرای ربات دوباره تست کن)"))
         # ۴) تست زنده: لاگین بودن (فید تاریخچه فقط با اکانت لاگین‌شده باز می‌شه)
         o = {"quiet": True, "no_warnings": True, "extract_flat": True, "playlistend": 1, "cookiefile": ck, "socket_timeout": 25}
         try:
@@ -2790,7 +2646,7 @@ def register_handlers(app, uid):
             db[str(uid)]["meow_chat_title"] = title
             save_db(db)
             USER_SETTINGS[uid]["meow_last"] = 0   # اولین میو فوراً می‌رود
-            await safe_edit(message, "😺 میو روشن شد؛ «میو» توی همین چت هر 5 دقیقه فرستاده می‌شود. | AtlasSelf")
+            await safe_edit(message, "😺 میو روشن شد؛ هر ۳۰۱ ثانیه یک «میو» توی همین چت فرستاده می‌شود.")
         elif action == "خاموش":
             if not cur:
                 return await safe_edit(message, "😾 میو الان توی هیچ چتی روشن نیست.")
@@ -2800,7 +2656,7 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["meow_last"] = 0
             await safe_edit(message, "😿 میو خاموش شد.")
         else:
-            await safe_edit(message, "`.میو روشن`\n`.میو خاموش`\nAtlasSelf", quote=False)
+            await safe_edit(message, ".میو روشن\n.میو خاموش")
 
     @app.on_message(filters.me & filters.command("اسپم", prefixes="."))
     async def spam_tool(client, message):
@@ -3094,17 +2950,17 @@ def register_handlers(app, uid):
         if len(message.command) < 2 and not message.reply_to_message:
             return await safe_edit(
                 message,
-                "🎧 **دانلودر موزیک (اسپاتیفای، اپل‌موزیک، ساندکلاد، یوتیوب موزیک)**\n\n"
-                "لینک آهنگ، پلی‌لیست یا آلبوم از اسپاتیفای، اپل‌موزیک، ساندکلاد یا یوتیوب موزیک رو بدی، آهنگ رو دانلود می‌کنه و توی همین چت می‌فرسته. "
+                "🎧 **دانلودر موزیک (اسپاتیفای، اپل‌موزیک، ساندکلاد)**\n\n"
+                "لینک آهنگ، پلی‌لیست یا آلبوم اسپاتیفای رو بدی، آهنگ رو پیدا و دانلود می‌کنه و توی همین چت می‌فرسته. "
                 f"اگه لینک پلی‌لیست یا آلبوم بدی، آهنگ‌ها یکی‌یکی دانلود و ارسال می‌شن (حداکثر {MUSIC_PLAYLIST_MAX} آهنگ).\n\n"
-                "ساندکلاد و یوتیوب موزیک مستقیم از خودشون دانلود می‌شن. اسپاتیفای و اپل‌موزیک فایل دانلودی نمی‌دن؛ برای اون‌ها مشخصات آهنگ خونده می‌شه و همون آهنگ دقیق از طریق song.link از یوتیوب/ساندکلاد دانلود می‌شه.\n\n"
+                "لینک ساندکلاد مستقیم از خود ساندکلاد دانلود می‌شه. اسپاتیفای/اپل‌موزیک فایل دانلودی نمی‌دن؛ برای اون‌ها لینک آهنگ به song.link داده می‌شه و همون آهنگ دقیق از یوتیوب/ساندکلاد دانلود می‌شه.\n\n"
                 "🔸 `.موزیک [لینک]`\n🔸 `.موزیک توقف` (توقف دانلود پلی‌لیست)\n\n"
                 "روی پیام حاوی لینک ریپلای کن و فقط `.موزیک` رو بزن هم کار می‌کنه."
             )
         url = _music_extract_url(message)
         platform = _music_platform(url) if url else None
         if not platform:
-            return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.\n\nفعلاً لینک اسپاتیفای (آهنگ، پلی‌لیست، آلبوم)، اپل‌موزیک (آهنگ، آلبوم، پلی‌لیست)، ساندکلاد (آهنگ، پلی‌لیست) و یوتیوب موزیک (آهنگ، پلی‌لیست) پشتیبانی می‌شه.")
+            return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.\n\nفعلاً لینک اسپاتیفای (آهنگ، پلی‌لیست، آلبوم) و اپل‌موزیک (آهنگ، آلبوم، پلی‌لیست) و ساندکلاد (آهنگ، پلی‌لیست) پشتیبانی می‌شه.")
 
         chat_id = message.chat.id
         opt = {}
@@ -3156,8 +3012,6 @@ def register_handlers(app, uid):
                     if tr.get("url"): path = await asyncio.to_thread(_music_download_direct, tr, tdir)   # ساندکلاد: مستقیم از خودش
                     else: path = await asyncio.to_thread(_music_download_track, tr, tdir)
                     thumb = await asyncio.to_thread(_music_cover, tr.get("cover"), tdir)
-                    cover_big = await asyncio.to_thread(_music_cover, tr.get("cover"), tdir, 640, "cover_big.jpg")
-                    path = await asyncio.to_thread(_music_finalize, path, tr, cover_big or thumb)   # تگ و اسم درست داخل خودِ فایل
                     dur = tr.get("duration") or await asyncio.to_thread(_audio_duration, path)
                     cap = f"🎧 {tr['title']}" + (f"\n👤 {tr['artist']}" if tr.get("artist") else "") + "\nAtlas Self"
                     await _tg_call(app.send_audio, chat_id, path, caption=cap, title=tr["title"],
@@ -3187,10 +3041,8 @@ def register_handlers(app, uid):
             shutil.rmtree(workdir, ignore_errors=True)
 
     # ───────────────────── تست کوکی یوتیوب ─────────────────────
-    # فقط برای اکانتی که آیدی‌اش همان ADMIN_ID است ثبت می‌شود؛ برای بقیه این دستور اصلاً وجود ندارد
-    if ADMIN_ID_ENV and str(uid) == ADMIN_ID_ENV:
-      @app.on_message(filters.me & filters.command("کوکی", prefixes="."))
-      async def yt_cookie_test_cmd(client, message):
+    @app.on_message(filters.me & filters.command("کوکی", prefixes="."))
+    async def yt_cookie_test_cmd(client, message):
         if not has_perm(uid, "p_dl"): return await locked_msg(message)
         await safe_edit(message, "⏳ در حال تست کوکی یوتیوب (حدود ۱۵ تا ۴۰ ثانیه)...")
         try:
@@ -4709,7 +4561,7 @@ def register_handlers(app, uid):
             pass
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "موزیک", *(["کوکی"] if (ADMIN_ID_ENV and str(uid) == ADMIN_ID_ENV) else []), "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "موزیک", "کوکی", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
