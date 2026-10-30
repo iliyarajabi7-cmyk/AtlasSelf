@@ -42,8 +42,8 @@ ADMIN_ID = _env.require_int("ADMIN_ID")
 SUPPORT_ID = "@Im_Iliiya"
 CHANNEL_ID = "https://t.me/AtlasSelf"
 
-CARD_NUMBER = "6037990000000000"
-CARD_NAME = "نام شما"
+CARD_NUMBER = "6219861950309475"
+CARD_NAME = "ایلیا رجبی"
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
