@@ -457,6 +457,7 @@ def get_downloader_menu(owner_id):
     kb = [
         [InlineKeyboardButton(text="📥 دانلودر اینستا، یوتیوب و تیک‌تاک", callback_data=f"dl_type_social|{owner_id}", style="primary"),
          InlineKeyboardButton(text="📥 دانلودر تلگرام", callback_data=f"dl_type_tg|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🎧 دانلودر اسپاتیفای", callback_data=f"dl_type_music|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -1217,7 +1218,7 @@ PANEL_TEXTS = {
     "p_monshi": "🤖 <b>منشی هوشمند</b>\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n✅ <code>.منشی روشن</code>\n❌ <code>.منشی خاموش</code>",
     "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
     "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>",
-    "p_dl": "📥 <b>دانلودر مدیا</b>\n\nدو تا ابزار مجزا: یکی برای اینستا/یوتیوب/تیک‌تاک، یکی برای دانلود مدیای تلگرامی (حتی اگه فوروارد بسته باشه).",
+    "p_dl": "📥 <b>دانلودر مدیا</b>\n\nسه تا ابزار مجزا: اینستا/یوتیوب/تیک‌تاک، مدیای تلگرامی (حتی اگه فوروارد بسته باشه)، و موزیک اسپاتیفای (آهنگ و پلی‌لیست).",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
     "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
     "p_info": "🆔 <b>اطلاعات حساب</b>\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 <code>.ایدی</code> (با ریپلای روی پیام همون فرد)",
@@ -1925,6 +1926,19 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_dl|{owner_id}", style="danger")]]
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
                 
+            elif action == "dl_type_music":
+                text = (
+                    "🎧 <b>دانلودر اسپاتیفای</b>\n\n"
+                    "لینک آهنگ، پلی‌لیست یا آلبوم اسپاتیفای رو بده؛ آهنگ رو پیدا و دانلود می‌کنه و توی همین چت می‌فرسته. "
+                    "اگه لینک پلی‌لیست یا آلبوم بدی، آهنگ‌ها یکی‌یکی دانلود و ارسال می‌شن.\n\n"
+                    "اسپاتیفای خودش فایل دانلودی نمی‌ده؛ مشخصات آهنگ از اسپاتیفای گرفته می‌شه و نسخه‌ی مشابهش از یوتیوب/ساندکلاد دانلود می‌شه.\n\n"
+                    "🔸 <code>.موزیک [لینک]</code>\n"
+                    "🔸 <code>.موزیک توقف</code> (توقف دانلود پلی‌لیست)\n\n"
+                    "روی پیام حاوی لینک ریپلای کن و فقط <code>.موزیک</code> رو بزن هم کار می‌کنه."
+                )
+                kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_dl|{owner_id}", style="danger")]]
+                await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode=ParseMode.HTML)
+
             elif action == "set_tmode":
                 m_id = parts[2]
                 if str(owner_id) not in db: db[str(owner_id)] = {}

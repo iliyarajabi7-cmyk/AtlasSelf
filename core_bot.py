@@ -106,9 +106,13 @@ API_ID = _env.require_int("API_ID")
 API_HASH = _env.require("API_HASH")
 
 # ───── تنظیمات اختیاری دانلودر (خالی = غیرفعال) ─────
-DL_PROXY = ""            # پروکسی دانلودر، مثلاً http://user:pass@host:port (ترجیحاً IP خانگی)
-IG_COOKIES_FILE = ""     # مسیر فایل کوکی اینستاگرام (فرمت cookies.txt)
-IG_COOKIES_B64 = ""      # یا محتوای همان فایل به‌صورت base64
+DL_PROXY = _env.get("DL_PROXY")                    # پروکسی دانلودر، مثلاً http://user:pass@host:port یا socks5://user:pass@host:port (ترجیحاً IP خانگی/ISP)
+DL_PROXY_ALL = _env.get("DL_PROXY_ALL") == "1"     # پیش‌فرض: پروکسی فقط برای یوتیوب استفاده می‌شه؛ با مقدار 1 برای همه‌ی پلتفرم‌ها
+IG_COOKIES_FILE = _env.get("IG_COOKIES_FILE")      # مسیر فایل کوکی اینستاگرام (فرمت cookies.txt)
+IG_COOKIES_B64 = _env.get("IG_COOKIES_B64")        # یا محتوای همان فایل به‌صورت base64
+YT_COOKIES_FILE = _env.get("YT_COOKIES_FILE")      # مسیر فایل کوکی یوتیوب (فرمت cookies.txt) — جایگزین پروکسی
+YT_COOKIES_B64 = _env.get("YT_COOKIES_B64")        # یا محتوای همان فایل به‌صورت base64
+MUSIC_PLAYLIST_MAX = int(_env.get("MUSIC_PLAYLIST_MAX", "100") or 100)  # سقف تعداد آهنگ در هر پلی‌لیست
 
 # ⚠️ بسیار مهم: یوزرنیم ربات پنل خودتان را (بدون @) دقیقاً داخل کوتیشن‌های پایین قرار دهید تا دستور .پنل کار کند!
 HELPER_BOT_USERNAME = "AtlasInlineBot" 
@@ -1075,6 +1079,32 @@ def _prepare_ig_cookies(workdir):
         return None
 
 
+def _prepare_yt_cookies(workdir):
+    """کوکی یوتیوب (Netscape / cookies.txt) برای رد شدن از «Sign in to confirm you're not a bot» بدون پروکسی. اولویت:
+    ۱) YT_COOKIES_FILE ۲) YT_COOKIES_B64 ۳) yt_cookies.txt کنار core_bot.py"""
+    src = None
+    p = YT_COOKIES_FILE.strip()
+    b64 = "".join(YT_COOKIES_B64.split())
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "yt_cookies.txt")
+    if p and os.path.isfile(p): src = ("file", p)
+    elif b64: src = ("b64", b64)
+    elif os.path.isfile(local): src = ("file", local)
+    if not src: return None
+    dst = os.path.join(workdir, "yt_cookies.txt")
+    try:
+        if src[0] == "file":
+            shutil.copyfile(src[1], dst)
+        else:
+            import base64
+            with open(dst, "wb") as f: f.write(base64.b64decode(src[1]))
+        try: os.chmod(dst, 0o600)
+        except Exception as _swl: _swallowed(_swl)
+        return dst
+    except Exception as e:
+        _bug(f"[DL] خواندن کوکی یوتیوب ناموفق بود: {e}")
+        return None
+
+
 _IG_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 def _ig_shortcode(url):
@@ -1197,7 +1227,7 @@ def _ytdlp_base_opts(platform, workdir):
     except Exception as _swl:
         _swallowed(_swl)
     proxy = DL_PROXY.strip()  # مثلاً http://user:pass@host:port  (پروکسی با IP خانگی)
-    if proxy: opts["proxy"] = proxy
+    if proxy and (platform == "YouTube" or DL_PROXY_ALL): opts["proxy"] = proxy   # اینستا/تیک‌تاک بدون پروکسی کار می‌کنن؛ ترافیک پروکسی هدر نره
     if platform == "YouTube":
         # حل چالش‌های جاوااسکریپتی یوتیوب به یک JS runtime روی سرور نیاز داره (deno / node / quickjs / bun)
         rts = {n: {} for n in ("deno", "node", "quickjs", "bun") if shutil.which(n)}
@@ -1238,7 +1268,7 @@ def _tikwm_download(url, workdir):
 _DL_GATE = threading.Semaphore(2)          # حداکثر ۲ دانلود هم‌زمان در کل سرور
 _DL_LAST = {}                              # آخرین زمان درخواست هر پلتفرم
 _DL_LAST_LOCK = threading.Lock()
-_DL_MIN_GAP = {"Instagram": 8.0, "YouTube": 4.0, "TikTok": 3.0}
+_DL_MIN_GAP = {"Instagram": 8.0, "YouTube": 4.0, "TikTok": 3.0, "SoundCloud": 2.0}
 
 def _dl_pace(platform):
     """بین درخواست‌های پشت‌سرهم هر پلتفرم فاصله می‌اندازد تا IP سرور محدود (rate-limit) نشود."""
@@ -1276,7 +1306,9 @@ def _download_social_once(url, platform, workdir):
     import yt_dlp
     attempts = []
     if platform == "YouTube":
-        attempts = [{}, {"extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}}]
+        yck = _prepare_yt_cookies(workdir)
+        ck_opt = {"cookiefile": yck} if yck else {}
+        attempts = [dict(ck_opt), {**ck_opt, "extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}}]
     elif platform == "Instagram":
         ck = _prepare_ig_cookies(workdir)
         if ck: attempts.append({"cookiefile": ck})
@@ -1318,7 +1350,7 @@ def _dl_error_text(platform, err):
     if platform == "Instagram" and any(k in t for k in ("login", "log in", "cookie", "rate-limit", "empty media", "checkpoint", "private", "restricted")):
         return "اینستاگرام این پست رو بدون لاگین نمی‌ده؛ کوکی اکانت دوم تنظیم نشده یا منقضی شده (یا پست خصوصیه)."
     if "not a bot" in t or "sign in to confirm" in t:
-        return "یوتیوب IP سرور رو مشکوک دونسته؛ برای رفعش پروکسی (DL_PROXY) لازمه."
+        return "یوتیوب IP سرور رو مشکوک دونسته؛ برای رفعش کوکی یوتیوب (YT_COOKIES_B64) یا پروکسی (DL_PROXY) لازمه."
     if "requested format is not available" in t or "n challenge" in t:
         return "فرمت مناسب پیدا نشد؛ yt-dlp رو آپدیت کن و روی سرور JS runtime (deno/node) نصب باشه."
     if "429" in t or "too many requests" in t or "rate" in t and "limit" in t:
@@ -1356,6 +1388,278 @@ def _video_meta(path, info=None):
                     meta["thumb"] = out; break
             except Exception as _swl: _swallowed(_swl)
     return meta
+
+
+# ───────────── دانلودر موزیک (فعلاً اسپاتیفای؛ ساندکلاد و اپل‌موزیک بعداً با همین دستور `.موزیک` اضافه می‌شن) ─────────────
+# اسپاتیفای فایل قابل‌دانلود نمی‌ده؛ پس مشخصات آهنگ (اسم/خواننده/مدت) از اسپاتیفای خونده می‌شه و بهترین نسخه‌ی مشابه از یوتیوب/ساندکلاد دانلود می‌شه.
+# برای اضافه‌کردن پلتفرم جدید: ۱) regex لینکش رو به MUSIC_URL_RE اضافه کن ۲) توی _music_platform تشخیصش بده
+# ۳) یه تابع مثل _spotify_fetch بنویس که {"kind","name","tracks":[{"title","artist","duration","cover"}]} برگردونه و توی _music_fetch_meta صدا بزن.
+MUSIC_URL_RE = re.compile(r'(?:https?://)?(?:open\.spotify\.com|play\.spotify\.com|spotify\.link)/[^\s<>"\']+|spotify:(?:track|playlist|album):[A-Za-z0-9]{22}', re.I)
+_SP_ID_RE = re.compile(r'(?:open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?|play\.spotify\.com/|spotify:)(track|playlist|album)[/:]([A-Za-z0-9]{22})', re.I)
+MUSIC_MAX_BYTES = 80 * 1024 * 1024
+_MUSIC_BAD_WORDS = ("live", "remix", "cover", "karaoke", "slowed", "sped up", "speed up", "reverb", "8d", "nightcore", "instrumental", "mashup", "reaction", "tutorial")
+_MUSIC_YT_SKIP_UNTIL = 0.0   # اگه یوتیوب IP سرور رو بلاک کرده بود، چند دقیقه برای آهنگ‌های بعدی اول سراغ ساندکلاد می‌ریم (وقت هدر نره)
+
+
+class _MusicError(Exception):
+    """خطاهایی که پیامشون فارسی و آماده‌ی نمایش به کاربره."""
+
+
+def _music_platform(url):
+    u = (url or "").lower()
+    if "spotify" in u: return "Spotify"
+    return None
+
+
+def _music_extract_url(message):
+    """لینک موزیک رو از آرگومان دستور یا متن/کپشن/لینک‌های پیام ریپلای‌شده پیدا می‌کنه."""
+    cands = []
+    if len(message.command) >= 2:
+        cands.append(" ".join(message.command[1:]))
+    rep = message.reply_to_message
+    if rep:
+        cands.append(rep.text or rep.caption or "")
+        for e in (rep.entities or rep.caption_entities or []):
+            if getattr(e, "url", None): cands.append(e.url)
+    for c in cands:
+        m = MUSIC_URL_RE.search(c or "")
+        if m:
+            url = m.group(0).rstrip(".,;:!?)»”'\"")
+            return url if url.lower().startswith(("http", "spotify:")) else "https://" + url
+    return None
+
+
+def _spotify_ref(url):
+    """(kind, id) از لینک اسپاتیفای (track / playlist / album)؛ لینک کوتاه spotify.link رو هم باز می‌کنه."""
+    m = _SP_ID_RE.search(url or "")
+    if m: return m.group(1).lower(), m.group(2)
+    if "spotify.link" in (url or "").lower():
+        r = requests.get(url, headers={"User-Agent": _BROWSER_UA}, timeout=20, allow_redirects=True)
+        for cand in [r.url] + [h.headers.get("Location", "") for h in r.history] + [(r.text or "")[:300000]]:
+            m = _SP_ID_RE.search((cand or "").replace("\\/", "/"))
+            if m: return m.group(1).lower(), m.group(2)
+    return None, None
+
+
+def _sp_ms_to_sec(v):
+    try: v = float(v or 0)
+    except Exception: return 0
+    return int(v / 1000) if v > 1000 else int(v)
+
+
+def _sp_artists(x):
+    a = x.get("artists")
+    if isinstance(a, list) and a:
+        names = [(i.get("name") if isinstance(i, dict) else str(i)) for i in a]
+        return ", ".join(n.strip() for n in names if n)
+    return (x.get("subtitle") or "").strip()
+
+
+def _sp_cover(ent):
+    srcs = ((ent.get("coverArt") or {}).get("sources")) or ((ent.get("visualIdentity") or {}).get("image")) or []
+    srcs = [z for z in srcs if isinstance(z, dict) and z.get("url")]
+    if not srcs: return None
+    return max(srcs, key=lambda z: z.get("width") or z.get("maxWidth") or 0)["url"]
+
+
+def _spotify_entity(kind, sid):
+    """صفحه‌ی embed اسپاتیفای (بدون لاگین و بدون API key) — دیتای آهنگ/پلی‌لیست داخل __NEXT_DATA__ هست."""
+    r = requests.get(f"https://open.spotify.com/embed/{kind}/{sid}",
+                     headers={"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"}, timeout=25)
+    if r.status_code == 404:
+        raise _MusicError("این لینک پیدا نشد؛ پلی‌لیست‌های خصوصی پشتیبانی نمی‌شن (باید عمومی باشه).")
+    r.raise_for_status()
+    m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+    if not m: raise RuntimeError("embed بدون دیتا")
+    data = json.loads(m.group(1))
+    ent = ((((data.get("props") or {}).get("pageProps") or {}).get("state") or {}).get("data") or {}).get("entity")
+    if not ent: raise RuntimeError("entity خالی")
+    return ent
+
+
+def _spotify_track_fallback(sid):
+    """راه پشتیبان آهنگ تکی: تگ‌های og صفحه‌ی آهنگ (اسم از og:title، خواننده از اولین بخش og:description)."""
+    r = requests.get(f"https://open.spotify.com/track/{sid}",
+                     headers={"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"}, timeout=20)
+    page = r.text or ""
+    def meta(prop):
+        m = (re.search(r'<meta[^>]+property="%s"[^>]+content="(.*?)"' % prop, page)
+             or re.search(r'<meta[^>]+content="(.*?)"[^>]+property="%s"' % prop, page))
+        return html.unescape(m.group(1)).strip() if m else ""
+    title, desc = meta("og:title"), meta("og:description")
+    if not title: return []
+    artist = desc.split("·")[0].strip() if "·" in desc else ""
+    return [{"title": title, "artist": artist, "duration": 0, "cover": meta("og:image") or None}]
+
+
+def _spotify_fetch(url):
+    kind, sid = _spotify_ref(url)
+    if not kind: raise _MusicError("لینک اسپاتیفای معتبر نیست.")
+    ent = None
+    try: ent = _spotify_entity(kind, sid)
+    except _MusicError: raise
+    except Exception as e: _bug(f"[DL] Spotify embed {kind}/{sid}: {e!r}")
+    name, tracks = "", []
+    if ent:
+        name = (ent.get("name") or ent.get("title") or "").strip()
+        if kind == "track":
+            if name: tracks = [{"title": name, "artist": _sp_artists(ent), "duration": _sp_ms_to_sec(ent.get("duration")), "cover": _sp_cover(ent)}]
+        else:
+            cover = _sp_cover(ent)
+            for it in ent.get("trackList") or []:
+                if not isinstance(it, dict): continue
+                t = (it.get("title") or it.get("name") or "").strip()
+                if t: tracks.append({"title": t, "artist": _sp_artists(it), "duration": _sp_ms_to_sec(it.get("duration")), "cover": cover})
+    if kind == "track" and not tracks:
+        try: tracks = _spotify_track_fallback(sid)
+        except Exception as e: _bug(f"[DL] Spotify og {sid}: {e!r}")
+    if not tracks:
+        raise _MusicError("نتونستم اطلاعات این لینک رو از اسپاتیفای بخونم؛ لینک رو چک کن (پلی‌لیست باید عمومی باشه).")
+    return {"platform": "Spotify", "kind": kind, "name": name or "Spotify", "tracks": tracks}
+
+
+def _music_fetch_meta(url, platform):
+    """(blocking) خروجی: {"kind": track|playlist|album, "name", "tracks": [{"title","artist","duration","cover"}]}"""
+    if platform == "Spotify": return _spotify_fetch(url)
+    raise _MusicError("این پلتفرم هنوز پشتیبانی نمی‌شه.")
+
+
+def _music_score(e, title, artist, dur):
+    """هرچی کمتر بهتر: اختلاف مدت با نسخه‌ی اصلی + جریمه‌ی ریمیکس/لایو/کاور و...؛ مگه اینکه خودِ اسم آهنگ اون کلمه رو داشته باشه."""
+    t = ((e.get("title") or "") + " " + (e.get("uploader") or e.get("channel") or "")).lower()
+    orig = (title + " " + artist).lower()
+    ed = e.get("duration") or 0
+    s = 0.0
+    if dur and ed:
+        diff = abs(ed - dur); s += diff
+        if diff > 20: s += 1000
+    elif ed and ed > 900: s += 1000
+    for w in _MUSIC_BAD_WORDS:
+        if re.search(r"\b" + re.escape(w) + r"\b", t) and not re.search(r"\b" + re.escape(w) + r"\b", orig): s += 60
+    toks = re.findall(r"\w+", title.lower())
+    if toks: s += 60 * (1 - sum(1 for w in toks if w in t) / len(toks))   # اسم آهنگ باید توی عنوان نتیجه باشه
+    fa = artist.split(",")[0].strip().lower()
+    if fa and fa in t: s -= 5
+    return s
+
+
+def _music_search(prefix, query, proxy):
+    """(blocking) سرچ سبک (بدون دانلود) با yt-dlp؛ خروجی: لیست نتایج با کلید _url."""
+    import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True, "socket_timeout": 25}
+    if proxy: opts["proxy"] = proxy
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(prefix + query, download=False)
+    out = []
+    for e in (info or {}).get("entries") or []:
+        if not e: continue
+        u = e.get("webpage_url") or e.get("url") or ""
+        if not u.startswith("http"):
+            if e.get("id") and "youtube" in (e.get("ie_key") or "").lower(): u = "https://www.youtube.com/watch?v=" + e["id"]
+            else: continue
+        e = dict(e); e["_url"] = u
+        out.append(e)
+    return out
+
+
+def _music_download_url(url, src, workdir):
+    import yt_dlp
+    opts = _ytdlp_base_opts("YouTube" if src == "YouTube" else src, workdir)
+    opts.update({"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True, "max_filesize": MUSIC_MAX_BYTES})
+    if src == "YouTube":
+        yck = _prepare_yt_cookies(workdir)
+        if yck: opts["cookiefile"] = yck
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.extract_info(url, download=True)
+    exts = _AUDIO_EXTS + (".webm", ".mp4", ".mkv")
+    files = [os.path.join(workdir, n) for n in sorted(os.listdir(workdir))
+             if n.lower().endswith(exts) and os.path.getsize(os.path.join(workdir, n)) > 0]
+    if not files: raise RuntimeError("فایلی دانلود نشد (احتمالاً حجمش بیشتر از حد مجازه).")
+    return files[0]
+
+
+def _music_to_mp3(path):
+    """فرمت‌های غیر m4a/mp3 (مثل webm/opus) رو اگه ffmpeg باشه به mp3 تبدیل می‌کنه تا تلگرام به‌عنوان آهنگ پخشش کنه."""
+    if path.lower().endswith((".m4a", ".mp3")) or not shutil.which("ffmpeg"): return path
+    out = os.path.splitext(path)[0] + ".mp3"
+    try:
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-vn", "-b:a", "192k", out],
+                       timeout=180, check=True, stdin=subprocess.DEVNULL)
+        if os.path.exists(out) and os.path.getsize(out) > 0: return out
+    except Exception as _swl: _swallowed(_swl)
+    return path
+
+
+def _audio_duration(path):
+    if not shutil.which("ffprobe"): return 0
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        return int(float((r.stdout or "0").strip() or 0))
+    except Exception as _swl:
+        _swallowed(_swl); return 0
+
+
+def _music_cover(url, workdir):
+    """کاور اسپاتیفای → تامبنیل jpg کوچیک برای آهنگ تلگرام (اگه نشد None)."""
+    if not url: return None
+    try:
+        import io
+        from PIL import Image
+        r = requests.get(url, headers={"User-Agent": _BROWSER_UA}, timeout=15)
+        if r.status_code != 200 or len(r.content) < 1000: return None
+        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+        im.thumbnail((320, 320))
+        p = os.path.join(workdir, "cover.jpg")
+        im.save(p, "JPEG", quality=85)
+        return p
+    except Exception as _swl:
+        _swallowed(_swl); return None
+
+
+def _yt_blocked(err):
+    t = _ANSI_RE.sub("", str(err)).lower()
+    return "not a bot" in t or "sign in to confirm" in t or _is_rate_limited(err)
+
+
+def _music_download_track(tr, workdir):
+    """(blocking) سرچ → انتخاب بهترین نتیجه (نزدیک‌ترین مدت، بدون ریمیکس/لایو) → دانلود. خروجی: مسیر فایل صوتی."""
+    global _MUSIC_YT_SKIP_UNTIL
+    title, artist, dur = tr["title"], tr.get("artist") or "", int(tr.get("duration") or 0)
+    sources = [("YouTube", "ytsearch5:", f"{artist} - {title} audio".strip(" -")),
+               ("SoundCloud", "scsearch5:", f"{artist} {title}".strip())]
+    if time.time() < _MUSIC_YT_SKIP_UNTIL: sources.reverse()
+    last = None
+    with _DL_GATE:
+        for src, prefix, q in sources:
+            try:
+                _dl_pace("YouTube" if src == "YouTube" else "SoundCloud")
+                proxy = DL_PROXY.strip() if (src == "YouTube" or DL_PROXY_ALL) else ""
+                ents = _music_search(prefix, q, proxy)
+            except Exception as e:
+                last = e
+                if src == "YouTube" and _yt_blocked(e): _MUSIC_YT_SKIP_UNTIL = time.time() + 600
+                continue
+            if not ents:
+                last = RuntimeError("نتیجه‌ای پیدا نشد."); continue
+            ents.sort(key=lambda e: _music_score(e, title, artist, dur))
+            for e in ents[:2]:   # بهترین نتیجه؛ اگه دانلود نشد، نفر بعدی
+                sub = tempfile.mkdtemp(dir=workdir, prefix="d_")
+                try:
+                    return _music_to_mp3(_music_download_url(e["_url"], src, sub))
+                except Exception as ex:
+                    last = ex
+                    if src == "YouTube" and _yt_blocked(ex):
+                        _MUSIC_YT_SKIP_UNTIL = time.time() + 600
+                        break
+    raise last or RuntimeError("آهنگ پیدا نشد.")
+
+
+def _music_error_text(err):
+    if isinstance(err, _MusicError): return str(err)
+    if _yt_blocked(err):
+        return "یوتیوب IP سرور رو مشکوک دونسته و ساندکلاد هم نسخه‌ی مناسبی نداشت؛ برای رفعش کوکی یوتیوب (YT_COOKIES_B64) یا پروکسی (DL_PROXY) لازمه."
+    return _dl_error_text("YouTube", err)
 
 
 def register_handlers(app, uid):
@@ -1409,7 +1713,7 @@ def register_handlers(app, uid):
 
     @app.on_message(filters.me & filters.command(["ping", "پینگ"], prefixes="."))
     async def ping_cmd(client, message):
-        start = time.time(); await safe_edit(message, "⏳..."); await safe_edit(message, f"🏓 **پونگ! سلف‌ربات فعال است.**\n⚡ سرعت: `{round((time.time() - start) * 1000)}ms`")
+        start = time.time(); await safe_edit(message, "⏳..."); await safe_edit(message, f"🏓 **پونگ! سلف‌ربات فعال است.**\n⚡ سرعت: `{round((time.time() - start) * 1000)}ms`", brand_newline=True)
 
 
 
@@ -2166,6 +2470,8 @@ def register_handlers(app, uid):
         url = _social_extract_url(message)
         platform = _social_platform(url) if url else None
         if not platform:
+            if _music_extract_url(message):
+                return await safe_edit(message, "🎧 این لینک موسیقیه؛ برای دانلودش از `.موزیک [لینک]` استفاده کن.")
             return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.")
 
         chat_id = message.chat.id
@@ -2218,6 +2524,92 @@ def register_handlers(app, uid):
             _bug(f"[DL] {platform} {url}")
             await safe_edit(message, f"❌ {_dl_error_text(platform, e)}")
         finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    # ───────────────────── دانلودر موزیک (اسپاتیفای؛ بعداً ساندکلاد/اپل‌موزیک با همین دستور) ─────────────────────
+    music_job = {"running": False, "stop": False}   # فقط برای پلی‌لیست/آلبوم: هم‌زمان یکی، و قابل‌توقف
+
+    @app.on_message(filters.me & filters.command("موزیک", prefixes="."))
+    async def music_dl_cmd(client, message):
+        if not has_perm(uid, "p_dl"): return await locked_msg(message)
+        if len(message.command) >= 2 and message.command[1] == "توقف":
+            if music_job["running"]:
+                music_job["stop"] = True
+                return await safe_edit(message, "🛑 دانلود پلی‌لیست بعد از آهنگ فعلی متوقف می‌شه.")
+            return await safe_edit(message, "ℹ️ الان هیچ دانلود پلی‌لیستی در حال اجرا نیست.")
+        if len(message.command) < 2 and not message.reply_to_message:
+            return await safe_edit(
+                message,
+                "🎧 **دانلودر موزیک (اسپاتیفای)**\n\n"
+                "لینک آهنگ، پلی‌لیست یا آلبوم اسپاتیفای رو بدی، آهنگ رو پیدا و دانلود می‌کنه و توی همین چت می‌فرسته. "
+                f"اگه لینک پلی‌لیست یا آلبوم بدی، آهنگ‌ها یکی‌یکی دانلود و ارسال می‌شن (حداکثر {MUSIC_PLAYLIST_MAX} آهنگ).\n\n"
+                "اسپاتیفای خودش فایل دانلودی نمی‌ده؛ ربات مشخصات آهنگ رو از اسپاتیفای می‌گیره و نسخه‌ی مشابهش رو از یوتیوب/ساندکلاد دانلود می‌کنه.\n\n"
+                "🔸 `.موزیک [لینک]`\n🔸 `.موزیک توقف` (توقف دانلود پلی‌لیست)\n\n"
+                "روی پیام حاوی لینک ریپلای کن و فقط `.موزیک` رو بزن هم کار می‌کنه."
+            )
+        url = _music_extract_url(message)
+        platform = _music_platform(url) if url else None
+        if not platform:
+            return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.\n\nفعلاً لینک اسپاتیفای (آهنگ، پلی‌لیست، آلبوم) پشتیبانی می‌شه.")
+
+        chat_id = message.chat.id
+        opt = {}
+        if getattr(message, "message_thread_id", None):
+            opt["message_thread_id"] = message.message_thread_id
+
+        await safe_edit(message, f"⏳ در حال خواندن لینک {platform}...")
+        try:
+            meta = await asyncio.to_thread(_music_fetch_meta, url, platform)
+        except Exception as e:
+            _bug(f"[DL] {platform} {url}")
+            return await safe_edit(message, f"❌ {_music_error_text(e) if isinstance(e, _MusicError) else 'خواندن لینک ناموفق بود؛ لینک رو چک کن و دوباره تلاش کن.'}")
+
+        found = len(meta["tracks"])
+        tracks = meta["tracks"][:MUSIC_PLAYLIST_MAX]
+        is_multi = meta["kind"] != "track"
+        if is_multi:
+            if music_job["running"]:
+                return await safe_edit(message, "⏳ یه دانلود پلی‌لیست در حال اجراست؛ صبر کن تموم بشه یا با `.موزیک توقف` متوقفش کن.")
+            music_job["running"] = True
+            music_job["stop"] = False
+
+        ok, failed = 0, []
+        workdir = tempfile.mkdtemp(prefix="smu_")
+        try:
+            for i, tr in enumerate(tracks, 1):
+                if music_job["stop"]: break
+                label = f"{tr['artist']} - {tr['title']}" if tr.get("artist") else tr["title"]
+                await safe_edit(message, f"⏳ {f'[{i}/{len(tracks)}] ' if is_multi else ''}در حال دانلود: {label[:80]}")
+                tdir = tempfile.mkdtemp(dir=workdir, prefix="t_")
+                try:
+                    path = await asyncio.to_thread(_music_download_track, tr, tdir)
+                    thumb = await asyncio.to_thread(_music_cover, tr.get("cover"), tdir)
+                    dur = tr.get("duration") or await asyncio.to_thread(_audio_duration, path)
+                    cap = f"🎧 {tr['title']}" + (f"\n👤 {tr['artist']}" if tr.get("artist") else "") + "\nAtlas Self"
+                    await _tg_call(app.send_audio, chat_id, path, caption=cap, title=tr["title"],
+                                   performer=tr.get("artist") or None, duration=int(dur or 0), thumb=thumb, opt=opt)
+                    ok += 1
+                except Exception as e:
+                    _bug(f"[DL] Spotify {label}")
+                    failed.append(label)
+                    if not is_multi:
+                        return await safe_edit(message, f"❌ {_music_error_text(e)}")
+                finally:
+                    shutil.rmtree(tdir, ignore_errors=True)
+                if is_multi: await asyncio.sleep(1.5)
+
+            if is_multi:
+                lines = [f"✅ {ok} از {len(tracks)} آهنگ «{meta['name'][:40]}» ارسال شد."]
+                if found > len(tracks):
+                    lines.append(f"ℹ️ این لیست {found} آهنگ داشت؛ فقط {len(tracks)} آهنگ اول دانلود شد (سقف {MUSIC_PLAYLIST_MAX}).")
+                if music_job["stop"]: lines.append("🛑 با دستور توقف متوقف شد.")
+                if failed: lines.append("❌ دانلود نشد:\n" + "\n".join(f"▫️ {n[:70]}" for n in failed[:15]))
+                await safe_edit(message, "\n".join(lines))
+            else:
+                try: await message.delete()
+                except Exception as _swl: _swallowed(_swl)
+        finally:
+            if is_multi: music_job["running"] = False
             shutil.rmtree(workdir, ignore_errors=True)
 
     # ───────────────────── دانلودر تلگرام (کپی دقیق پیام از چت‌های محدود) ─────────────────────
@@ -2704,6 +3096,8 @@ def register_handlers(app, uid):
             }
             for search_prefix in ("ytsearch1:", "scsearch1:"):
                 try:
+                    if DL_PROXY.strip() and search_prefix == "ytsearch1:": opts["proxy"] = DL_PROXY.strip()
+                    else: opts.pop("proxy", None)
                     with yt_dlp.YoutubeDL(opts) as ydl:
                         info = ydl.extract_info(search_prefix + query, download=True)
                         if info and "entries" in info:
@@ -3727,7 +4121,7 @@ def register_handlers(app, uid):
             pass
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "موزیک", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
