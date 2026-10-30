@@ -401,6 +401,8 @@ def admin_inline_keyboard(db):
         [InlineKeyboardButton(text=gateway_btn, callback_data="adm_toggle_gateway", style=ButtonStyle.PRIMARY),
          InlineKeyboardButton(text="⚙️ تنظیمات درگاه پرداخت", callback_data="adm_gw_menu", style=ButtonStyle.PRIMARY)],
         [InlineKeyboardButton(text="🖼 عکس پنل", callback_data="adm_pimg", style=ButtonStyle.PRIMARY)],
+        [InlineKeyboardButton(text="🎁 ریست تست رایگان", callback_data="adm_reset_test", style=ButtonStyle.PRIMARY),
+         InlineKeyboardButton(text="⚠️ ریست میلی‌آمپر همه", callback_data="adm_reset_mah", style=ButtonStyle.DANGER)],
         [InlineKeyboardButton(text="🔄 بازخوانی دیتابیس", callback_data="adm_reload_db", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(text="🔙 بازگشت به منوی کاربری", callback_data="menu_main", style=ButtonStyle.DANGER)]
     ]
@@ -1861,6 +1863,42 @@ async def query_handler(callback_query: types.CallbackQuery):
             if blocked_n or failed: res += f"\n🚫 ربات رو بلاک کرده‌اند: <code>{blocked_n}</code> | ❌ ناموفق: <code>{failed}</code>"
             if do_pin: res += f"\n📌 پین‌شده برای <code>{pinned}</code> نفر."
             await bot.send_message(user_id, res, reply_markup=admin_inline_keyboard(db), parse_mode=ParseMode.HTML)
+        elif data in ("adm_reset_test", "adm_reset_mah"):
+            if user_id != ADMIN_ID: return
+            _is_mah = data == "adm_reset_mah"
+            _users = [k for k in db if k.isdigit()]
+            if _is_mah:
+                _total = sum(int(db[k].get("mah_balance", 0) or 0) for k in _users)
+                _txt = (f"⚠️ <b>ریست میلی‌آمپر همه‌ی کاربران</b>\n\n"
+                        f"موجودی <b>{len(_users):,}</b> کاربر (جمعاً <code>{_total:,}</code> میلی‌آمپر) صفر می‌شود و برگشت‌پذیر نیست!\n\n"
+                        f"مطمئنی؟")
+            else:
+                _n = sum(1 for k in _users if db[k].get("last_test_date"))
+                _txt = (f"🎁 <b>ریست تست رایگان</b>\n\n"
+                        f"محدودیت تست رایگان <b>{_n:,}</b> کاربری که قبلاً استفاده کرده‌اند برداشته می‌شود و دوباره می‌توانند تست بگیرند.\n\nمطمئنی؟")
+            _kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="✅ بله، انجام بده", callback_data=data + "_yes", style=ButtonStyle.DANGER),
+                 InlineKeyboardButton(text="❌ انصراف", callback_data="adm_reset_cancel", style=ButtonStyle.SUCCESS)]])
+            await callback_query.message.edit_text(_txt, reply_markup=_kb, parse_mode=ParseMode.HTML)
+        elif data == "adm_reset_cancel":
+            if user_id != ADMIN_ID: return
+            await callback_query.answer("لغو شد.")
+            await callback_query.message.edit_text("👨‍💻 <b>پنل مدیریت</b>", reply_markup=admin_inline_keyboard(db), parse_mode=ParseMode.HTML)
+        elif data in ("adm_reset_test_yes", "adm_reset_mah_yes"):
+            if user_id != ADMIN_ID: return
+            _fresh = load_db()
+            _n = 0
+            for _k, _u in _fresh.items():
+                if not (_k.isdigit() and isinstance(_u, dict)): continue
+                if data == "adm_reset_mah_yes":
+                    if _u.get("mah_balance", 0): _u["mah_balance"] = 0; _n += 1
+                elif _u.get("last_test_date"):
+                    _u["last_test_date"] = None; _n += 1
+            save_db(_fresh)
+            print(f"[ADMIN] {'ریست میلی‌آمپر' if data == 'adm_reset_mah_yes' else 'ریست تست رایگان'} برای {_n} کاربر انجام شد", flush=True)
+            await callback_query.answer("✅ انجام شد.", show_alert=True)
+            _what = "موجودی میلی‌آمپر" if data == "adm_reset_mah_yes" else "محدودیت تست رایگان"
+            await callback_query.message.edit_text(f"{E_CHK} {_what} <b>{_n:,}</b> کاربر ریست شد.", reply_markup=admin_inline_keyboard(_fresh), parse_mode=ParseMode.HTML)
         elif data == "adm_infinite":
             if user_id != ADMIN_ID: return
             db[str(user_id)]["mah_balance"] += 999999999; save_db(db)
@@ -2247,6 +2285,11 @@ async def main():
     asyncio.create_task(gateway_poll_loop())
     asyncio.create_task(login_cleanup_loop())
     await setup_bot_commands()
+    try:
+        _me = await bot.get_me()
+        print(f"[START] ✅ ربات فروش (@{_me.username}) روشن شد", flush=True)
+    except Exception as e:
+        _bug(f"[START] ❌ ربات فروش روشن نشد (توکن یا اینترنت؟): {type(e).__name__}: {e}")
     try:
         await dp.start_polling(bot)
     except Exception as e:

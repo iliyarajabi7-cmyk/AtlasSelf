@@ -2196,9 +2196,11 @@ async def main():
         if info.url:
             pass
             await bot.delete_webhook(drop_pending_updates=False)
+        _me = await bot.get_me()
+        print(f"[START] ✅ ربات پنل (@{_me.username}) روشن شد", flush=True)
         await dp.start_polling(bot)
     except Exception as e:
-        _bug(f"Panel Bot Polling Error: {e}")
+        _bug(f"[START] ❌ ربات پنل روشن نشد یا متوقف شد: {type(e).__name__}: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())

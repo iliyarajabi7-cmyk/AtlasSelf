@@ -19,6 +19,7 @@ def run_script(script_name):
     while True:
         started = time.time()
         try:
+            print(f"[START] ▶️ {script_name} اجرا شد", flush=True)
             subprocess.run([sys.executable, "-u", script_name], check=True)
         except subprocess.CalledProcessError as e:
             if e.returncode == CONFIG_EXIT_CODE:

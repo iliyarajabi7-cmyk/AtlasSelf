@@ -774,6 +774,7 @@ async def background_tasks(app, uid):
             
             # ─── ساعت اسم: با هر بار روشن شدن، «آخرین» اسم/فامیل فعلی گرفته می‌شود؛ با خاموش شدن به همان برمی‌گردد و حافظه ریست می‌شود ───
             if clock_status and has_perm(uid, "p_clock"):
+                settings["clock_clean_done"] = False
                 _sess = db_u.get("clock_session")
                 if (not settings.get("clock_base_captured")) or settings.get("clock_session_seen") != _sess:
                     try:
@@ -794,19 +795,32 @@ async def background_tasks(app, uid):
                         last_clock_time = _clock_key
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
                     except Exception as _swl: _swallowed(_swl)
-            elif settings.get("clock_base_captured"):
-                # خاموش شد: اسم/فامیلِ اصلی برگردانده می‌شود و حافظه‌ی قبلی پاک می‌شود
+            elif settings.get("clock_base_captured") or not settings.get("clock_clean_done"):
+                # خاموش شد (یا بعد از ری‌استارت هنوز چک نشده): آخرین ساعتِ جلوی فامیل از «خودِ پروفایل فعلی» برداشته می‌شود.
+                # فقط وقتی حافظه پاک می‌شود که برداشتن واقعاً موفق شده باشد؛ اگه خطا/FloodWait بود دور بعد دوباره تلاش می‌کند.
                 try:
-                    await app.update_profile(last_name=settings.get("base_last_name", ""))
+                    _me = await app.get_me()
+                    _cur = (_me.last_name or "").strip()
+                    _clean = _strip_clock_from_last(_cur)
+                    if _clean != _cur:
+                        await app.update_profile(last_name=_clean)
+                    settings["clock_base_captured"] = False
+                    settings["clock_session_seen"] = None
+                    settings["base_first_name"] = ""; settings["base_last_name"] = ""
+                    settings["clock_clean_done"] = True
+                    last_clock_time = None
+                    settings["clock_clean_tries"] = 0
                 except FloodWait as e: await asyncio.sleep(e.value + 2)
-                except Exception as _swl: _swallowed(_swl)
-                settings["clock_base_captured"] = False
-                settings["clock_session_seen"] = None
-                settings["base_first_name"] = ""; settings["base_last_name"] = ""
-                last_clock_time = None
+                except Exception as _swl:
+                    _swallowed(_swl)
+                    settings["clock_clean_tries"] = settings.get("clock_clean_tries", 0) + 1
+                    if settings["clock_clean_tries"] >= 5:   # بعد از ۵ شکست پشت‌سرهم دست برمی‌داریم تا هر ثانیه API نزنیم
+                        settings["clock_clean_done"] = True; settings["clock_base_captured"] = False
+                        _bug(f"[CLOCK] {uid}: برداشتن ساعت از فامیل ۵ بار شکست خورد؛ دستی چک کن.")
 
             # ─── ساعت بیو: همین منطق ───
             if bio_clock_status and has_perm(uid, "p_clock"):
+                settings["bio_clean_done"] = False
                 _bsess = db_u.get("bio_clock_session")
                 if (not settings.get("bio_base_captured")) or settings.get("bio_session_seen") != _bsess:
                     try:
@@ -820,17 +834,32 @@ async def background_tasks(app, uid):
                 if settings.get("bio_base_captured") and _bio_key != last_bio_time:
                     ft = format_time(time_str, b_font, c_colon)
                     bio = settings.get("base_bio", "")
-                    try: await app.update_profile(bio=(f"{bio} | {ft}" if bio else ft)[:70]); last_bio_time = _bio_key
+                    # محدودیت ۷۰ کاراکتر: اگه بلند بود «متن بیو» کوتاه می‌شود، نه ساعت (وگرنه ساعتِ نصفه ماندگار می‌شود)
+                    _room = 70 - len(f" | {ft}")
+                    _new_bio = (f"{bio[:max(_room, 0)].rstrip()} | {ft}" if bio and _room > 0 else ft)[:70]
+                    try: await app.update_profile(bio=_new_bio); last_bio_time = _bio_key
                     except FloodWait as e: await asyncio.sleep(e.value + 2)
                     except Exception as _swl: _swallowed(_swl)
-            elif settings.get("bio_base_captured"):
-                try: await app.update_profile(bio=settings.get("base_bio", ""))
+            elif settings.get("bio_base_captured") or not settings.get("bio_clean_done"):
+                try:
+                    _full = await app.invoke(raw.functions.users.GetFullUser(id=await app.resolve_peer("me")))
+                    _cur = (_full.full_user.about or "").strip()
+                    _clean = _strip_clock_from_last(_cur)
+                    if _clean != _cur:
+                        await app.update_profile(bio=_clean)
+                    settings["bio_base_captured"] = False
+                    settings["bio_session_seen"] = None
+                    settings["base_bio"] = ""
+                    settings["bio_clean_done"] = True
+                    last_bio_time = None
+                    settings["bio_clean_tries"] = 0
                 except FloodWait as e: await asyncio.sleep(e.value + 2)
-                except Exception as _swl: _swallowed(_swl)
-                settings["bio_base_captured"] = False
-                settings["bio_session_seen"] = None
-                settings["base_bio"] = ""
-                last_bio_time = None
+                except Exception as _swl:
+                    _swallowed(_swl)
+                    settings["bio_clean_tries"] = settings.get("bio_clean_tries", 0) + 1
+                    if settings["bio_clean_tries"] >= 5:
+                        settings["bio_clean_done"] = True; settings["bio_base_captured"] = False
+                        _bug(f"[CLOCK] {uid}: برداشتن ساعت از بیو ۵ بار شکست خورد؛ دستی چک کن.")
 
             # ─── میو خودکار: هر ۳۰۱ ثانیه یک «میو» توی تنها چتی که روشن شده ───
             _meow_chat = db_u.get("meow_chat")
@@ -1862,9 +1891,7 @@ def register_handlers(app, uid):
                 await safe_edit(message, "✅ نمایش ساعت روی بیو فعال شد.")
             elif action == "خاموش": 
                 db[str(uid)]["bio_clock_status"] = False
-                save_db(db)
-                try: await app.update_profile(bio=s.get("base_bio", ""))
-                except Exception as _swl: _swallowed(_swl)
+                save_db(db)   # برداشتن ساعت از بیو را حلقه‌ی پس‌زمینه (با تلاش مجدد) انجام می‌دهد
                 await safe_edit(message, "❌ نمایش ساعت روی بیو غیرفعال شد.")
         elif target == "اسم":
             action = parts[2] if len(parts) > 2 else ""
@@ -1883,9 +1910,7 @@ def register_handlers(app, uid):
                 await safe_edit(message, "✅ نمایش ساعت در اسم فعال شد.")
             elif action == "خاموش": 
                 db[str(uid)]["clock_status"] = False
-                save_db(db)
-                try: await app.update_profile(first_name=s.get("base_first_name", "User"), last_name=s.get("base_last_name", ""))
-                except Exception as _swl: _swallowed(_swl)
+                save_db(db)   # برداشتن ساعت از فامیل را حلقه‌ی پس‌زمینه (با تلاش مجدد) انجام می‌دهد؛ اسم دست‌نخورده می‌ماند
                 await safe_edit(message, "❌ نمایش ساعت در اسم غیرفعال شد.")
 
     @app.on_message(filters.me & filters.command("میو", prefixes="."))
@@ -3922,7 +3947,7 @@ def is_dead_session_error(e):
 
 async def handle_revoked_session(uid, client=None):
     """نشست بسته شد: کلاینت متوقف، وضعیت کاربر به «متصل نیست» برمی‌گرده (دکمه‌ی ورود و فعال‌سازی) و دیگه میلی‌آمپر کم نمیشه."""
-    pass
+    print(f"[SELF] ⚠️ {uid} نشست تلگرام بسته شد ⇒ «متصل نیست»", flush=True)
     cl = running_clients.pop(uid, None) or client
     t = bg_tasks.pop(uid, None)
     if t is not None:
@@ -4006,7 +4031,7 @@ async def _start_client(uid, data, loop):
                 bg_tasks[uid] = loop.create_task(background_tasks(client, uid))
                 loop.create_task(ipc_worker(client, uid))
                 loop.create_task(online_keeper(client, uid))
-                pass
+                print(f"[SELF] ✅ {uid} روشن شد", flush=True)
                 if data.get("notify_on"):
                     try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
                     except Exception as _swl: _swallowed(_swl)
@@ -4021,16 +4046,14 @@ async def _start_client(uid, data, loop):
                     fails = _start_backoff.get(uid, (0, 0))[0] + 1
                     delay = min(900, 30 * (2 ** min(fails, 5)))
                     _start_backoff[uid] = (fails, time.time() + delay)
-                    _bug(f"❌ CORE START FAIL for {uid}: {repr(e)} (تلاش بعدی {delay} ثانیه دیگر)")
+                    _bug(f"[SELF] ❌ {uid} روشن نشد: {type(e).__name__}: {str(e)[:120]} (تلاش بعدی {delay} ثانیه دیگر)")
     finally:
         _starting.discard(uid)
 
 async def main():
     loop = asyncio.get_event_loop()
     loop.set_exception_handler(hide_annoying_errors)
-    pass
-    pass
-    pass
+    print("[START] ✅ موتور سلف (core) روشن شد", flush=True)
     while True:
         try:
             _stamp = core_wake_stamp()   # قبل از بررسی خوانده می‌شود تا سیگنالِ وسط کار از دست نرود
@@ -4094,6 +4117,7 @@ async def main():
                             await running_clients[uid].stop()
                         except Exception as _swl: _swallowed(_swl)
                         del running_clients[uid]
+                        print(f"[SELF] ⏹ {uid} خاموش شد ({data.get('status', 'inactive')})", flush=True)
                         _t = bg_tasks.pop(uid, None)
                         if _t is not None:
                             try: _t.cancel()
