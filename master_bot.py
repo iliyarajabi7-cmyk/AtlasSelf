@@ -232,7 +232,7 @@ _db["config"].pop("discount_reseller_codes", None)
 _db.pop("reseller_market", None)
 
 _db["config"]["module_prices"] = {
-    "full_package": 3, "p_clock": 5, "p_guard": 3, "p_ai": 3, "p_tabchi": 3,
+    "full_package": 3, "p_clock": 5, "p_guard": 3, "p_tabchi": 3,
     "p_dl": 2, "p_music": 2, "p_v2ray": 2, "p_translate": 2, "p_forcejoin": 2,
     "p_locks": 2, "p_tag": 2, "p_purge": 2, "p_comment": 2, "p_cheat": 1,
     "p_action": 1, "p_textmode": 1, "p_monshi": 1, "p_filter": 1, "p_autoreply": 1,
@@ -534,7 +534,7 @@ def generate_4col_users_keyboard(db, users, page, prefix, extra_btns=None):
 
     nav_btns = []
     if page > 0: nav_btns.append(InlineKeyboardButton(text="⬅️ قبلی", callback_data=f"{prefix}_page_{page-1}", style=ButtonStyle.SUCCESS))
-    nav_btns.append(InlineKeyboardButton(text=f"صفحه {page+1}/{total_pages}", callback_data="ignore", style=ButtonStyle.PRIMARY))
+    nav_btns.append(InlineKeyboardButton(text=f"صفحه {page+1}/{total_pages}", callback_data=("adm_user_goto" if prefix == "adm_user" else "ignore"), style=ButtonStyle.PRIMARY))
     if page < total_pages - 1: nav_btns.append(InlineKeyboardButton(text="بعدی ➡️", callback_data=f"{prefix}_page_{page+1}", style=ButtonStyle.SUCCESS))
     if nav_btns: kb.append(nav_btns)
 
@@ -833,6 +833,7 @@ async def _credit_receipt(db, rc):
 # ───────────── مدیریت کاربران ─────────────
 USERS_PER_PAGE = 7
 _admin_user_filter = {"q": "", "page": 0}
+_admin_goto_msg = {}
 
 def _filtered_users(db, q=""):
     users = [u for u in db if u != "config" and u.isdigit()]
@@ -1143,6 +1144,28 @@ async def message_handler(message: types.Message):
                 db["config"]["blocked_users"] = blocked
                 save_db(db); signal_core()
                 return await message.answer(msg, reply_markup=admin_block_keyboard())
+
+            elif state == "adm_wait_user_page":
+                _tp = max(1, (len(_filtered_users(db, _admin_user_filter["q"])) + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
+                _raw = (message.text or "").strip().translate(_DIGIT_MAP)
+                _back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو و بازگشت", callback_data=f"adm_user_page_{_admin_user_filter['page']}", style=ButtonStyle.DANGER)]])
+                _ref = _admin_goto_msg.get(user_id)
+                if not _raw.isdigit() or not (1 <= int(_raw) <= _tp):
+                    try: await message.delete()
+                    except Exception: pass
+                    if _ref:
+                        try: return await bot.edit_message_text(f"⚠️ عدد نامعتبر است. یک عدد از <b>۱</b> تا <b>{_tp}</b> بفرستید:", chat_id=_ref[0], message_id=_ref[1], reply_markup=_back, parse_mode=ParseMode.HTML)
+                        except Exception: return
+                    return await message.answer(f"⚠️ عدد نامعتبر است. یک عدد از ۱ تا {_tp} بفرستید:", reply_markup=_back)
+                del user_states[user_id]
+                _admin_goto_msg.pop(user_id, None)
+                _t, _kb = users_list_view(db, int(_raw) - 1)
+                try: await message.delete()
+                except Exception: pass
+                if _ref:
+                    try: return await bot.edit_message_text(_t, chat_id=_ref[0], message_id=_ref[1], reply_markup=_kb, parse_mode=ParseMode.HTML)
+                    except Exception: pass
+                return await message.answer(_t, reply_markup=_kb)
 
             elif state == "adm_wait_search_user":
                 if not message.text:
@@ -1658,8 +1681,16 @@ async def query_handler(callback_query: types.CallbackQuery):
             await callback_query.message.edit_text(text, reply_markup=generate_4col_users_keyboard(db, blocked, 0, "adm_blk", [[InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_block_menu", style=ButtonStyle.DANGER)]]), parse_mode=ParseMode.HTML)
         elif data.startswith("adm_user_page_"):
             if user_id != ADMIN_ID: return
+            if user_states.get(user_id) == "adm_wait_user_page": user_states.pop(user_id, None)
             _t, _kb = users_list_view(db, int(data.split("_")[3]))
             await edit_cb(callback_query, _t, _kb)
+        elif data == "adm_user_goto":
+            if user_id != ADMIN_ID: return
+            _tp = max(1, (len(_filtered_users(db, _admin_user_filter["q"])) + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
+            user_states[user_id] = "adm_wait_user_page"
+            _admin_goto_msg[user_id] = (callback_query.message.chat.id, callback_query.message.message_id)
+            _back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ لغو و بازگشت", callback_data=f"adm_user_page_{_admin_user_filter['page']}", style=ButtonStyle.DANGER)]])
+            await callback_query.message.edit_text(f"📄 به کدام صفحه می‌خواهید بروید؟\n\nعدد صفحه را بفرستید (از <b>۱</b> تا <b>{_tp}</b>):", reply_markup=_back, parse_mode=ParseMode.HTML)
         elif data == "adm_search_user":
             if user_id != ADMIN_ID: return
             user_states[user_id] = "adm_wait_search_user"

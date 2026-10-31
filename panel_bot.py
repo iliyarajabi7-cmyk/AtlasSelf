@@ -42,6 +42,29 @@ def _strip_html(t):
     return html_lib.unescape(re.sub(r"<[^>]+>", "", t or ""))
 
 
+def _truncate_html(text, limit):
+    """HTML رو بر اساس طول متنِ نمایشی کوتاه می‌کنه و تگ‌های باز رو می‌بنده (تگ ایموجی پریمیوم دست‌نخورده می‌مونه)."""
+    out, vis, stack = [], 0, []
+    for tk in re.split(r"(<[^>]+>)", text):
+        if tk.startswith("<") and tk.endswith(">"):
+            m = re.match(r"</?\s*([A-Za-z-]+)", tk)
+            name = m.group(1).lower() if m else ""
+            if tk.startswith("</"):
+                if stack and stack[-1] == name: stack.pop()
+            elif not tk.endswith("/>") and name != "br":
+                stack.append(name)
+            out.append(tk)
+        elif tk:
+            plain = html_lib.unescape(tk)
+            if vis + len(plain) <= limit:
+                out.append(tk); vis += len(plain)
+            else:
+                out.append(html_lib.escape(plain[:max(limit - vis, 0)]) + "…")
+                break
+    for name in reversed(stack): out.append(f"</{name}>")
+    return "".join(out)
+
+
 # ───── ایموجی پریمیوم برای «متن» پیام‌های پنل (همان نقشه‌ی ربات فروش)؛ دکمه‌ها دست‌نخورده می‌مانند ─────
 PREMIUM_EMOJI_MAP = {
     "✅": "5769266243995442483",
@@ -137,13 +160,19 @@ class PanelBot(Bot):
         extra = {}
         if "parse_mode" in kw: extra["parse_mode"] = kw["parse_mode"]
         if "reply_markup" in kw: extra["reply_markup"] = kw["reply_markup"]
-        if len(text) > 1024:   # محدودیت کپشن تلگرام؛ تگ‌ها حذف و متن کوتاه می‌شود
+        if len(_strip_html(text)) > 1024:   # محدودیت کپشن تلگرام روی متنِ نمایشی است؛ تگ‌های ایموجی پریمیوم حفظ و متن کوتاه می‌شود
+            try:
+                return await self.edit_message_caption(inline_message_id=imid, caption=_truncate_html(text, 1020), **extra)
+            except Exception as e:
+                if not _pe_err(e): raise
             text = _strip_html(text)[:1020] + "…"
             extra["parse_mode"] = None
         return await self.edit_message_caption(inline_message_id=imid, caption=text, **extra)
 
 bot = PanelBot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
+import admin_cmds
+admin_cmds.register_panel(dp, bot, _env.require("ADMIN_ID"), _bug)
 # ───── چیدمان و اسم دکمه‌های پنل (برای تغییر چیدمان فقط همین بخش را ویرایش کنید؛ پیش‌نمایش ربات فروش هم از همین‌جا می‌خواند) ─────
 PANEL_LAYOUT = [
     ["p_textmode", "p_clock", "p_guard"],
@@ -152,7 +181,7 @@ PANEL_LAYOUT = [
     ["p_autoreply", "p_forcejoin", "p_readall"],
     ["p_dl", "p_react", "p_spam"],
     ["p_info", "p_tag", "p_purge"],
-    ["p_ai", "p_qr", "p_profile"],
+    ["p_qr", "p_profile"],
     ["p_translate", "p_anim", "p_cheat"],
     ["p_tts", "p_music", "p_tabchi"],
     ["p_comment", "p_crypto", "p_schedule", "p_screen"],
@@ -176,7 +205,6 @@ PANEL_NAMES = {
     "p_info": "آیدی",
     "p_tag": "تگ",
     "p_purge": "پاکسازی",
-    "p_ai": "هوش مصنوعی",
     "p_translate": "ترجمه",
     "p_anim": "انیمیشن",
     "p_cheat": "تقلب",
@@ -455,9 +483,9 @@ def get_calculator_keyboard(owner_id):
 
 def get_downloader_menu(owner_id):
     kb = [
-        [InlineKeyboardButton(text="📥 دانلودر اینستا، یوتیوب و تیک‌تاک", callback_data=f"dl_type_social|{owner_id}", style="primary"),
+        [InlineKeyboardButton(text="📥 دانلودر اینستاگرام، یوتیوب، تیک‌تاک، پینترست", callback_data=f"dl_type_social|{owner_id}", style="primary"),
          InlineKeyboardButton(text="📥 دانلودر تلگرام", callback_data=f"dl_type_tg|{owner_id}", style="primary")],
-        [InlineKeyboardButton(text="🎧 دانلودر اسپاتیفای", callback_data=f"dl_type_music|{owner_id}", style="primary")],
+        [InlineKeyboardButton(text="🎧 دانلودر موزیک", callback_data=f"dl_type_music|{owner_id}", style="primary")],
         [InlineKeyboardButton(text="بازگشت", callback_data=f"enter|{owner_id}", style="danger")]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -844,6 +872,13 @@ def text_with_premium_emoji_html(raw_text, ents):
     return "".join(parts_html)
 
 
+_MONSHI_MEDIA_FA = {"photo": "عکس", "video": "ویدیو", "document": "فایل", "animation": "گیف", "audio": "آهنگ", "voice": "ویس", "video_note": "ویدیو گرد", "sticker": "استیکر"}
+
+def _monshi_media_line(u):
+    m = u.get("monshi_media")
+    return f"📎 مدیای همراه: {_MONSHI_MEDIA_FA.get((m or {}).get('type'), 'مدیا')}\n" if m else ""
+
+
 def get_monshi_text(owner_id, db):
     u = db.get(str(owner_id), {})
     text = u.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹")
@@ -853,8 +888,8 @@ def get_monshi_text(owner_id, db):
     return (
         "🤖 <b>منشی هوشمند</b>\n\n"
         "وقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n"
-        "🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n\n"
-        f"📝 متن فعلی: {text_with_premium_emoji_html(text, u.get('monshi_entities'))}\n⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
+        "🔸 <code>.منشی متن [متن]</code>\n🔸 روی یه پیام ریپلای کن و بزن <code>.منشی متن</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n\n"
+        f"📝 متن فعلی: {text_with_premium_emoji_html(text, u.get('monshi_entities'))}\n{_monshi_media_line(u)}⏱ تایم فعلی: {delay} ثانیه\n{status_line}"
     )
 
 
@@ -982,11 +1017,12 @@ def get_forcejoin_list_view(owner_id, db):
 MEDIA_LABELS = {"photo": "عکس", "video": "ویدیو", "document": "فایل", "animation": "گیف", "audio": "آهنگ", "voice": "ویس", "video_note": "ویدیو گرد", "sticker": "استیکر"}
 
 
-def build_banner_html(banner):
+def build_banner_html(banner, emap=None):
     raw_text = banner.get("text", "")
     ents = banner.get("entities") or []
     if not ents:
-        html_text = html_lib.escape(raw_text)
+        # بنرهای بدون entity: تریگرهای ثبت‌شده‌ی ایموجی پریمیوم (.ثبت ایموجی) رو تبدیل می‌کنیم تا همون چیزی که ارسال می‌شه دیده بشه
+        html_text = substitute_premium_emoji(raw_text, emap) if emap else html_lib.escape(raw_text)
     else:
         # مرتب‌سازی بر اساس offset و ساخت HTML با تگ tg-emoji برای بخش‌های ایموجی پریمیوم
         ents_sorted = sorted(ents, key=lambda e: e["offset"])
@@ -1009,6 +1045,11 @@ def build_banner_html(banner):
         label = MEDIA_LABELS.get(media_type, "رسانه")
         html_text = f"[{label}]\n{html_text}" if html_text.strip() else f"[{label}]"
     return html_text
+
+
+def _banner_emap(db, owner_id):
+    u = db.get(str(owner_id), {})
+    return (u.get("premium_emoji_map") or {}) if u.get("premium_emoji_status") else {}
 
 
 def get_tabchi_text(owner_id, db):
@@ -1215,16 +1256,15 @@ PANEL_TEXTS = {
     "p_logo": "🎨 <b>لوگوی اختصاصی</b>\n\nمتنی که بخوای رو روی یکی از ۱۰ مدل پس‌زمینه‌ی آماده می‌ذاره و برات عکس می‌فرسته.\n\n🔸 <code>.لوگو [متن] [شماره مدل]</code>\n\nمثال: <code>.لوگو AtlasSelf 4</code>",
     "p_ping": "🏓 <b>تست سرعت</b>\n\nسرعت پاسخ‌دهی سلف‌ربات رو نشون می‌ده.\n\n🔸 <code>.ping</code>\n🔸 <code>.پینگ</code>",
     "p_filter": "🚫 <b>فیلتر کلمات</b>",
-    "p_monshi": "🤖 <b>منشی هوشمند</b>\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n🔸 <code>.منشی متن [متن]</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n✅ <code>.منشی روشن</code>\n❌ <code>.منشی خاموش</code>",
+    "p_monshi": "🤖 <b>منشی هوشمند</b>\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ تایمی که تنظیم می‌کنی، از ارسال دوباره برای همون فرد جلوگیری می‌کنه.\n\n🔸 <code>.منشی متن [متن]</code>\n🔸 روی یه پیام ریپلای کن و بزن <code>.منشی متن</code>\n🔸 <code>.منشی تایم [ثانیه]</code>\n✅ <code>.منشی روشن</code>\n❌ <code>.منشی خاموش</code>",
     "p_forcejoin": "🛑 <b>عضویت اجباری</b>",
     "p_autoreply": "💬 <b>پاسخ‌دهنده خودکار</b>",
-    "p_dl": "📥 <b>دانلودر مدیا</b>\n\nسه تا ابزار مجزا: اینستا/یوتیوب/تیک‌تاک، مدیای تلگرامی (حتی اگه فوروارد بسته باشه)، و موزیک اسپاتیفای (آهنگ و پلی‌لیست).",
+    "p_dl": "📥 <b>دانلودر</b>\n\nبه راحتی در هر چتی هر چی دوست دارین با لینک دانلود کنید",
     "p_react": "❤️ <b>ریکت‌زن خودکار</b>",
     "p_spam": "💣 <b>موتور اسپم</b>\n\nهر متنی رو با هر سرعتی که بخوای، پشت‌سرهم توی همین چت می‌فرسته.\n\n🔸 <code>.اسپم [تعداد] [سرعت] [متن]</code>\n\nسرعت یا یه عدد (ثانیه) هست، یا یکی از: سریع، متوسط، آهسته.\n\nمثال: <code>.اسپم 10 سریع سلام</code>",
     "p_info": "🆔 <b>اطلاعات حساب</b>\n\nاطلاعات کامل هر کسی رو (نام، یوزرنیم، آیدی عددی) بهت می‌ده.\n\n🔸 <code>.ایدی</code> (با ریپلای روی پیام همون فرد)",
     "p_tag": "🎯 <b>تگ همگانی</b>\n\nهمه‌ی اعضای گروه (یا فقط ادمین‌ها) رو خبر می‌کنه.\n\n🔸 <code>.تگ</code>\n🔸 <code>.تگ [متن]</code>\n🔸 <code>.تگ</code> (با ریپلای روی یه پیام)\n🔸 <code>.تگ ادمین [متن]</code>",
     "p_purge": "🧹 <b>حذف پیام‌ها</b>\n\nآخرین پیام‌های خودت توی این چت رو پاک می‌کنه.\n\n🔸 <code>.حذف [تعداد]</code>",
-    "p_ai": "🧠 <b>هوش مصنوعی</b>\n\nهر سوالی داری بپرس، جواب می‌ده.\n\n🔸 <code>.هوش [سوال]</code>",
     "p_translate": "🌍 <b>مترجم آنلاین</b>\n\nروی هر پیامی ریپلای کنی، متنش رو به هر زبونی که بخوای ترجمه می‌کنه و پیام رو خودش ادیت می‌زنه. بیش از ۵۰ زبان (فارسی، انگلیسی، عربی، ترکی، چینی، روسی و...) پشتیبانی می‌شه.\n\n🔸 <code>.ترجمه [زبان]</code> (با ریپلای)\n\nمثال: <code>.ترجمه انگلیسی</code>",
     "p_anim": "💖 <b>انیمیشن‌های چت</b>\n\n🔸 <code>.قلب</code>",
     "p_cheat": "🎲 <b>تقلب در بازی‌ها</b>\n\nهمون دفعه‌ی اول نتیجه‌ی دلخواهت رو میاره (تاس با هر عدد، بقیه همیشه برنده).\n\n🔸 <code>.تاس [1 تا 6]</code>\n🔸 <code>.فوتبال</code> — گل می‌شه\n🔸 <code>.بسکتبال</code> — توپ تو سبده\n🔸 <code>.بولینگ</code> — استرایک\n🔸 <code>.دارت</code> — وسط هدف\n🔸 <code>.کازینو</code> — ۷۷۷ جکپات",
@@ -1236,7 +1276,7 @@ PANEL_TEXTS = {
     "p_v2ray": "🛡 <b>پروکسی</b>\n\nجدیدترین پروکسی‌های تلگرام رو از چند کانال معتبر برات جمع می‌کنه.\n\n🔸 <code>.پروکسی</code>",
     "p_qr": "⬛️ <b>کیوآر کد</b>\n\nمتن، لینک یا عکسی که بدی رو تبدیل به کیوآرکد می‌کنه؛ برعکسش هم می‌تونه از روی عکس یه کیوآرکد، محتواش رو بخونه.\n\n🔸 <code>.کیوار ساخت [متن یا لینک]</code>\n🔸 <code>.کیوار خواندن</code> (با ریپلای روی عکس کیوآرکد)",
     "p_profile": "👤 <b>مدیریت پروفایل</b>\n\nبدون نیاز به رفتن به پروفایل، اطلاعات حسابت رو مستقیم از همین چت تغییر بده.\n\n🔸 <code>.پروفایل عکس</code> (ریپلای روی یک عکس)\n🔸 <code>.پروفایل اسم رضا | محمدی</code>\n🔸 <code>.پروفایل بیو [متن]</code>\n🔸 <code>.پروفایل یوزرنیم [ID]</code>",
-    "p_schedule": "⏱ <b>زمان‌دار</b>\n\nپیامت رو بعد از چند ثانیه خودکار توی همین چت می‌فرسته.\n\n🔸 <code>.زماندار [ثانیه] [متن پیام]</code>\n\nمثال: <code>.زماندار 60 سلام</code>",
+    "p_schedule": "⏱ <b>زمان‌دار</b>\n\nپیامت ذخیره می‌شه و دقیقاً سر ساعت مشخص‌شده توی همین چت ارسال می‌شه\n\n🔸 <code>.زماندار [زمان] [متن پیام]</code>\n\nمثال: <code>.زماندار 60 سلام</code>\nمثال: <code>.زماندار 10m سلام</code>\nمثال: <code>.زماندار 2h سلام</code>\n\nواحدها: <code>s</code> ثانیه ، <code>m</code> دقیقه ، <code>h</code> ساعت ، <code>d</code> روز (بدون واحد = ثانیه)",
     "p_screen": "📸 <b>اسکرین</b>\n\nیه پیام رو به‌شکل اسکرین‌شات برات می‌سازه و می‌فرسته.\n\n🔸 <code>.اسکرین</code> (ریپلای روی پیام موردنظر)"
 }
 
@@ -1250,6 +1290,9 @@ _INLINE_KINDS = {"panel", "feature", "raw_ent", "fj_gate", "confirm_reg", "p_sen
 
 @dp.inline_query()
 async def inline_helper_query(inline_query: InlineQuery):
+    # دستورهای مخصوص ادمین (.ربات): نتیجه‌ی اینلاین پیام کپی‌شده
+    if (inline_query.query or "").startswith("apost|"):
+        if await admin_cmds.handle_inline(inline_query, _env.require("ADMIN_ID")): return
     # فقط آیدی کاربر و «نوع» کوئری لاگ می‌شود، نه متن آن (p_send و ... می‌توانند محتوای خصوصی داشته باشند)
     _k = inline_query.query.partition("|")[0].partition("#")[0].strip().lower()
     pass
@@ -1908,10 +1951,10 @@ async def helper_callback_handler(callback_query: CallbackQuery):
 
             elif action == "dl_type_social":
                 text = (
-                    "📥 <b>دانلودر اینستا، یوتیوب و تیک‌تاک</b>\n\n"
-                    "لینک هر ویدیویی از این سه پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n"
-                    "🔸 <code>.دانلود [لینک]</code>\n"
-                    "🔸 <code>.کوکی</code> (تست فعال بودن کوکی یوتیوب و JS runtime)\n\n"
+                    "📥 <b>دانلودر مدیا</b>\n"
+                    "پلتفرم ها: اینستاگرام، یوتیوب، تیک‌تاک، پینترست\n\n"
+                    "لینک هر ویدیویی از این چهار پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n"
+                    "🔸 <code>.دانلود</code> [لینک]\n\n"
                     "روی پیام حاوی لینک ریپلای کن و فقط <code>.دانلود</code> رو بزن هم کار می‌کنه."
                 )
                 kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_dl|{owner_id}", style="danger")]]
@@ -1920,8 +1963,8 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "dl_type_tg":
                 text = (
                     "📥 <b>دانلودر تلگرام</b>\n\n"
-                    "لینک هر پیام (عکس/ویدیو/فایل) از گروه یا کانالی که خودت توشی رو بده؛ حتی اگه فوروارد/دانلود بسته باشه، برات دانلود و تحویل می‌ده.\n\n"
-                    "🔸 <code>.تلگرام [لینک]</code>\n\n"
+                    "لینک هر پیامی از گروه یا کانالی که فوروارد/دانلودش بسته هست رو بده، برات دانلود و تحویل می‌ده.\n\n"
+                    "🔸 <code>.تلگرام</code> [لینک]\n\n"
                     "روی پیام حاوی لینک ریپلای کن و فقط <code>.تلگرام</code> رو بزن هم کار می‌کنه."
                 )
                 kb = [[InlineKeyboardButton(text="بازگشت", callback_data=f"p_dl|{owner_id}", style="danger")]]
@@ -1929,11 +1972,10 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                 
             elif action == "dl_type_music":
                 text = (
-                    "🎧 <b>دانلودر موزیک (اسپاتیفای، اپل‌موزیک، ساندکلاد)</b>\n\n"
-                    "لینک آهنگ، پلی‌لیست یا آلبوم اسپاتیفای، اپل‌موزیک یا لینک ساندکلاد رو بده؛ آهنگ رو پیدا و دانلود می‌کنه و توی همین چت می‌فرسته. "
-                    "اگه لینک پلی‌لیست یا آلبوم بدی، آهنگ‌ها یکی‌یکی دانلود و ارسال می‌شن.\n\n"
-                    "اسپاتیفای خودش فایل دانلودی نمی‌ده؛ مشخصات آهنگ از اسپاتیفای گرفته می‌شه و نسخه‌ی مشابهش از یوتیوب/ساندکلاد دانلود می‌شه.\n\n"
-                    "🔸 <code>.موزیک [لینک]</code>\n"
+                    "🎧 <b>دانلودر موزیک</b>\n"
+                    "پلتفرم ها: اسپاتیفای، اپل‌موزیک، ساندکلاد، یوتیوب‌موزیک\n\n"
+                    "لینک آهنگ، پلی‌لیست یا آلبوم از اسپاتیفای، اپل‌موزیک، ساندکلاد یا یوتیوب موزیک رو بده؛ آهنگ رو دانلود می‌کنه و توی همین چت می‌فرسته.\n\n"
+                    "🔸 <code>.موزیک</code> [لینک]\n"
                     "🔸 <code>.موزیک توقف</code> (توقف دانلود پلی‌لیست)\n\n"
                     "روی پیام حاوی لینک ریپلای کن و فقط <code>.موزیک</code> رو بزن هم کار می‌کنه."
                 )
@@ -2073,7 +2115,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
             elif action == "tabchi_view":
                 bnum = parts[2]
                 banner = db.get(str(owner_id), {}).get("tabchi_banners", {}).get(bnum, {})
-                text = f"📢 <b>بنر شماره {bnum}</b>\n\n{build_banner_html(banner)}"
+                text = f"📢 <b>بنر شماره {bnum}</b>\n\n{build_banner_html(banner, _banner_emap(db, owner_id))}"
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_banner_detail_menu(owner_id, db, bnum), parse_mode=ParseMode.HTML)
 
             elif action == "tabchi_mode_tog":
@@ -2085,7 +2127,7 @@ async def helper_callback_handler(callback_query: CallbackQuery):
                     db[str(owner_id)]["tabchi_banners"] = banners
                     save_db(db)
                 banner = banners.get(bnum, {})
-                text = f"📢 <b>بنر شماره {bnum}</b>\n\n{build_banner_html(banner)}"
+                text = f"📢 <b>بنر شماره {bnum}</b>\n\n{build_banner_html(banner, _banner_emap(db, owner_id))}"
                 await bot.edit_message_text(inline_message_id=callback_query.inline_message_id, text=text, reply_markup=get_banner_detail_menu(owner_id, db, bnum), parse_mode=ParseMode.HTML)
 
             elif action == "tabchi_targets":

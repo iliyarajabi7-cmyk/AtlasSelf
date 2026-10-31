@@ -105,14 +105,15 @@ def blockquote_entity(text):
 API_ID = _env.require_int("API_ID")
 API_HASH = _env.require("API_HASH")
 
-# ───── تنظیمات اختیاری دانلودر (خالی = غیرفعال) ─────
-DL_PROXY = _env.get("DL_PROXY")                    # پروکسی دانلودر، مثلاً http://user:pass@host:port یا socks5://user:pass@host:port (ترجیحاً IP خانگی/ISP)
-DL_PROXY_ALL = _env.get("DL_PROXY_ALL") == "1"     # پیش‌فرض: پروکسی فقط برای یوتیوب استفاده می‌شه؛ با مقدار 1 برای همه‌ی پلتفرم‌ها
-IG_COOKIES_FILE = _env.get("IG_COOKIES_FILE")      # مسیر فایل کوکی اینستاگرام (فرمت cookies.txt)
-IG_COOKIES_B64 = _env.get("IG_COOKIES_B64")        # یا محتوای همان فایل به‌صورت base64
-YT_COOKIES_FILE = _env.get("YT_COOKIES_FILE")      # مسیر فایل کوکی یوتیوب (فرمت cookies.txt) — جایگزین پروکسی
-YT_COOKIES_B64 = _env.get("YT_COOKIES_B64")        # یا محتوای همان فایل به‌صورت base64
-ODESLI_API_KEY = (_env.get("ODESLI_API_KEY", "") or "").strip()   # اختیاری: کلید song.link (Odesli) برای حذف محدودیت ۱۰ درخواست در دقیقه
+# ───── دانلودر: کوکی یوتیوب/اینستاگرام فقط از فایل‌های yt_cookies.txt و ig_cookies.txt کنار core_bot.py خوانده می‌شه (نه از env) ─────
+DL_PROXY = ""            # پروکسی استفاده نمی‌شه
+DL_PROXY_ALL = False
+IG_COOKIES_FILE = ""     # فقط فایل کنار کد
+IG_COOKIES_B64 = ""
+YT_COOKIES_FILE = ""
+YT_COOKIES_B64 = ""
+ADMIN_ID_ENV = (_env.get("ADMIN_ID", "") or "").strip()   # فقط برای دستورهای مخصوص ادمین (مثل .کوکی)
+ODESLI_API_KEY = ""      # کلید song.link استفاده نمی‌شه (صفحه‌ی عمومی)
 MUSIC_PLAYLIST_MAX = int(_env.get("MUSIC_PLAYLIST_MAX", "100") or 100)  # سقف تعداد آهنگ در هر پلی‌لیست
 
 # ⚠️ بسیار مهم: یوزرنیم ربات پنل خودتان را (بدون @) دقیقاً داخل کوتیشن‌های پایین قرار دهید تا دستور .پنل کار کند!
@@ -316,6 +317,7 @@ def stash_psend_text(text):
 
 # ====== منشی: ایموجی پریمیوم ======
 _MONSHI_KEEP_TYPES = {"CUSTOM_EMOJI", "BOLD", "ITALIC", "UNDERLINE", "STRIKETHROUGH", "CODE", "SPOILER", "BLOCKQUOTE", "TEXT_LINK"}
+_MONSHI_MEDIA_FA = {"photo": "عکس", "video": "ویدیو", "document": "فایل", "animation": "گیف", "audio": "آهنگ", "voice": "ویس", "video_note": "ویدیو گرد", "sticker": "استیکر"}
 
 def serialize_entities(ents, base_u16, text_u16_len):
     """entityهای پیام رو (با آفست تنظیم‌شده نسبت به متن منشی) به لیست دیکشنری قابل ذخیره تبدیل می‌کنه."""
@@ -368,6 +370,50 @@ def build_pyro_entities(ent_dicts):
         except Exception:
             continue
     return res
+
+
+# ====== خواندن پیام ریپلای‌شده مستقیم با API خام تلگرام (متن + ایموجی پریمیوم دقیقاً مثل سرور؛ بدون وابستگی به پارس سطح‌بالای pyrogram) ======
+_RAW_ENT_NAMES = {"MessageEntityBold": "BOLD", "MessageEntityItalic": "ITALIC", "MessageEntityUnderline": "UNDERLINE",
+                  "MessageEntityStrike": "STRIKETHROUGH", "MessageEntityCode": "CODE", "MessageEntitySpoiler": "SPOILER",
+                  "MessageEntityBlockquote": "BLOCKQUOTE"}
+
+def _raw_entities_to_dicts(ents):
+    out = []
+    for e in ents or []:
+        n = e.__class__.__name__
+        try:
+            if n == "MessageEntityCustomEmoji":
+                out.append({"type": "CUSTOM_EMOJI", "offset": int(e.offset), "length": int(e.length), "custom_emoji_id": str(e.document_id)})
+            elif n == "MessageEntityTextUrl":
+                out.append({"type": "TEXT_LINK", "offset": int(e.offset), "length": int(e.length), "url": e.url})
+            elif n in _RAW_ENT_NAMES:
+                out.append({"type": _RAW_ENT_NAMES[n], "offset": int(e.offset), "length": int(e.length)})
+        except Exception as _swl: _swallowed(_swl)
+    return out
+
+def _reply_id_of(message):
+    rid = getattr(message, "reply_to_message_id", None)
+    if not rid and getattr(message, "reply_to_message", None) is not None:
+        rid = message.reply_to_message.id
+    return rid
+
+async def _fetch_reply_raw(client, message, rid=None):
+    """پیام ریپلای‌شده رو (خام) از سرور می‌گیره؛ خروجی raw.types.Message یا None."""
+    rid = rid or _reply_id_of(message)
+    if not rid: return None
+    peer = await client.resolve_peer(message.chat.id)
+    ids = [raw.types.InputMessageID(id=rid)]
+    if isinstance(peer, raw.types.InputPeerChannel):
+        res = await client.invoke(raw.functions.channels.GetMessages(channel=raw.types.InputChannel(channel_id=peer.channel_id, access_hash=peer.access_hash), id=ids))
+    else:
+        res = await client.invoke(raw.functions.messages.GetMessages(id=ids))
+    for m in getattr(res, "messages", []) or []:
+        if isinstance(m, raw.types.Message): return m
+    return None
+
+def _pyro_custom_entities(dicts):
+    return [MessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=d["offset"], length=d["length"], custom_emoji_id=int(d["custom_emoji_id"]))
+            for d in dicts if d.get("type") == "CUSTOM_EMOJI" and d.get("custom_emoji_id")]
 
 
 # ====== تحلیل متن برای حالت متن / ایموجی پریمیوم ======
@@ -756,6 +802,234 @@ async def online_keeper(app, uid):
                 _bug(f"[ONLINE] {uid}: {e!r}")
         await asyncio.sleep(40)
 
+# ───── پیام‌های زمان‌دار: ذخیره در دیتابیس (data/users/<uid>.json → scheduled_msgs)، ارسال سر ساعت، حذف بعد از ارسال ─────
+SCHEDULE_MAX_PENDING = 100
+SCHEDULE_MAX_DELAY = 365 * 86400
+_SCHED_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_SCHED_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "ثانیه": 1, "دقیقه": 60, "ساعت": 3600, "روز": 86400}
+
+def _parse_schedule_delay(tok):
+    """'60' / '90s' / '10m' / '2h' / '1d' (ارقام فارسی و واحدهای فارسی هم قبول است) → ثانیه؛ نامعتبر = None."""
+    m = re.fullmatch(r"(\d+)\s*(s|m|h|d|ثانیه|دقیقه|ساعت|روز)?", (tok or "").translate(_SCHED_DIGITS).strip().lower())
+    if not m: return None
+    secs = int(m.group(1)) * _SCHED_UNITS[m.group(2) or ""]
+    return secs if 0 <= secs <= SCHEDULE_MAX_DELAY else None
+
+def _schedule_remove(uid, sid):
+    """بعد از ارسال (یا رها کردن بعد از خطاهای مکرر) پیام را از دیتابیس پاک می‌کند."""
+    db = load_db()
+    u = db.get(str(uid))
+    if isinstance(u, dict) and isinstance(u.get("scheduled_msgs"), dict) and sid in u["scheduled_msgs"]:
+        del u["scheduled_msgs"][sid]
+        if not u["scheduled_msgs"]:
+            u.pop("scheduled_msgs", None)
+        save_db(db)
+
+async def _send_scheduled_item(app, item):
+    ents = [MessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=int(e["offset"]), length=int(e["length"]), custom_emoji_id=int(e["custom_emoji_id"]))
+            for e in (item.get("entities") or [])]
+    if ents: await app.send_message(item["chat_id"], item["text"], entities=ents, parse_mode=enums.ParseMode.DISABLED)
+    else: await app.send_message(item["chat_id"], item["text"])
+
+async def scheduled_sender(app, uid):
+    """حلقه‌ی مستقل ارسال پیام‌های زمان‌دار: هر ۲ ثانیه دیتابیس همین کاربر را چک می‌کند و پیام‌هایی که وقتشان رسیده را می‌فرستد."""
+    await asyncio.sleep(4 + (uid % 7))
+    fails = {}      # sid -> (تعداد خطا، زمان تلاش بعدی)
+    while True:
+        if uid not in running_clients or running_clients[uid] is not app: break
+        try:
+            if getattr(app, "is_connected", True):
+                items = load_user(uid).get("scheduled_msgs") or {}
+                now = time.time()
+                due = sorted((v.get("send_at", 0), k) for k, v in items.items() if isinstance(v, dict) and v.get("send_at", 0) <= now)
+                for _, sid in due:
+                    if not has_perm(uid, "p_schedule"): break
+                    n_fail, retry_at = fails.get(sid, (0, 0))
+                    if retry_at > now: continue
+                    try:
+                        await _send_scheduled_item(app, items[sid])
+                    except FloodWait as e:
+                        fails[sid] = (n_fail, time.time() + e.value + 1)
+                        continue
+                    except Exception as e:
+                        n_fail += 1
+                        if n_fail >= 5:
+                            _bug(f"[SCHEDULE] {uid}: ارسال پیام زمان‌دار {n_fail} بار شکست خورد و حذف شد: {e!r}")
+                            fails.pop(sid, None)
+                            _schedule_remove(uid, sid)
+                        else:
+                            fails[sid] = (n_fail, time.time() + 15 * n_fail)
+                        continue
+                    fails.pop(sid, None)
+                    _schedule_remove(uid, sid)
+        except Exception as e:
+            _swallowed(e)
+        await asyncio.sleep(2)
+
+# ───── تبچی: حلقه‌ی مستقل (هیچ‌کدوم از قابلیت‌های دیگه مثل ساعت/بیو/FloodWaitشون مانع ارسال بنر نمی‌شن) ─────
+async def _relay_banner_via_bot(app, chat_id, text, raw_ents):
+    """متن + ایموجی پریمیوم رو از طریق ربات پنل (via @bot) می‌فرسته؛ خروجی: آپدیت تلگرام یا None اگه ربات جوابی نداد."""
+    ents = sorted(raw_ents, key=lambda e: int(e["offset"]))
+    ent_str = "~".join(f"{e['offset']},{e['length']},{e['custom_emoji_id']}" for e in ents)
+    query = f"raw_ent|{ent_str}|{text}"
+    if len(query) > 250:      # محدودیت ۲۵۶ کاراکتری کوئری اینلاین
+        token = stash_psend_text(json.dumps({"ents": ent_str, "text": text}, ensure_ascii=False))
+        query = f"raw_ent|§ref§{token}|-" if token else None
+    if not query: return None
+    results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, query)
+    if results and results.results:
+        return await app.send_inline_bot_result(chat_id, results.query_id, results.results[0].id)
+    return None
+
+async def _save_banner_to_saved(app, chat_id, msg_id, banner, is_premium, src_has_real, via_bot):
+    """بنر رو توی Saved Messages نگه می‌داره (برای حالت «فور»)؛ خروجی: (chat_id, message_id, روش, توضیح).
+    - اکانت بدون پرمیوم + بنر متنی با ایموجی پریمیوم → همیشه از طریق ربات (via @bot) توی Saved Messages فرستاده می‌شه تا ایموجی پاک نشه.
+    - بقیه‌ی حالت‌ها (یا اگه ربات جواب نداد) → فوروارد پیام اصلی؛ و در آخرین مرحله copy."""
+    has_custom = bool(banner.get("entities"))
+    text_only = not banner.get("media_type")
+    note = ""
+    if has_custom and text_only and not is_premium:
+        for attempt in range(2):
+            try:
+                upd = await _relay_banner_via_bot(app, "me", banner.get("text", ""), banner["entities"])
+                mid = _msg_id_from_updates(upd) if upd else None
+                if mid:
+                    await asyncio.sleep(1.5)     # صبر برای ادیتِ ایموجی پریمیوم توسط ربات
+                    return "me", mid, "bot", ""
+                note = "ربات پنل به درخواست اینلاین جوابی نداد"
+            except Exception as e:
+                note = f"{type(e).__name__}: {str(e)[:120]}"
+                _bug(f"[TABCHI] ذخیره‌ی بنر از طریق ربات توی Saved Messages شکست خورد (تلاش {attempt + 1}): {e!r}")
+            if attempt == 0: await asyncio.sleep(2)
+    try:
+        fw = await app.forward_messages("me", chat_id, msg_id)
+        if isinstance(fw, list): fw = fw[0]
+        return "me", fw.id, "forward", note
+    except Exception as e:
+        note = (note + " | " if note else "") + f"{type(e).__name__}: {str(e)[:100]}"
+        _bug(f"[TABCHI] فوروارد بنر به Saved Messages شکست خورد (copy جایگزین می‌شه): {e!r}")
+    saved = await app.copy_message("me", chat_id, msg_id)
+    return "me", saved.id, "copy", note
+
+_TABCHI_WARNED = {}
+async def _tabchi_warn(app, chat_id, why):
+    """وقتی ارسال بنر از طریق ربات شکست می‌خوره، دلیلش (حداکثر هر ۳۰ دقیقه برای هر چت) توی Saved Messages نوشته می‌شه."""
+    now = time.time()
+    if now - _TABCHI_WARNED.get(chat_id, 0) < 1800: return
+    _TABCHI_WARNED[chat_id] = now
+    try:
+        await app.send_message("me", f"⚠️ تبچی: ارسال بنر با ایموجی پریمیوم از طریق ربات به چت {chat_id} انجام نشد؛ متن ساده ارسال شد.\nدلیل: {why}")
+    except Exception as _swl: _swallowed(_swl)
+
+async def _send_tabchi_banner(app, banner, chat_id, is_premium, emap=None):
+    if banner.get("mode") == "فور":
+        try:
+            if banner.get("is_group"):
+                await app.forward_messages(chat_id, banner["source_chat_id"], banner["saved_msg_ids"])
+            else:
+                await app.forward_messages(chat_id, banner["source_chat_id"], banner["source_msg_id"])
+            return
+        except FloodWait:
+            raise
+        except Exception as e:
+            _bug(f"[TABCHI] فوروارد بنر به {chat_id} شکست خورد: {e!r}")
+            await _tabchi_warn(app, chat_id, f"فوروارد بنر شکست خورد ({type(e).__name__}: {str(e)[:120]})؛ به‌جاش به‌صورت کپی ارسال شد.")
+    text = banner.get("text", "") or ""
+    raw_ents = sorted((banner.get("entities") or []), key=lambda e: int(e["offset"]))
+    if not raw_ents and emap and not banner.get("media_type") and not banner.get("is_group"):
+        # بنرهای قدیمی/بدون entity: تریگرهای ثبت‌شده‌ی ایموجی پریمیوم همین‌جا تبدیل می‌شن
+        t2, e2, _only, hit = analyze_premium_text(text, None, emap, True)
+        if hit: text, raw_ents = t2, e2
+    entities = [MessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=int(e["offset"]), length=int(e["length"]), custom_emoji_id=int(e["custom_emoji_id"])) for e in raw_ents] or None
+
+    if banner.get("is_group"):
+        from pyrogram.types import InputMediaPhoto, InputMediaVideo, InputMediaDocument, InputMediaAudio, InputMediaAnimation
+        media_cls = {"photo": InputMediaPhoto, "video": InputMediaVideo, "document": InputMediaDocument, "audio": InputMediaAudio, "animation": InputMediaAnimation}
+        media_list = []
+        for item in banner.get("group_items", []):
+            cls = media_cls.get(item["type"])
+            if cls: media_list.append(cls(item["file_id"], caption=item.get("caption") or ""))
+        if media_list:
+            await app.send_media_group(chat_id, media_list)
+        return
+
+    if banner.get("media_type") and banner.get("file_id"):
+        send_func = getattr(app, f"send_{banner['media_type']}")
+        if banner["media_type"] in ("sticker", "video_note"):      # این دو نوع کپشن ندارن
+            await send_func(chat_id, banner["file_id"])
+        elif entities:
+            await send_func(chat_id, banner["file_id"], caption=text, caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
+        else:
+            await send_func(chat_id, banner["file_id"], caption=text)
+        return
+
+    if entities and not is_premium:
+        # اکانت پرمیوم واقعی نداره؛ برای حفظ ایموجی پریمیوم از طریق ربات پنل رله می‌کنیم
+        sent, why = False, ""
+        for attempt in range(2):
+            try:
+                sent = bool(await _relay_banner_via_bot(app, chat_id, text, raw_ents))
+                if sent: break
+                why = "ربات پنل به درخواست اینلاین جوابی نداد (نتیجه‌ی خالی)"
+            except FloodWait:
+                raise
+            except Exception as e:
+                why = f"{type(e).__name__}: {str(e)[:140]}"
+                _bug(f"[TABCHI] رله از طریق ربات پنل شکست خورد (تلاش {attempt + 1}): {e!r}")
+            if attempt == 0: await asyncio.sleep(2)
+        if not sent:
+            await _tabchi_warn(app, chat_id, why)
+            await app.send_message(chat_id, text, parse_mode=enums.ParseMode.DISABLED)
+        return
+
+    if entities:
+        await app.send_message(chat_id, text, entities=entities, parse_mode=enums.ParseMode.DISABLED)
+    else:
+        await app.send_message(chat_id, text)
+
+async def tabchi_sender(app, uid):
+    await asyncio.sleep(3 + (uid % 5))
+    last_sent = {}          # "شماره بنر:چت" -> زمان آخرین ارسال
+    first_pass = True       # بعد از هر ری‌استارت، بنرها فوراً پشت‌سرهم ارسال نشن؛ از همین لحظه شمارش شروع بشه
+    while True:
+        if uid not in running_clients or running_clients[uid] is not app: break
+        try:
+            if getattr(app, "is_connected", True):
+                u = load_user(uid)
+                banners = u.get("tabchi_banners") or {}
+                if first_pass:
+                    for bnum, banner in banners.items():
+                        for cid in (banner.get("targets") or {}): last_sent.setdefault(f"{bnum}:{cid}", time.time())
+                    first_pass = False
+                if u.get("tabchi_status") and has_perm(uid, "p_tabchi"):
+                    antirip = u.get("tabchi_antirip", True)
+                    is_premium = bool(USER_SETTINGS.get(uid, {}).get("is_real_premium", False))
+                    emap = (u.get("premium_emoji_map") or {}) if u.get("premium_emoji_status") else {}
+                    sent_this_tick = set()
+                    for bnum in sorted(banners.keys(), key=lambda x: int(x) if str(x).isdigit() else 0):
+                        banner = banners[bnum]
+                        for chat_id_str, tinfo in list((banner.get("targets") or {}).items()):
+                            try:
+                                interval = int(tinfo["interval"] if isinstance(tinfo, dict) else tinfo)
+                            except Exception:
+                                continue
+                            key = f"{bnum}:{chat_id_str}"
+                            if time.time() - last_sent.get(key, 0) < max(interval, 30): continue
+                            if antirip and chat_id_str in sent_this_tick:
+                                await asyncio.sleep(3)  # ضد ریپ: پله‌ای فرستادن به‌جای هم‌زمان
+                            try:
+                                await _send_tabchi_banner(app, banner, int(chat_id_str), is_premium, emap)
+                                last_sent[key] = time.time()
+                                sent_this_tick.add(chat_id_str)
+                            except FloodWait as e:
+                                await asyncio.sleep(e.value + 1)
+                            except Exception as e:
+                                last_sent[key] = time.time() - max(interval, 30) + 30   # ۳۰ ثانیه‌ی دیگه دوباره تلاش می‌شه
+                                _bug(f"[TABCHI] {uid}: خطا در ارسال بنر {bnum} به {chat_id_str}: {e!r}")
+        except Exception as e:
+            _swallowed(e)
+        await asyncio.sleep(2)
+
 async def background_tasks(app, uid):
     last_clock_time = None
     last_bio_time = None
@@ -895,6 +1169,7 @@ async def background_tasks(app, uid):
             if "monshi_delay" in db_u:
                 settings["monshi_delay"] = db_u["monshi_delay"]
             settings["monshi_entities"] = db_u.get("monshi_entities") or None
+            settings["monshi_media"] = db_u.get("monshi_media") or None
             if "tabchi_status" in db_u:
                 settings["tabchi_status"] = db_u["tabchi_status"]
             if "tabchi_banners" in db_u:
@@ -945,76 +1220,12 @@ async def background_tasks(app, uid):
 
             USER_SETTINGS[uid] = settings
 
-            if settings.get("tabchi_status") and has_perm(uid, "p_tabchi"):
-                banners = settings.get("tabchi_banners", {})
-                antirip = settings.get("tabchi_antirip", True)
-                now_ts = time.time()
-                last_sent_map = settings.setdefault("tabchi_last_sent", {})
-                sent_to_chat_this_tick = set()
-                for bnum in sorted(banners.keys(), key=lambda x: int(x)):
-                    banner = banners[bnum]
-                    for chat_id_str, tinfo in banner.get("targets", {}).items():
-                        interval = tinfo["interval"] if isinstance(tinfo, dict) else tinfo
-                        key = f"{bnum}:{chat_id_str}"
-                        last = last_sent_map.get(key, 0)
-                        if now_ts - last >= interval:
-                            if antirip and chat_id_str in sent_to_chat_this_tick:
-                                await asyncio.sleep(3)  # ضد ریپ: پله‌ای فرستادن به‌جای هم‌زمان
-                            try:
-                                chat_id_int = int(chat_id_str)
-                                if banner.get("mode") == "فور":
-                                    if banner.get("is_group"):
-                                        await app.forward_messages(chat_id_int, banner["source_chat_id"], banner["saved_msg_ids"])
-                                    else:
-                                        await app.forward_messages(chat_id_int, banner["source_chat_id"], banner["source_msg_id"])
-                                else:
-                                    is_premium = settings.get("is_real_premium", False)
-                                    entities = None
-                                    if banner.get("entities"):
-                                        from pyrogram.types import MessageEntity as PyroMessageEntity
-                                        entities = [PyroMessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=e["offset"], length=e["length"], custom_emoji_id=e["custom_emoji_id"]) for e in banner["entities"]]
-                                    if banner.get("is_group"):
-                                        from pyrogram.types import InputMediaPhoto, InputMediaVideo, InputMediaDocument, InputMediaAudio, InputMediaAnimation
-                                        media_cls = {"photo": InputMediaPhoto, "video": InputMediaVideo, "document": InputMediaDocument, "audio": InputMediaAudio, "animation": InputMediaAnimation}
-                                        media_list = []
-                                        for item in banner.get("group_items", []):
-                                            cls = media_cls.get(item["type"])
-                                            if cls: media_list.append(cls(item["file_id"], caption=item.get("caption") or ""))
-                                        if media_list:
-                                            await app.send_media_group(chat_id_int, media_list)
-                                    elif banner.get("media_type") and banner.get("file_id"):
-                                        send_func = getattr(app, f"send_{banner['media_type']}")
-                                        if entities:
-                                            await send_func(chat_id_int, banner["file_id"], caption=banner.get("text", ""), caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
-                                        else:
-                                            await send_func(chat_id_int, banner["file_id"], caption=banner.get("text", ""))
-                                    elif entities and not is_premium:
-                                        # اکانت پرمیوم واقعی نداره؛ برای اینکه ایموجی پریمیوم درست نمایش داده بشه، از طریق ربات پنل رله می‌کنیم
-                                        try:
-                                            ent_str = "~".join(f"{e['offset']},{e['length']},{e['custom_emoji_id']}" for e in banner["entities"])
-                                            results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"raw_ent|{ent_str}|{banner.get('text', '')}")
-                                            if results.results:
-                                                await app.send_inline_bot_result(chat_id_int, results.query_id, results.results[0].id)
-                                        except Exception:
-                                            await app.send_message(chat_id_int, banner.get("text", ""))
-                                    else:
-                                        if entities:
-                                            await app.send_message(chat_id_int, banner.get("text", ""), entities=entities, parse_mode=enums.ParseMode.DISABLED)
-                                        else:
-                                            await app.send_message(chat_id_int, banner.get("text", ""))
-                                last_sent_map[key] = now_ts
-                                sent_to_chat_this_tick.add(chat_id_str)
-                            except FloodWait as e:
-                                await asyncio.sleep(e.value)
-                            except Exception as e:
-                                _bug(f"[DEBUG] خطا در ارسال بنر {bnum} به {chat_id_str}: {e}")
-
             current_time = time.time()
         except Exception as _swl: _swallowed(_swl)
         await asyncio.sleep(1)
 
-# ───────────── دانلودر اینستاگرام / یوتیوب / تیک‌تاک (yt-dlp؛ بدون ربات تلگرامی) ─────────────
-SOCIAL_URL_RE = re.compile(r'(?<![\w.@-])(?:https?://)?(?:[\w-]+\.)?(?:tiktok\.com|instagram\.com|instagr\.am|youtube\.com|youtu\.be)/[^\s<>"\']+', re.I)
+# ───────────── دانلودر اینستاگرام / یوتیوب / تیک‌تاک / پینترست (yt-dlp؛ بدون ربات تلگرامی) ─────────────
+SOCIAL_URL_RE = re.compile(r'(?<![\w.@-])(?:https?://)?(?:[\w-]+\.)?(?:tiktok\.com|instagram\.com|instagr\.am|youtube\.com|youtu\.be|pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?|pin\.it)/[^\s<>"\']+', re.I)
 _VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v")
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 _AUDIO_EXTS = (".m4a", ".mp3", ".ogg", ".opus", ".aac")
@@ -1028,6 +1239,7 @@ def _social_platform(url):
     if "tiktok.com" in u: return "TikTok"
     if "instagram.com" in u or "instagr.am" in u: return "Instagram"
     if "youtube.com" in u or "youtu.be" in u: return "YouTube"
+    if re.search(r"(?:^|//|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?/", u) or re.search(r"(?:^|//)pin\.it/", u): return "Pinterest"
     return None
 
 
@@ -1051,11 +1263,7 @@ def _social_extract_url(message):
 
 def _ig_cookie_source():
     """کوکی اینستاگرام (فرمت Netscape / cookies.txt) از اکانت دوم. اولویت:
-    ۱) IG_COOKIES_FILE = مسیر فایل   ۲) IG_COOKIES_B64 = محتوای فایل به‌صورت base64   ۳) ig_cookies.txt کنار core_bot.py"""
-    p = IG_COOKIES_FILE.strip()
-    if p and os.path.isfile(p): return ("file", p)
-    b64 = "".join(IG_COOKIES_B64.split())
-    if b64: return ("b64", b64)
+    فایل ig_cookies.txt کنار core_bot.py"""
     local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ig_cookies.txt")
     if os.path.isfile(local): return ("file", local)
     return None
@@ -1072,6 +1280,7 @@ def _prepare_ig_cookies(workdir):
         else:
             import base64
             with open(dst, "wb") as f: f.write(base64.b64decode(src[1]))
+        _fix_cookie_header(dst)
         try: os.chmod(dst, 0o600)
         except Exception as _swl: _swallowed(_swl)
         return dst
@@ -1082,14 +1291,10 @@ def _prepare_ig_cookies(workdir):
 
 def _prepare_yt_cookies(workdir):
     """کوکی یوتیوب (Netscape / cookies.txt) برای رد شدن از «Sign in to confirm you're not a bot» بدون پروکسی. اولویت:
-    ۱) YT_COOKIES_FILE ۲) YT_COOKIES_B64 ۳) yt_cookies.txt کنار core_bot.py"""
+    فایل yt_cookies.txt (یا youtube_cookies.txt / cookies.txt) کنار core_bot.py"""
     src = None
-    p = YT_COOKIES_FILE.strip()
-    b64 = "".join(YT_COOKIES_B64.split())
     local = _yt_local_cookie_file()
-    if p and os.path.isfile(p): src = ("file", p)
-    elif b64: src = ("b64", b64)
-    elif local: src = ("file", local)
+    if local: src = ("file", local)
     if not src: return None
     dst = os.path.join(workdir, "yt_cookies.txt")
     try:
@@ -1264,6 +1469,63 @@ def _ytdlp_base_opts(platform, workdir):
     return opts
 
 
+_FFM_LOCK = threading.Lock()
+
+def _ensure_ffmpeg():
+    """اگه ffmpeg روی سرور نیست، خودش کنار پروژه (پوشه‌ی .runtime) نصبش می‌کنه و به PATH اضافه می‌کنه (بدون نیاز به ترمینال).
+    روش ۱: باینری استاتیک؛ روش ۲ (اگه دانلود مستقیم نشد): پکیج pip به اسم imageio-ffmpeg. هر خطایی بی‌صدا رد می‌شه."""
+    try:
+        if shutil.which("ffmpeg"): return
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".runtime")
+        exe = os.path.join(base, "ffmpeg")
+        if os.path.isfile(exe):
+            os.environ["PATH"] = base + os.pathsep + os.environ.get("PATH", "")
+            return
+        import platform as _pf, io, tarfile, sys as _sys
+        if _pf.system() != "Linux": return
+        with _FFM_LOCK:
+            if shutil.which("ffmpeg"): return
+            os.makedirs(base, exist_ok=True)
+            def _ok():
+                try: return subprocess.run([exe, "-version"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL).returncode == 0
+                except Exception: return False
+            arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(_pf.machine().lower())
+            if arch:
+                try:
+                    r = requests.get(f"https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-{arch}-static.tar.xz",
+                                     headers={"User-Agent": _BROWSER_UA}, timeout=400)
+                    r.raise_for_status()
+                    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:xz") as tf:
+                        for m in tf.getmembers():
+                            nm = os.path.basename(m.name)
+                            if m.isfile() and nm in ("ffmpeg", "ffprobe"):
+                                with open(os.path.join(base, nm), "wb") as f: f.write(tf.extractfile(m).read())
+                                os.chmod(os.path.join(base, nm), 0o755)
+                except Exception as _swl: _swallowed(_swl)
+            if not (os.path.isfile(exe) and _ok()):
+                try:
+                    import glob
+                    lib = os.path.join(base, "pylib")
+                    for extra in ([], ["--break-system-packages"]):
+                        r = subprocess.run([_sys.executable, "-m", "pip", "install", "--no-input", "--quiet", "--target", lib, "imageio-ffmpeg"] + extra,
+                                           capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+                        if r.returncode == 0: break
+                    bins = glob.glob(os.path.join(lib, "imageio_ffmpeg", "binaries", "ffmpeg*"))
+                    if bins:
+                        shutil.copyfile(bins[0], exe); os.chmod(exe, 0o755)
+                except Exception as _swl: _swallowed(_swl)
+            if os.path.isfile(exe) and _ok():
+                os.environ["PATH"] = base + os.pathsep + os.environ.get("PATH", "")
+            elif os.path.isfile(exe):
+                try: os.remove(exe)
+                except Exception as _swl: _swallowed(_swl)
+    except Exception as _swl:
+        _swallowed(_swl)
+
+try: threading.Thread(target=_ensure_ffmpeg, daemon=True, name="ensure-ffmpeg").start()   # توی پس‌زمینه؛ ربات منتظرش نمی‌مونه
+except Exception as _swl: _swallowed(_swl)
+
+
 _JSRT_LOCK = threading.Lock()
 _JSRT_TRIED = [0.0]
 
@@ -1328,10 +1590,120 @@ def _tikwm_download(url, workdir):
     return {"title": d.get("title")}, [path]
 
 
+def _pin_pick_image(d):
+    """بهترین (بزرگ‌ترین) عکس از دیکشنری images پینترست."""
+    imgs = (d or {}).get("images") or {}
+    for k in ("orig", "originals", "1200x", "736x", "564x", "474x"):
+        u = (imgs.get(k) or {}).get("url")
+        if u: return u
+    best = None
+    for v in imgs.values():
+        if isinstance(v, dict) and v.get("url") and (best is None or (v.get("width") or 0) > (best.get("width") or 0)): best = v
+    return best["url"] if best else None
+
+
+def _pin_pick_video(d):
+    """بهترین ویدیوی mp4 از video_list پینترست (اولویت: بیشترین عرض)؛ اگه فقط HLS بود None."""
+    vl = ((d or {}).get("videos") or {}).get("video_list") or {}
+    best = None
+    for k, v in vl.items():
+        if not isinstance(v, dict): continue
+        u = v.get("url") or ""
+        if not u.split("?")[0].lower().endswith(".mp4"): continue
+        if best is None or (v.get("width") or 0) > (best.get("width") or 0): best = v
+    return best["url"] if best else None
+
+
+def _pin_save(cands, code, workdir, idx=1):
+    """اولین لینکِ قابل‌دانلود از cands رو توی workdir ذخیره می‌کنه؛ خروجی: مسیر فایل یا None."""
+    h = {"User-Agent": _BROWSER_UA, "Referer": "https://www.pinterest.com/"}
+    for u in cands:
+        if not u: continue
+        try:
+            with requests.get(u, headers=h, stream=True, timeout=60) as r:
+                if r.status_code != 200: continue
+                low = u.lower().split("?")[0]
+                ext = next((e for e in (".mp4", ".png", ".gif", ".webp") if low.endswith(e)), ".jpg")
+                path = os.path.join(workdir, f"{idx:03d}_{code}{ext}")
+                total = 0
+                with open(path, "wb") as f:
+                    for chunk in r.iter_content(1 << 20):
+                        total += len(chunk)
+                        if total > DL_MAX_BYTES: raise RuntimeError("حجم فایل بیشتر از حد مجاز است.")
+                        f.write(chunk)
+            if os.path.getsize(path) > 1500: return path
+            os.remove(path)
+        except Exception as e:
+            _bug(f"[DL] Pinterest media دانلود نشد: {e!r}")
+    return None
+
+
+def _pinterest_download(url, workdir):
+    """(blocking) پینترست: عکس/ویدیو/اسلاید پین. چون yt-dlp فقط پین‌های ویدیویی رو می‌گیره، اینجا عکس‌ها هم پشتیبانی می‌شن.
+    ترتیب: ۱) API وب پینترست ۲) متاتگ‌ها/JSON داخل صفحه. خروجی: (info, [مسیر فایل‌ها])"""
+    h = {"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"}
+    r = requests.get(url, headers=h, timeout=25, allow_redirects=True)   # لینک کوتاه pin.it هم همین‌جا باز می‌شه
+    final = r.url or url
+    page = r.text if r.status_code == 200 else ""
+    m = re.search(r"/pin/(?:[^/?#]*--)?(\d+)", final)
+    pid = m.group(1) if m else None
+    if not pid: raise RuntimeError("لینک پین پینترست معتبر نیست.")
+    title, files = "", []
+
+    # ۱) API وب (بدون لاگین برای پین‌های عمومی کار می‌کنه)
+    try:
+        data = json.dumps({"options": {"id": pid, "field_set_key": "detailed", "noCache": True}, "context": {}}, separators=(",", ":"))
+        j = requests.get("https://www.pinterest.com/resource/PinResource/get/",
+                         params={"source_url": f"/pin/{pid}/", "data": data},
+                         headers={**h, "X-Requested-With": "XMLHttpRequest", "X-Pinterest-AppState": "active",
+                                  "Referer": f"https://www.pinterest.com/pin/{pid}/"}, timeout=25).json()
+        d = (j.get("resource_response") or {}).get("data") or {}
+        title = (d.get("title") or d.get("grid_title") or d.get("description") or "").strip()
+        vid = _pin_pick_video(d)
+        if vid:
+            p = _pin_save([vid], pid, workdir)
+            if p: files.append(p)
+        if not files:
+            slots = (d.get("carousel_data") or {}).get("carousel_slots") or []
+            if slots:
+                for i, sl in enumerate(slots[:10], 1):
+                    p = _pin_save([_pin_pick_image(sl)], pid, workdir, i)
+                    if p: files.append(p)
+            else:
+                p = _pin_save([_pin_pick_image(d)], pid, workdir)
+                if p: files.append(p)
+    except Exception as e:
+        _bug(f"[DL] Pinterest API: {e!r}")
+    if files: return {"title": title}, files
+
+    # ۲) صفحه‌ی خودِ پین
+    if page:
+        vids = [html.unescape(x).replace("\\u002F", "/").replace("\\/", "/") for x in re.findall(r'"(?:contentUrl|url)"\s*:\s*"(https:[^"]+?\.mp4[^"]*)"', page)]
+        mv = re.search(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="([^"]+)"', page)
+        if mv: vids.insert(0, html.unescape(mv.group(1)))
+        vids = [v for v in vids if v.split("?")[0].lower().endswith(".mp4")]
+        if vids:
+            p = _pin_save(vids[:3], pid, workdir)
+            if p: files.append(p)
+        if not files:
+            imgs = [html.unescape(x) for x in re.findall(r'"orig"\s*:\s*\{[^}]*?"url"\s*:\s*"([^"]+)"', page)]
+            mi = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', page)
+            if mi:
+                u = html.unescape(mi.group(1))
+                imgs.append(re.sub(r"/(?:\d+x\d*|\d+x)/", "/originals/", u)); imgs.append(u)
+            p = _pin_save(imgs[:4], pid, workdir)
+            if p: files.append(p)
+        if not title:
+            mt = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', page)
+            if mt: title = html.unescape(mt.group(1)).strip()
+    if files: return {"title": title}, files
+    raise RuntimeError("این پین قابل دانلود نیست (خصوصیه یا حذف شده).")
+
+
 _DL_GATE = threading.Semaphore(2)          # حداکثر ۲ دانلود هم‌زمان در کل سرور
 _DL_LAST = {}                              # آخرین زمان درخواست هر پلتفرم
 _DL_LAST_LOCK = threading.Lock()
-_DL_MIN_GAP = {"Instagram": 8.0, "YouTube": 4.0, "TikTok": 3.0, "SoundCloud": 2.0}
+_DL_MIN_GAP = {"Instagram": 8.0, "YouTube": 4.0, "TikTok": 3.0, "Pinterest": 3.0, "SoundCloud": 2.0}
 
 def _dl_pace(platform):
     """بین درخواست‌های پشت‌سرهم هر پلتفرم فاصله می‌اندازد تا IP سرور محدود (rate-limit) نشود."""
@@ -1407,6 +1779,13 @@ def _download_social_once(url, platform, workdir):
         try: return _tikwm_download(url, workdir)
         except Exception as e:
             pass
+    if platform == "Pinterest":
+        for f in os.listdir(workdir):   # بقایای دانلود نیمه‌کاره‌ی yt-dlp
+            try: os.remove(os.path.join(workdir, f))
+            except Exception as _swl: _swallowed(_swl)
+        try: return _pinterest_download(url, workdir)
+        except Exception as e:
+            last_err = e
     raise last_err or RuntimeError("دانلود ناموفق بود.")
 
 
@@ -1416,7 +1795,7 @@ def _dl_error_text(platform, err):
     if platform == "Instagram" and any(k in t for k in ("login", "log in", "cookie", "rate-limit", "empty media", "checkpoint", "private", "restricted")):
         return "اینستاگرام این پست رو بدون لاگین نمی‌ده؛ کوکی اکانت دوم تنظیم نشده یا منقضی شده (یا پست خصوصیه)."
     if "not a bot" in t or "sign in to confirm" in t:
-        return "یوتیوب IP سرور رو مشکوک دونسته؛ برای رفعش کوکی یوتیوب (YT_COOKIES_B64) یا پروکسی (DL_PROXY) لازمه."
+        return "یوتیوب IP سرور رو مشکوک دونسته؛ برای رفعش فایل کوکی یوتیوب (yt_cookies.txt کنار core_bot.py) لازمه."
     if "requested format is not available" in t or "n challenge" in t:
         return "فرمت مناسب پیدا نشد؛ yt-dlp رو آپدیت کن و روی سرور JS runtime (deno/node) نصب باشه. برای بررسی کوکی و runtime دستور `.کوکی` رو بزن."
     if "429" in t or "too many requests" in t or "rate" in t and "limit" in t:
@@ -1425,7 +1804,7 @@ def _dl_error_text(platform, err):
     if any(k in t for k in ("unavailable", "removed", "not available", "does not exist", "deleted")):
         return "ویدیو در دسترس نیست یا حذف شده."
     if "unsupported url" in t: return "این لینک پشتیبانی نمی‌شود."
-    if "ip address is blocked" in t or "blocked" in t: return "IP سرور توسط پلتفرم بلاک شده؛ پروکسی (DL_PROXY) لازمه."
+    if "ip address is blocked" in t or "blocked" in t: return "IP سرور توسط پلتفرم بلاک شده؛ برای یوتیوب فایل کوکی (yt_cookies.txt کنار core_bot.py) بذار یا IP سرور رو عوض کن."
     return raw[:180] or "دانلود ناموفق بود."
 
 
@@ -1460,7 +1839,7 @@ def _video_meta(path, info=None):
 # اسپاتیفای فایل قابل‌دانلود نمی‌ده؛ پس مشخصات آهنگ (اسم/خواننده/مدت) از اسپاتیفای خونده می‌شه و بهترین نسخه‌ی مشابه از یوتیوب/ساندکلاد دانلود می‌شه.
 # برای اضافه‌کردن پلتفرم جدید: ۱) regex لینکش رو به MUSIC_URL_RE اضافه کن ۲) توی _music_platform تشخیصش بده
 # ۳) یه تابع مثل _spotify_fetch بنویس که {"kind","name","tracks":[{"title","artist","duration","cover"}]} برگردونه و توی _music_fetch_meta صدا بزن.
-MUSIC_URL_RE = re.compile(r'(?:https?://)?(?:open\.spotify\.com|play\.spotify\.com|spotify\.link|music\.apple\.com|itunes\.apple\.com|(?:www\.|m\.|on\.)?soundcloud\.com|snd\.sc)/[^\s<>"\']+|spotify:(?:track|playlist|album):[A-Za-z0-9]{22}', re.I)
+MUSIC_URL_RE = re.compile(r'(?:https?://)?(?:open\.spotify\.com|play\.spotify\.com|spotify\.link|music\.apple\.com|itunes\.apple\.com|music\.youtube\.com|(?:www\.|m\.|on\.)?soundcloud\.com|snd\.sc)/[^\s<>"\']+|spotify:(?:track|playlist|album):[A-Za-z0-9]{22}', re.I)
 _SP_ID_RE = re.compile(r'(?:open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?|play\.spotify\.com/|spotify:)(track|playlist|album)[/:]([A-Za-z0-9]{22})', re.I)
 MUSIC_MAX_BYTES = 80 * 1024 * 1024
 _MUSIC_BAD_WORDS = ("live", "remix", "cover", "karaoke", "slowed", "sped up", "speed up", "reverb", "8d", "nightcore", "instrumental", "mashup", "reaction", "tutorial")
@@ -1476,6 +1855,7 @@ def _music_platform(url):
     if "spotify" in u: return "Spotify"
     if "soundcloud.com" in u or "snd.sc" in u: return "SoundCloud"
     if "music.apple.com" in u or "itunes.apple.com" in u: return "Apple Music"
+    if "music.youtube.com" in u: return "YouTube Music"
     return None
 
 
@@ -1635,6 +2015,7 @@ def _music_fetch_meta(url, platform):
     if platform == "Spotify": return _spotify_fetch(url)
     if platform == "SoundCloud": return _soundcloud_fetch(url)
     if platform == "Apple Music": return _apple_fetch(url)
+    if platform == "YouTube Music": return _ytdlp_music_fetch(url, "YouTube Music")
     raise _MusicError("این پلتفرم هنوز پشتیبانی نمی‌شه.")
 
 
@@ -1756,26 +2137,54 @@ def _odesli_links(url):
     return _songlink_page_links(url)
 
 def _soundcloud_fetch(url):
-    """ساندکلاد: آهنگ تکی یا پلی‌لیست (set). هر آهنگ لینک خودش رو داره و مستقیم از خود ساندکلاد دانلود می‌شه (بدون سرچ)."""
+    return _ytdlp_music_fetch(url, "SoundCloud")
+
+
+def _ytdlp_music_fetch(url, platform):
+    """ساندکلاد / یوتیوب موزیک: آهنگ تکی یا پلی‌لیست. هر آهنگ لینک خودش رو داره و مستقیم از خود همون پلتفرم دانلود می‌شه (بدون سرچ).
+    اسم/خواننده/کاور واقعی هر آهنگ موقع دانلود از خودِ اطلاعات پلتفرم جایگزین می‌شه (لیست‌ها معمولاً این فیلدها رو کامل نمی‌دن)."""
     import yt_dlp
-    if "on.soundcloud.com" in url.lower() or "snd.sc" in url.lower():   # لینک کوتاه
+    sc = platform == "SoundCloud"
+    if sc and ("on.soundcloud.com" in url.lower() or "snd.sc" in url.lower()):   # لینک کوتاه
         try: url = requests.get(url, headers={"User-Agent": _BROWSER_UA}, timeout=20, allow_redirects=True).url
         except Exception as _swl: _swallowed(_swl)
+    # آهنگ تکی: یوتیوب برای تک‌ویدیو «کل اطلاعات + انتخاب فرمت» رو هم حساب می‌کنه و اگه فرمت صوتی همون لحظه پیدا نشه خطا می‌ده
+    # (توی پلی‌لیست extract_flat این مرحله رو رد می‌کنه؛ برای همین فقط آهنگ تکی خراب بود). اینجا فقط مشخصات لازمه نه فرمت.
+    m_vid = None if sc else re.search(r"[?&]v=([\w-]{11})", url)
     opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True,
-            "socket_timeout": 25, "playlistend": MUSIC_PLAYLIST_MAX + 1}
-    if DL_PROXY.strip() and DL_PROXY_ALL: opts["proxy"] = DL_PROXY.strip()
+            "socket_timeout": 25, "playlistend": MUSIC_PLAYLIST_MAX + 1, "ignore_no_formats_error": True}
+    wd = None
+    if not sc:
+        opts["noplaylist"] = bool(m_vid)   # لینک آهنگِ داخل رادیو/میکس (watch?v=...&list=...) فقط همان یک آهنگ
+        try:
+            wd = tempfile.mkdtemp(prefix="ytm_")
+            ck = _prepare_yt_cookies(wd)
+            if ck: opts["cookiefile"] = ck
+        except Exception as _swl: _swallowed(_swl)
+    if DL_PROXY.strip() and (DL_PROXY_ALL or not sc): opts["proxy"] = DL_PROXY.strip()
     try:
         with yt_dlp.YoutubeDL(opts) as ydl: info = ydl.extract_info(url, download=False)
     except Exception as e:
-        raise _MusicError(f"خواندن لینک ساندکلاد ناموفق بود: {_dl_error_text('SoundCloud', e)}")
+        if m_vid:   # آهنگ تکی: مشخصات واقعی (اسم/خواننده/کاور) موقع دانلود از خودِ ویدیو جایگزین می‌شه؛ پس با شناسه‌ی ویدیو ادامه بده
+            _bug(f"[DL] {platform} خواندن مشخصات آهنگ تکی ناموفق بود؛ مستقیم با شناسه دانلود می‌شه: {e!r}")
+            info = {"id": m_vid.group(1), "webpage_url": f"https://www.youtube.com/watch?v={m_vid.group(1)}"}
+        else:
+            raise _MusicError(f"خواندن لینک {platform} ناموفق بود: {_dl_error_text('SoundCloud' if sc else 'YouTube', e)}")
+    finally:
+        if wd: shutil.rmtree(wd, ignore_errors=True)
     def cover(e):
-        th = e.get("thumbnails") or []
-        return (th[-1].get("url") if th and isinstance(th[-1], dict) else None) or e.get("thumbnail")
+        th = [z for z in (e.get("thumbnails") or []) if isinstance(z, dict) and z.get("url")]
+        if th: return max(th, key=lambda z: (z.get("width") or 0) * (z.get("height") or 0))["url"]
+        return e.get("thumbnail")
     def mk(e, fallback_url=None):
         u = e.get("webpage_url") or e.get("url") or fallback_url
+        if not sc and (not u or not str(u).startswith("http")) and e.get("id"): u = "https://www.youtube.com/watch?v=" + e["id"]
         if not u or not str(u).startswith("http"): return None
-        return {"title": (e.get("title") or "SoundCloud").strip(), "artist": (e.get("uploader") or e.get("artist") or "").strip(),
-                "duration": int(e.get("duration") or 0), "cover": cover(e), "url": u, "id": None}
+        if not sc: u = u.replace("music.youtube.com", "www.youtube.com")
+        art = (e.get("artist") or e.get("uploader") or e.get("channel") or "").strip()
+        art = re.sub(r"\s*-\s*Topic$", "", art)
+        return {"title": (e.get("track") or e.get("title") or "").strip() or ("SoundCloud" if sc else "YouTube Music"), "artist": art,
+                "duration": int(e.get("duration") or 0), "cover": cover(e), "url": u, "id": None, "src": "SoundCloud" if sc else "YouTube"}
     info = info or {}
     ents = [e for e in (info.get("entries") or []) if e]
     if ents:
@@ -1783,16 +2192,32 @@ def _soundcloud_fetch(url):
         kind = "playlist"
     else:
         t = mk(info, url); tracks = [t] if t else []; kind = "track"
-    if not tracks: raise _MusicError("آهنگی توی این لینک ساندکلاد پیدا نشد (ممکنه خصوصی باشه).")
-    return {"platform": "SoundCloud", "kind": kind, "name": (info.get("title") or "SoundCloud").strip(), "tracks": tracks}
+    if not tracks: raise _MusicError(f"آهنگی توی این لینک {platform} پیدا نشد (ممکنه خصوصی باشه).")
+    return {"platform": platform, "kind": kind, "name": (info.get("title") or platform).strip(), "tracks": tracks}
 
 
 def _music_download_direct(tr, workdir):
-    """(blocking) دانلود مستقیم از لینک خودِ آهنگ (ساندکلاد). خروجی: مسیر فایل صوتی."""
+    """(blocking) دانلود مستقیم از لینک خودِ آهنگ (ساندکلاد / یوتیوب موزیک). خروجی: مسیر فایل صوتی.
+    اسم، خواننده، مدت و کاور واقعی از اطلاعاتی که موقع دانلود از خود پلتفرم گرفته شده جایگزین می‌شه."""
+    src = tr.get("src") or "SoundCloud"
     with _DL_GATE:
-        _dl_pace("SoundCloud")
+        _dl_pace(src)
         sub = tempfile.mkdtemp(dir=workdir, prefix="d_")
-        return _music_to_mp3(_music_download_url(tr["url"], "SoundCloud", sub))
+        inf = {}
+        path = _music_to_mp3(_music_download_url(tr["url"], src, sub, inf))
+    try:
+        if inf:
+            t = (inf.get("track") or inf.get("title") or "").strip()
+            a = (inf.get("artist") or ", ".join(inf.get("artists") or []) or inf.get("uploader") or inf.get("channel") or "").strip()
+            a = re.sub(r"\s*-\s*Topic$", "", a)
+            if t: tr["title"] = t
+            if a: tr["artist"] = a
+            if inf.get("duration"): tr["duration"] = int(inf["duration"])
+            th = [z for z in (inf.get("thumbnails") or []) if isinstance(z, dict) and z.get("url")]
+            c = max(th, key=lambda z: (z.get("width") or 0) * (z.get("height") or 0))["url"] if th else inf.get("thumbnail")
+            if c: tr["cover"] = c
+    except Exception as _swl: _swallowed(_swl)
+    return path
 
 
 def _music_tokens(txt):
@@ -1852,7 +2277,7 @@ def _music_search(prefix, query, proxy, cookiefile=None):
     return out
 
 
-def _music_download_url(url, src, workdir):
+def _music_download_url(url, src, workdir, info_out=None):
     import yt_dlp
     opts = _ytdlp_base_opts("YouTube" if src == "YouTube" else src, workdir)
     opts.update({"format": "bestaudio[ext=m4a]/bestaudio/best", "noplaylist": True, "max_filesize": MUSIC_MAX_BYTES})
@@ -1860,7 +2285,8 @@ def _music_download_url(url, src, workdir):
         yck = _prepare_yt_cookies(workdir)
         if yck: opts["cookiefile"] = yck
     with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.extract_info(url, download=True)
+        _inf = ydl.extract_info(url, download=True)
+    if info_out is not None and isinstance(_inf, dict): info_out.update(_inf)
     exts = _AUDIO_EXTS + (".webm", ".mp4", ".mkv")
     files = [os.path.join(workdir, n) for n in sorted(os.listdir(workdir))
              if n.lower().endswith(exts) and os.path.getsize(os.path.join(workdir, n)) > 0]
@@ -1890,7 +2316,7 @@ def _audio_duration(path):
         _swallowed(_swl); return 0
 
 
-def _music_cover(url, workdir):
+def _music_cover(url, workdir, size=320, name="cover.jpg"):
     """کاور اسپاتیفای → تامبنیل jpg کوچیک برای آهنگ تلگرام (اگه نشد None)."""
     if not url: return None
     try:
@@ -1899,12 +2325,57 @@ def _music_cover(url, workdir):
         r = requests.get(url, headers={"User-Agent": _BROWSER_UA}, timeout=15)
         if r.status_code != 200 or len(r.content) < 1000: return None
         im = Image.open(io.BytesIO(r.content)).convert("RGB")
-        im.thumbnail((320, 320))
-        p = os.path.join(workdir, "cover.jpg")
+        im.thumbnail((size, size))
+        p = os.path.join(workdir, name)
         im.save(p, "JPEG", quality=85)
         return p
     except Exception as _swl:
         _swallowed(_swl); return None
+
+
+def _music_finalize(path, tr, cover_path=None):
+    """فایل صوتی رو برای ذخیره توی «موزیک‌های گوشی» آماده می‌کنه: تگ‌های واقعی (اسم، خواننده، کاور) داخل خودِ فایل نوشته می‌شه
+    و اسم فایل «Artist - Title» می‌شه (قبلاً اسم عددیِ yt-dlp بود و تگی نداشت). اگه ffmpeg نبود یا شکست خورد، فقط اسم فایل عوض می‌شه."""
+    try:
+        title = (tr.get("title") or "").strip(); artist = (tr.get("artist") or "").strip()
+        if not title: return path
+        ext = os.path.splitext(path)[1].lower() or ".mp3"
+        base = f"{artist} - {title}" if artist else title
+        base = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", base)
+        base = re.sub(r"\s+", " ", base).strip(" .")[:110] or "music"
+        out = os.path.join(os.path.dirname(path), base + ext)
+        if out == path: return path
+        done = False
+        if shutil.which("ffmpeg") and ext in (".mp3", ".m4a"):
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path]
+            use_cov = bool(cover_path and os.path.isfile(cover_path))
+            if use_cov: cmd += ["-i", cover_path]
+            cmd += ["-map", "0:a"] + (["-map", "1:v"] if use_cov else []) + ["-map_metadata", "-1", "-c", "copy"]
+            if ext == ".mp3":
+                cmd += ["-id3v2_version", "3"]
+                if use_cov: cmd += ["-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]
+            elif use_cov:
+                cmd += ["-disposition:v:0", "attached_pic"]
+            cmd += ["-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}", out]
+            try:
+                subprocess.run(cmd, timeout=120, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+                done = os.path.exists(out) and os.path.getsize(out) > 0
+            except Exception as _swl:
+                _swallowed(_swl)
+                if use_cov:   # بدون کاور هم تلاش کن (بعضی فایل‌ها کاور رو قبول نمی‌کنن)
+                    try:
+                        c2 = ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-map", "0:a", "-map_metadata", "-1", "-c", "copy"] + (["-id3v2_version", "3"] if ext == ".mp3" else []) + \
+                             ["-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}", out]
+                        subprocess.run(c2, timeout=120, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+                        done = os.path.exists(out) and os.path.getsize(out) > 0
+                    except Exception as _swl2: _swallowed(_swl2)
+        if not done:
+            shutil.copyfile(path, out)
+        try: os.remove(path)
+        except Exception as _swl: _swallowed(_swl)
+        return out
+    except Exception as _swl:
+        _swallowed(_swl); return path
 
 
 def _yt_blocked(err):
@@ -1988,7 +2459,7 @@ def _music_download_track(tr, workdir):
 def _music_error_text(err):
     if isinstance(err, _MusicError): return str(err)
     if _yt_blocked(err):
-        return "یوتیوب IP سرور رو مشکوک دونسته و ساندکلاد هم نسخه‌ی مناسبی نداشت؛ برای رفعش کوکی یوتیوب (YT_COOKIES_B64) یا پروکسی (DL_PROXY) لازمه."
+        return "یوتیوب IP سرور رو مشکوک دونسته و ساندکلاد هم نسخه‌ی مناسبی نداشت؛ برای رفعش فایل کوکی یوتیوب (yt_cookies.txt کنار core_bot.py) لازمه."
     return _dl_error_text("YouTube", err)
 
 
@@ -1999,10 +2470,8 @@ def _yt_cookie_check():
     work = _tf.mkdtemp(prefix="ckt_")
     try:
         # ۱) فایل کوکی
-        p = YT_COOKIES_FILE.strip(); b64 = "".join(YT_COOKIES_B64.split()); local = _yt_local_cookie_file()
-        if p and os.path.isfile(p): L.append(f"📄 فایل کوکی: `{p}` (از YT_COOKIES_FILE)")
-        elif b64: L.append("📄 کوکی از متغیر YT_COOKIES_B64 خوانده می‌شه")
-        elif local: L.append(f"📄 فایل کوکی پیدا شد: `{os.path.basename(local)}`")
+        local = _yt_local_cookie_file()
+        if local: L.append(f"📄 فایل کوکی پیدا شد: `{os.path.basename(local)}`")
         else:
             names = "، ".join(f"`{n}`" for n in _YT_COOKIE_NAMES[:4])
             return "❌ فایل کوکی پیدا نشد.\nفایل رو دقیقاً کنار `core_bot.py` با یکی از این اسم‌ها بذار: " + names + "\n(بعد از گذاشتنش ربات رو ریستارت کن)."
@@ -2043,6 +2512,7 @@ def _yt_cookie_check():
             ejs = "نصب‌شده"
         except Exception: ejs = "نصب نیست (از گیت‌هاب گرفته می‌شه)"
         L.append(f"🧩 yt-dlp {yt_dlp.version.__version__} | JS runtime: " + (", ".join(rts) if rts else "❌ هیچ‌کدوم نصب نیست") + f" | yt-dlp-ejs: {ejs}")
+        L.append("🎬 ffmpeg: " + ("نصب است" if shutil.which("ffmpeg") else "❌ نصب نیست (تگ و کاور آهنگ‌ها و ادغام ویدیو کار نمی‌کند؛ چند دقیقه بعد از اجرای ربات دوباره تست کن)"))
         # ۴) تست زنده: لاگین بودن (فید تاریخچه فقط با اکانت لاگین‌شده باز می‌شه)
         o = {"quiet": True, "no_warnings": True, "extract_flat": True, "playlistend": 1, "cookiefile": ck, "socket_timeout": 25}
         try:
@@ -2072,6 +2542,72 @@ def _yt_cookie_check():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _ig_cookie_check():
+    """(blocking) گزارش سلامت کوکی اینستاگرام (اکانت دوم). مقدار کوکی‌ها هیچ‌جا نشون داده نمی‌شه."""
+    import tempfile as _tf
+    L = []
+    work = _tf.mkdtemp(prefix="ckti_")
+    try:
+        src = _ig_cookie_source()
+        if not src:
+            return "❌ فایل کوکی پیدا نشد.\nفایل رو با اسم `ig_cookies.txt` کنار `core_bot.py` بذار و بعدش ربات رو ریستارت کن."
+        L.append(f"📄 فایل کوکی: `{os.path.basename(src[1])}`")
+        ck = _prepare_ig_cookies(work)
+        if not ck: return "\n".join(L + ["❌ فایل کوکی خوانده نشد (خالیه یا خرابه)."])
+        rows = []
+        with open(ck, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("#HttpOnly_"): line = line[len("#HttpOnly_"):]
+                elif not line or line.startswith("#"): continue
+                part = line.split("\t")
+                if len(part) >= 7: rows.append(part)
+        ig = [r for r in rows if "instagram.com" in r[0]]
+        L.append(f"🍪 تعداد کوکی: {len(rows)} (مربوط به اینستاگرام: {len(ig)})")
+        if not ig:
+            return "\n".join(L + ["❌ هیچ کوکی‌ای برای instagram.com توی فایل نیست؛ احتمالاً کوکی سایت دیگه‌ای export شده."])
+        names = {r[5]: r for r in ig}
+        need = ("sessionid", "ds_user_id", "csrftoken")
+        key = [n for n in need if n in names]
+        miss = [n for n in need if n not in names]
+        L.append(f"🔑 کوکی‌های لاگین: {len(key)} از {len(need)}" + (f" — کم‌شده: {', '.join(miss)}" if miss else ""))
+        if "sessionid" not in names:
+            return "\n".join(L + ["❌ لاگین: کوکی `sessionid` توی فایل نیست؛ از اکانتی که توش لاگین هستی دوباره export کن."])
+        try:
+            e0 = int(float(names["sessionid"][4]))
+            if e0 > 0:
+                if e0 < time.time(): L.append("⚠️ کوکی `sessionid` منقضی شده.")
+                else: L.append(f"⏳ انقضای نشست: {int((e0 - time.time()) / 86400)} روز دیگه")
+        except Exception as _swl: _swallowed(_swl)
+        # تست زنده: اطلاعات اکانتِ لاگین‌شده فقط با کوکی معتبر برمی‌گرده
+        cookies = {r[5]: r[6] for r in ig}
+        px = {"http": DL_PROXY.strip(), "https": DL_PROXY.strip()} if (DL_PROXY.strip() and DL_PROXY_ALL) else None
+        try:
+            r = requests.get("https://www.instagram.com/api/v1/accounts/current_user/?edit=true",
+                             headers={"User-Agent": _BROWSER_UA, "X-IG-App-ID": "936619743392459",
+                                      "X-CSRFToken": cookies.get("csrftoken", ""), "X-Requested-With": "XMLHttpRequest",
+                                      "Referer": "https://www.instagram.com/"},
+                             cookies=cookies, timeout=25, allow_redirects=False, proxies=px)
+            user = {}
+            try: user = (r.json() or {}).get("user") or {}
+            except Exception: pass
+            if r.status_code == 200 and user.get("username"):
+                L.append(f"✅ لاگین: کوکی فعاله و اکانت شناخته شد (@{user['username']}).")
+            elif r.status_code in (301, 302, 400, 401, 403):
+                L.append("❌ لاگین: اینستاگرام کوکی رو به‌عنوان اکانت لاگین‌شده قبول نکرد (منقضی/ابطال‌شده یا چک‌پوینت). دوباره export کن.")
+            elif r.status_code == 429:
+                L.append("❔ لاگین: اینستاگرام محدودیت درخواست داد؛ چند دقیقه بعد دوباره تست کن.")
+            else:
+                L.append(f"❔ لاگین: تست قطعی نبود (کد {r.status_code}).")
+        except Exception as e:
+            L.append("❔ لاگین: اتصال به اینستاگرام ناموفق بود — " + _ANSI_RE.sub("", str(e))[:120])
+        return "\n".join(L)
+    except Exception as e:
+        return "\n".join(L + [f"❌ خطا در تست: {_ANSI_RE.sub('', str(e))[:150]}"])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def register_handlers(app, uid):
     db_initial = load_db().get(str(uid), {})
     if uid not in USER_SETTINGS:
@@ -2089,7 +2625,7 @@ def register_handlers(app, uid):
             "global_filter_words": set(db_initial.get("global_filter_words", [])), "filter_status": db_initial.get("filter_status", False),
             "auto_seen": {k: v for k, v in db_initial.get("auto_seen", {}).items() if k != "bots"},
             "force_join_channels": db_initial.get("force_join_channels", []), "force_join_status": db_initial.get("force_join_status", False), "force_join_verified": set(),
-            "monshi_status": False, "monshi_text": db_initial.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹"), "monshi_delay": db_initial.get("monshi_delay", 60), "monshi_entities": db_initial.get("monshi_entities") or None, "monshi_cache": {},
+            "monshi_status": False, "monshi_text": db_initial.get("monshi_text", "سلام! در اسرع وقت پاسخ می‌دهم. 🌹"), "monshi_delay": db_initial.get("monshi_delay", 60), "monshi_entities": db_initial.get("monshi_entities"), "monshi_media": db_initial.get("monshi_media") or None, "monshi_cache": {},
             "text_mode": db_initial.get("text_mode", None), "text_link": "", "action_pv": db_initial.get("action_pv", None), "muted_users": {},
             "first_comment_channels": set(db_initial.get("first_comment_channels", [])), "first_comment_text": db_initial.get("first_comment_text", "اول! 🚀"), "first_comment_entities": db_initial.get("first_comment_entities", []),
             "premium_emoji_status": db_initial.get("premium_emoji_status", False),
@@ -2134,7 +2670,7 @@ def register_handlers(app, uid):
         ".اکشن": "p_action", ".منشی": "p_monshi", ".فیلترکلمات": "p_filter",
         ".پاسخ‌خودکار": "p_autoreply", ".عضویت اجباری": "p_forcejoin", ".سین": "p_readall",
         ".سین‌زن": "p_readall", ".دانلودر": "p_dl", ".ریکت": "p_react", ".اسپم": "p_spam",
-        ".هوش": "p_ai", ".کیوار": "p_qr", ".پروفایل": "p_profile",
+        ".کیوار": "p_qr", ".پروفایل": "p_profile",
         ".ترجمه": "p_translate", ".انیمیشن": "p_anim", ".تاس": "p_cheat", ".ویس": "p_tts",
         ".اهنگ": "p_music", ".آهنگ": "p_music", ".تبچی": "p_tabchi", ".زماندار": "p_schedule",
         ".ایموجی پریمیوم": "p_premium_emoji", ".ماشین حساب": "calc_main", ".محتوا": "p_content"
@@ -2454,32 +2990,42 @@ def register_handlers(app, uid):
     @app.on_message(filters.me & filters.command("زماندار", prefixes="."))
     async def scheduled_msg(client, message):
         if not has_perm(uid, "p_schedule"): return await locked_msg(message)
+        usage = ("⏱ زمان‌دار\n\nپیامت ذخیره می‌شه و دقیقاً سر ساعت مشخص‌شده توی همین چت ارسال می‌شه\n\n"
+                 "🔸 .زماندار [زمان] [متن پیام]\n\n"
+                 "مثال: .زماندار 60 سلام\nمثال: .زماندار 10m سلام\nمثال: .زماندار 2h سلام\n\n"
+                 "واحدها: s ثانیه ، m دقیقه ، h ساعت ، d روز (بدون واحد = ثانیه)")
         parts = message.text.split(maxsplit=2)
-        if len(parts) < 3 or not parts[1].isdigit(): 
-            return await safe_edit(message, "⏱ پیام زمان‌دار\nارسال خودکار پیام بعد از زمان مشخص:\n🔸 .زماندار [ثانیه] [متن پیام]\nمثال: .زماندار 60 سلام", brand=False, quote=False)
-        secs = int(parts[1])
+        secs = _parse_schedule_delay(parts[1]) if len(parts) >= 3 else None
+        if secs is None:
+            return await safe_edit(message, usage, brand=False, quote=False)
         text = parts[2]
 
-        # اگه توی متن ایموجی پریمیوم واقعی پیست شده بود، entity هاش رو با آفست تنظیم‌شده نگه می‌داریم
-        entities = None
+        # اگه توی متن ایموجی پریمیوم واقعی پیست شده بود، entity هاش رو با آفست تنظیم‌شده نگه می‌داریم (به‌شکل قابل‌ذخیره در JSON)
+        ents = []
         if message.entities:
             idx = message.text.find(text)
             if idx != -1:
-                from pyrogram.types import MessageEntity as PyroMessageEntity
                 prefix_utf16 = len(message.text[:idx].encode("utf-16-le")) // 2
-                adjusted = [PyroMessageEntity(type=e.type, offset=e.offset - prefix_utf16, length=e.length, custom_emoji_id=e.custom_emoji_id)
-                            for e in message.entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.offset >= prefix_utf16]
-                if adjusted: entities = adjusted
+                for e in message.entities:
+                    if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.offset >= prefix_utf16 and e.custom_emoji_id:
+                        ents.append({"offset": e.offset - prefix_utf16, "length": e.length, "custom_emoji_id": int(e.custom_emoji_id)})
 
-        msg = await message.edit_text(f"✅ پیام شما ذخیره شد و `{secs}` ثانیه دیگر ارسال می‌شود.")
-        await asyncio.sleep(0.5) 
-        try: await msg.delete()
-        except Exception as _swl: _swallowed(_swl)
-        
-        await asyncio.sleep(max(secs - 0.5, 0))
+        db = load_db()
+        if str(uid) not in db: db[str(uid)] = {}
+        pending = db[str(uid)].setdefault("scheduled_msgs", {})
+        if len(pending) >= SCHEDULE_MAX_PENDING:
+            return await safe_edit(message, f"❌ حداکثر {SCHEDULE_MAX_PENDING} پیام زمان‌دار هم‌زمان قابل ذخیره است؛ صبر کن تا چندتا ارسال بشن.")
+        send_at = time.time() + secs
+        sid = f"{int(time.time() * 1000)}_{message.id}"
+        pending[sid] = {"chat_id": message.chat.id, "text": text, "send_at": send_at, "entities": ents}
+        save_db(db)
+
+        when = get_iran_time() + timedelta(seconds=secs)
+        when_str = when.strftime("%H:%M:%S") if secs < 86400 else when.strftime("%Y-%m-%d %H:%M:%S")
         try:
-            if entities: await app.send_message(message.chat.id, text, entities=entities, parse_mode=enums.ParseMode.DISABLED)
-            else: await app.send_message(message.chat.id, text)
+            await message.edit_text(f"✅ پیام شما ذخیره شد و ساعت `{when_str}` (به وقت ایران) ارسال می‌شود.")
+            await asyncio.sleep(2)
+            await message.delete()
         except Exception as _swl: _swallowed(_swl)
 
     @app.on_message(filters.me & filters.command("اسکرین", prefixes="."))
@@ -2646,7 +3192,7 @@ def register_handlers(app, uid):
             db[str(uid)]["meow_chat_title"] = title
             save_db(db)
             USER_SETTINGS[uid]["meow_last"] = 0   # اولین میو فوراً می‌رود
-            await safe_edit(message, "😺 میو روشن شد؛ هر ۳۰۱ ثانیه یک «میو» توی همین چت فرستاده می‌شود.")
+            await safe_edit(message, "😺 میو روشن شد؛ «میو» توی همین چت هر 5 دقیقه فرستاده می‌شود. | AtlasSelf")
         elif action == "خاموش":
             if not cur:
                 return await safe_edit(message, "😾 میو الان توی هیچ چتی روشن نیست.")
@@ -2656,7 +3202,7 @@ def register_handlers(app, uid):
             USER_SETTINGS[uid]["meow_last"] = 0
             await safe_edit(message, "😿 میو خاموش شد.")
         else:
-            await safe_edit(message, ".میو روشن\n.میو خاموش")
+            await safe_edit(message, "`.میو روشن`\n`.میو خاموش`\nAtlasSelf", quote=False)
 
     @app.on_message(filters.me & filters.command("اسپم", prefixes="."))
     async def spam_tool(client, message):
@@ -2817,7 +3363,7 @@ def register_handlers(app, uid):
             return await safe_edit(
                 message,
                 "🤖 **منشی هوشمند**\n\nوقتی کسی توی پیوی برات پیام بفرسته، بلافاصله از طرف تو یه پیام خودکار می‌ره؛ زمانی که تنظیم کردی، از ارسال دوباره‌ی پیام برای همون فرد جلوگیری می‌کنه.\n\n"
-                f"🔸 `.منشی متن [متن]`\n🔸 `.منشی تایم [ثانیه]`\n✅ `.منشی روشن`\n❌ `.منشی خاموش`\n\n📝 متن فعلی: {s['monshi_text']}\n⏱ تایم فعلی: {s['monshi_delay']} ثانیه"
+                f"🔸 `.منشی متن [متن]`\n🔸 روی یه پیام (متن/عکس/مدیا) ریپلای کن و بزن `.منشی متن` (متن، ایموجی پریمیوم و مدیاش ذخیره می‌شه)\n🔸 `.منشی مدیا حذف`\n🔸 `.منشی تایم [ثانیه]`\n✅ `.منشی روشن`\n❌ `.منشی خاموش`\n\n📝 متن فعلی: {s['monshi_text']}\n⏱ تایم فعلی: {s['monshi_delay']} ثانیه"
             )
         act = parts[1]
         db = load_db()
@@ -2834,33 +3380,73 @@ def register_handlers(app, uid):
             save_db(db)
             await safe_edit(message, "❌ منشی هوشمند غیرفعال شد.")
         elif act == "متن":
-            full = message.text or ""
-            toks = full.split(None, 2)
-            src_ents, base = [], 0
-            if len(toks) >= 3:
-                new_text = toks[2]
-                base = _u16(full[:len(full) - len(new_text)])
-                src_ents = message.entities or []
-            elif message.reply_to_message and (message.reply_to_message.text or message.reply_to_message.caption):
-                r = message.reply_to_message
-                new_text = r.text or r.caption
-                src_ents = (r.entities if r.text else r.caption_entities) or []
-            else:
-                return await safe_edit(message, "❌ متن منشی رو بنویس یا روی یه پیام ریپلای کن.\n\n`.منشی متن [متن]`")
-            ents = serialize_entities(src_ents, base, _u16(new_text))
-            # تریگرهای ثبت‌شده‌ی ایموجی پریمیوم هم توی متن منشی به ایموجی پریمیوم تبدیل میشن
-            emap = db[str(uid)].get("premium_emoji_map", {}) if db[str(uid)].get("premium_emoji_status") else {}
-            if emap:
-                skip = [(e["offset"], e["offset"] + e["length"]) for e in ents]
-                ents += emap_entities(new_text, emap, skip)
-            ents.sort(key=lambda e: e["offset"])
-            s["monshi_text"] = new_text
-            s["monshi_entities"] = ents or None
-            db[str(uid)]["monshi_text"] = new_text
-            db[str(uid)]["monshi_entities"] = ents
+            try:
+                full = message.text or ""
+                toks = full.split(None, 2)
+                src_ents, base, ents_pre, media_info = [], 0, None, None
+                if len(toks) >= 3:
+                    new_text = toks[2]
+                    base = _u16(full[:len(full) - len(new_text)])
+                    src_ents = message.entities or []
+                else:
+                    rid = _reply_id_of(message)
+                    if not rid:
+                        return await safe_edit(message, "❌ متن منشی رو بنویس یا روی یه پیام ریپلای کن.\n\n`.منشی متن [متن]`")
+                    new_text = None
+                    try:   # ریپلای: متن + ایموجی‌های پریمیوم مستقیم از سرور (خام)
+                        rm = await _fetch_reply_raw(client, message, rid)
+                        if rm is not None:
+                            new_text = str(rm.message or "")
+                            ents_pre = _raw_entities_to_dicts(rm.entities)
+                    except Exception as e:
+                        _bug(f"[MONSHI] خواندن خامِ پیام ریپلای‌شده ناموفق: {e!r}")
+                    r = message.reply_to_message
+                    if r is None:
+                        try: r = await client.get_messages(message.chat.id, rid)
+                        except Exception as _swl: _swallowed(_swl)
+                    if r is not None:   # اگه پیام ریپلای‌شده عکس/مدیاست، همراه منشی ارسال می‌شه
+                        for mt in ("photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"):
+                            obj = getattr(r, mt, None)
+                            if obj: media_info = {"type": mt, "file_id": obj.file_id}; break
+                    if new_text is None:
+                        if r is not None and (r.text or r.caption):
+                            new_text = str(r.text or r.caption)
+                            src_ents = (r.entities if r.text else r.caption_entities) or []
+                        else:
+                            new_text = ""
+                    if not new_text.strip() and not media_info:
+                        return await safe_edit(message, "❌ پیام ریپلای‌شده باید متن، کپشن یا مدیا داشته باشه.\n\n`.منشی متن [متن]`")
+                if ents_pre is not None:
+                    _tl = _u16(new_text)
+                    ents = [e for e in ents_pre if e["type"] in _MONSHI_KEEP_TYPES and e["offset"] >= 0 and e["offset"] + e["length"] <= _tl]
+                else:
+                    ents = serialize_entities(src_ents, base, _u16(new_text))
+                # تریگرهای ثبت‌شده‌ی ایموجی پریمیوم هم توی متن منشی به ایموجی پریمیوم تبدیل میشن
+                emap = db[str(uid)].get("premium_emoji_map", {}) if db[str(uid)].get("premium_emoji_status") else {}
+                if emap:
+                    skip = [(e["offset"], e["offset"] + e["length"]) for e in ents]
+                    ents += emap_entities(new_text, emap, skip)
+                ents.sort(key=lambda e: e["offset"])
+                s["monshi_text"] = new_text
+                s["monshi_entities"] = ents or None
+                s["monshi_media"] = media_info
+                db[str(uid)]["monshi_text"] = new_text
+                db[str(uid)]["monshi_entities"] = ents
+                db[str(uid)]["monshi_media"] = media_info
+                save_db(db)
+                n_prem = sum(1 for e in ents if e["type"] == "CUSTOM_EMOJI")
+                extra = []
+                if n_prem: extra.append(f"ایموجی پریمیوم: {n_prem}")
+                if media_info: extra.append(f"مدیا: {_MONSHI_MEDIA_FA.get(media_info['type'], media_info['type'])}")
+                await safe_edit(message, "✅ متن منشی آپدیت شد." + (f" ({' | '.join(extra)})" if extra else ""))
+            except Exception as e:
+                _bug(f"[MONSHI] ثبت متن ناموفق: {e!r}")
+                await safe_edit(message, f"❌ ثبت متن منشی ناموفق بود: {type(e).__name__}: {str(e)[:150]}")
+        elif act == "مدیا" and len(parts) >= 3 and parts[2] in ("حذف", "پاک"):
+            s["monshi_media"] = None
+            db[str(uid)]["monshi_media"] = None
             save_db(db)
-            n_prem = sum(1 for e in ents if e["type"] == "CUSTOM_EMOJI")
-            await safe_edit(message, "✅ متن منشی آپدیت شد." + (f" (ایموجی پریمیوم: {n_prem})" if n_prem else ""))
+            await safe_edit(message, "🗑 مدیای منشی حذف شد؛ فقط متن ارسال می‌شه.")
         elif act == "تایم" and len(parts) >= 3 and parts[2].isdigit():
             s["monshi_delay"] = int(parts[2])
             db[str(uid)]["monshi_delay"] = s["monshi_delay"]
@@ -2873,9 +3459,10 @@ def register_handlers(app, uid):
         if len(message.command) < 2 and not message.reply_to_message:
             return await safe_edit(
                 message,
-                "📥 **دانلودر اینستا، یوتیوب، تیک‌تاک**\n\n"
-                "لینک هر ویدیویی از این سه پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n"
-                "🔸 `.دانلود [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.دانلود` رو بزن هم کار می‌کنه."
+                "📥 **دانلودر مدیا**\n"
+                "پلتفرم ها: اینستاگرام، یوتیوب، تیک‌تاک، پینترست\n\n"
+                "لینک هر ویدیویی از این چهار پلتفرم رو بدی، خودش دانلود می‌کنه و تحویلت می‌ده.\n\n"
+                "🔸 `.دانلود` [لینک]\n\nروی پیام حاوی لینک ریپلای کن و فقط `.دانلود` رو بزن هم کار می‌کنه."
             )
         url = _social_extract_url(message)
         platform = _social_platform(url) if url else None
@@ -2950,17 +3537,16 @@ def register_handlers(app, uid):
         if len(message.command) < 2 and not message.reply_to_message:
             return await safe_edit(
                 message,
-                "🎧 **دانلودر موزیک (اسپاتیفای، اپل‌موزیک، ساندکلاد)**\n\n"
-                "لینک آهنگ، پلی‌لیست یا آلبوم اسپاتیفای رو بدی، آهنگ رو پیدا و دانلود می‌کنه و توی همین چت می‌فرسته. "
-                f"اگه لینک پلی‌لیست یا آلبوم بدی، آهنگ‌ها یکی‌یکی دانلود و ارسال می‌شن (حداکثر {MUSIC_PLAYLIST_MAX} آهنگ).\n\n"
-                "لینک ساندکلاد مستقیم از خود ساندکلاد دانلود می‌شه. اسپاتیفای/اپل‌موزیک فایل دانلودی نمی‌دن؛ برای اون‌ها لینک آهنگ به song.link داده می‌شه و همون آهنگ دقیق از یوتیوب/ساندکلاد دانلود می‌شه.\n\n"
-                "🔸 `.موزیک [لینک]`\n🔸 `.موزیک توقف` (توقف دانلود پلی‌لیست)\n\n"
+                "🎧 **دانلودر موزیک**\n"
+                "پلتفرم ها: اسپاتیفای، اپل‌موزیک، ساندکلاد، یوتیوب‌موزیک\n\n"
+                "لینک آهنگ، پلی‌لیست یا آلبوم از اسپاتیفای، اپل‌موزیک، ساندکلاد یا یوتیوب موزیک رو بده؛ آهنگ رو دانلود می‌کنه و توی همین چت می‌فرسته.\n\n"
+                "🔸 `.موزیک` [لینک]\n🔸 `.موزیک توقف` (توقف دانلود پلی‌لیست)\n\n"
                 "روی پیام حاوی لینک ریپلای کن و فقط `.موزیک` رو بزن هم کار می‌کنه."
             )
         url = _music_extract_url(message)
         platform = _music_platform(url) if url else None
         if not platform:
-            return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.\n\nفعلاً لینک اسپاتیفای (آهنگ، پلی‌لیست، آلبوم) و اپل‌موزیک (آهنگ، آلبوم، پلی‌لیست) و ساندکلاد (آهنگ، پلی‌لیست) پشتیبانی می‌شه.")
+            return await safe_edit(message, "❌ لینک واردشده معتبر یا پشتیبانی‌شده نیست.\n\nفعلاً لینک اسپاتیفای (آهنگ، پلی‌لیست، آلبوم)، اپل‌موزیک (آهنگ، آلبوم، پلی‌لیست)، ساندکلاد (آهنگ، پلی‌لیست) و یوتیوب موزیک (آهنگ، پلی‌لیست) پشتیبانی می‌شه.")
 
         chat_id = message.chat.id
         opt = {}
@@ -3012,6 +3598,8 @@ def register_handlers(app, uid):
                     if tr.get("url"): path = await asyncio.to_thread(_music_download_direct, tr, tdir)   # ساندکلاد: مستقیم از خودش
                     else: path = await asyncio.to_thread(_music_download_track, tr, tdir)
                     thumb = await asyncio.to_thread(_music_cover, tr.get("cover"), tdir)
+                    cover_big = await asyncio.to_thread(_music_cover, tr.get("cover"), tdir, 640, "cover_big.jpg")
+                    path = await asyncio.to_thread(_music_finalize, path, tr, cover_big or thumb)   # تگ و اسم درست داخل خودِ فایل
                     dur = tr.get("duration") or await asyncio.to_thread(_audio_duration, path)
                     cap = f"🎧 {tr['title']}" + (f"\n👤 {tr['artist']}" if tr.get("artist") else "") + "\nAtlas Self"
                     await _tg_call(app.send_audio, chat_id, path, caption=cap, title=tr["title"],
@@ -3040,17 +3628,11 @@ def register_handlers(app, uid):
             if is_multi: music_job["running"] = False
             shutil.rmtree(workdir, ignore_errors=True)
 
-    # ───────────────────── تست کوکی یوتیوب ─────────────────────
-    @app.on_message(filters.me & filters.command("کوکی", prefixes="."))
-    async def yt_cookie_test_cmd(client, message):
-        if not has_perm(uid, "p_dl"): return await locked_msg(message)
-        await safe_edit(message, "⏳ در حال تست کوکی یوتیوب (حدود ۱۵ تا ۴۰ ثانیه)...")
-        try:
-            report = await asyncio.to_thread(_yt_cookie_check)
-        except Exception as e:
-            _bug("[DL] تست کوکی")
-            report = f"❌ تست انجام نشد: {_ANSI_RE.sub('', str(e))[:150]}"
-        await safe_edit(message, "🍪 **نتیجه‌ی تست کوکی یوتیوب**\n\n" + report)
+    # ───────────────────── دستورهای مخصوص ادمین (.کوکی .چنل .گروه .ربات) → فایل admin_cmds.py ─────────────────────
+    # فقط برای اکانتی که آیدی‌اش همان ADMIN_ID است ثبت می‌شوند؛ برای بقیه این دستورها اصلاً وجود ندارند
+    import admin_cmds
+    admin_cmds.register_core(app, uid, admin_id=ADMIN_ID_ENV, helper_username=HELPER_BOT_USERNAME, safe_edit=safe_edit,
+                             cookie_checks=(_yt_cookie_check, _ig_cookie_check), bug=_bug, swallowed=_swallowed)
 
     # ───────────────────── دانلودر تلگرام (کپی دقیق پیام از چت‌های محدود) ─────────────────────
     TG_LINK_RE = re.compile(r'(?:https?://)?(?:t|telegram)\.me/(c/)?([A-Za-z0-9_]+)(?:/\d+)?/(\d+)', re.I)
@@ -3171,9 +3753,8 @@ def register_handlers(app, uid):
             return await safe_edit(
                 message,
                 "📥 **دانلودر تلگرام**\n\n"
-                "لینک هر پیام (متن/عکس/ویدیو/فایل/آلبوم) از گروه یا کانالی که خودت توشی رو بده؛ حتی اگه فوروارد/ذخیره بسته باشه، "
-                "دقیقاً همون پیام با همون مدیا و کپشن توی همین چت ارسال می‌شه.\n\n"
-                "🔸 `.تلگرام [لینک]`\n\nروی پیام حاوی لینک ریپلای کن و فقط `.تلگرام` رو بزن هم کار می‌کنه."
+                "لینک هر پیامی از گروه یا کانالی که فوروارد/دانلودش بسته هست رو بده، برات دانلود و تحویل می‌ده.\n\n"
+                "🔸 `.تلگرام` [لینک]\n\nروی پیام حاوی لینک ریپلای کن و فقط `.تلگرام` رو بزن هم کار می‌کنه."
             )
         m = _tg_extract_link(message)
         if not m or (m.group(1) and not m.group(2).isdigit()):
@@ -3299,20 +3880,6 @@ def register_handlers(app, uid):
             await safe_edit(message, f"❌ خطا ({type(e).__name__}): {str(e)[:200]}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-    @app.on_message(filters.me & filters.command("هوش", prefixes="."))
-    async def ai_cmd(client, message):
-        if not has_perm(uid, "p_ai"): return await locked_msg(message)
-        query = " ".join(message.command[1:])
-        if not query: return await safe_edit(message, "🧠 **هوش مصنوعی**\n\nهر سوالی داری بپرس، جواب می‌ده.\n\n🔸 `.هوش [سوال]`")
-        await safe_edit(message, "🧠 **در حال تفکر...**")
-        try:
-            identity_note = "اگه در مورد نام، هویت یا اینکه چه هوش مصنوعی‌ای هستی پرسیدن، بگو اسمت «Atlas Self» هست. حالا به این پیام پاسخ بده: "
-            url = f"https://text.pollinations.ai/prompt/{urllib.parse.quote(identity_note + query)}"
-            res = await asyncio.to_thread(requests.get, url, headers={'User-Agent': 'Mozilla'}, timeout=20)
-            if res.status_code == 200: await safe_edit(message, f"🤖 **پاسخ:**\n\n{res.text}", brand_newline=True)
-            else: await safe_edit(message, "❌ سرور هوش مصنوعی در دسترس نیست.")
-        except Exception: await safe_edit(message, "❌ خطا در دریافت پاسخ از هوش مصنوعی.")
 
     @app.on_message(filters.me & filters.command("ایدی", prefixes="."))
     async def get_target_id_cmd(client, message):
@@ -4228,18 +4795,36 @@ def register_handlers(app, uid):
         cid = message.chat.id
         if time.time() - s["monshi_cache"].get(cid, 0) >= s["monshi_delay"]:
             try:
-                text = s["monshi_text"]
+                text = s["monshi_text"] or ""
                 ents = s.get("monshi_entities") or []
                 customs = [e for e in ents if e.get("custom_emoji_id")]
+                media = s.get("monshi_media") or None
+                is_prem = bool(s.get("is_real_premium"))
                 sent = False
-                if ents and s.get("is_real_premium"):
+                if media and media.get("file_id"):
+                    # مدیا (عکس/ویدیو/...) همراه منشی؛ اگه اکانت پرمیوم نیست و متن ایموجی پریمیوم داره، مدیا بدون کپشن می‌ره و متن جدا از طریق ربات
+                    try:
+                        mt = media.get("type")
+                        send_func = getattr(client, f"send_{mt}")
+                        kw = {"reply_to_message_id": message.id}
+                        cap_in = bool(text) and mt not in ("sticker", "video_note") and (is_prem or not customs)
+                        if cap_in:
+                            kw["caption"] = text
+                            if ents:
+                                kw["caption_entities"] = build_pyro_entities(ents if is_prem else [e for e in ents if not e.get("custom_emoji_id")])
+                                kw["parse_mode"] = enums.ParseMode.DISABLED
+                        await send_func(message.chat.id, media["file_id"], **kw)
+                        sent = cap_in or not text
+                    except FloodWait: raise
+                    except Exception as e: _bug(f"[MONSHI] ارسال مدیا شکست خورد: {e!r}")
+                if not sent and text and ents and is_prem:
                     # اکانت پرمیوم واقعی: مستقیم از خودِ اکانت (با ایموجی پریمیوم)
                     try:
                         await message.reply_text(text, entities=build_pyro_entities(ents), parse_mode=enums.ParseMode.DISABLED)
                         sent = True
                     except FloodWait: raise
                     except Exception: sent = False
-                if not sent and customs and not s.get("is_real_premium"):
+                if not sent and text and customs and not is_prem:
                     # اکانت بدون پرمیوم: از طریق ربات ارسال میشه تا ایموجی پریمیوم درست نمایش داده بشه
                     try:
                         ent_str = "~".join(f"{e['offset']},{e['length']},{e['custom_emoji_id']}" for e in customs)
@@ -4253,15 +4838,15 @@ def register_handlers(app, uid):
                             sent = True
                     except FloodWait: raise
                     except Exception: sent = False
-                if not sent and ents:
+                if not sent and text and ents:
                     try:
-                        fmt = [e for e in ents if not e.get("custom_emoji_id")] if not s.get("is_real_premium") else ents
+                        fmt = [e for e in ents if not e.get("custom_emoji_id")] if not is_prem else ents
                         if fmt:
                             await message.reply_text(text, entities=build_pyro_entities(fmt), parse_mode=enums.ParseMode.DISABLED)
                             sent = True
                     except FloodWait: raise
                     except Exception: sent = False
-                if not sent:
+                if not sent and text:
                     await message.reply_text(text)
                 s["monshi_cache"][cid] = time.time()
             except Exception as _swl: _swallowed(_swl)
@@ -4397,57 +4982,85 @@ def register_handlers(app, uid):
 
         if len(parts0) >= 2 and parts0[1] == "بنر":
             if not has_perm(uid, "p_tabchi"): return await locked_msg(message)
-            if not message.reply_to_message:
+            rid = _reply_id_of(message)
+            if not rid:
                 return await safe_edit(message, "❌ باید روی پیامی که می‌خوای به‌عنوان بنر ثبت کنی ریپلای کنی.")
-            src = message.reply_to_message
-            db = load_db()
-            if str(uid) not in db: db[str(uid)] = {}
-            banners = db[str(uid)].get("tabchi_banners", {})
-            new_num = str(len(banners) + 1)
-
-            banner = {"text": src.text or src.caption or "", "entities": None, "mode": "کپی", "targets": {}, "is_group": False}
-
-            if src.entities:
-                custom_ents = [e for e in src.entities if e.type == enums.MessageEntityType.CUSTOM_EMOJI]
-                if custom_ents:
-                    banner["entities"] = [{"offset": e.offset, "length": e.length, "custom_emoji_id": e.custom_emoji_id} for e in custom_ents]
-
             try:
-                if src.media_group_id:
-                    group_msgs = await app.get_media_group(src.chat.id, src.id)
-                    group_items = []
-                    for m in group_msgs:
-                        for mt in ["photo", "video", "document", "animation", "audio"]:
-                            obj = getattr(m, mt, None)
-                            if obj:
-                                group_items.append({"type": mt, "file_id": obj.file_id, "caption": m.caption or ""})
-                                break
-                    banner["is_group"] = True
-                    banner["group_items"] = group_items
-                    saved_msgs = await app.forward_messages("me", src.chat.id, [m.id for m in group_msgs])
-                    if not isinstance(saved_msgs, list): saved_msgs = [saved_msgs]
-                    banner["source_chat_id"] = "me"
-                    banner["saved_msg_ids"] = [m.id for m in saved_msgs]
+                src = message.reply_to_message
+                if src is None:
+                    try: src = await app.get_messages(message.chat.id, rid)
+                    except Exception as _swl: _swallowed(_swl)
+                # متن + entityها مستقیم از سرور (خام)؛ اگه نشد، از آبجکت pyrogram
+                rawm, _dicts = None, None
+                try:
+                    rawm = await _fetch_reply_raw(app, message, rid)
+                except Exception as e:
+                    _bug(f"[TABCHI] خواندن خامِ پیام ریپلای‌شده ناموفق: {e!r}")
+                if rawm is not None:
+                    _text0 = rawm.message or ""
+                    _dicts = _raw_entities_to_dicts(rawm.entities)
+                    _pasted = _pyro_custom_entities(_dicts)
+                    _via_bot = bool(getattr(rawm, "via_bot_id", None))
                 else:
-                    media_type, file_id = None, None
-                    for mt in ["photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"]:
-                        obj = getattr(src, mt, None)
-                        if obj: media_type, file_id = mt, obj.file_id; break
-                    banner["media_type"] = media_type
-                    banner["file_id"] = file_id
-                    saved = await src.copy("me")
-                    banner["source_chat_id"] = "me"
-                    banner["source_msg_id"] = saved.id
-            except Exception as e:
-                _bug(f"[DEBUG] خطا در سیو بنر توی Saved Messages: {e}")
-                banner["media_type"], banner["file_id"] = None, None
-                banner["source_chat_id"], banner["source_msg_id"] = src.chat.id, src.id
+                    if src is None:
+                        return await safe_edit(message, "❌ پیام ریپلای‌شده خونده نشد؛ دوباره امتحان کن.")
+                    _text0 = src.text or src.caption or ""
+                    _pasted = [e for e in (src.entities or src.caption_entities or []) if e.type == enums.MessageEntityType.CUSTOM_EMOJI and e.custom_emoji_id]
+                    _via_bot = bool(getattr(src, "via_bot", None))
+                db = load_db()
+                if str(uid) not in db: db[str(uid)] = {}
+                banners = db[str(uid)].get("tabchi_banners", {})
+                new_num = str(len(banners) + 1)
+                _emap = db[str(uid)].get("premium_emoji_map", {}) if db[str(uid)].get("premium_emoji_status") else {}
+                # ایموجی پریمیومِ داخل پیام + تریگرهای ثبت‌شده (.ثبت ایموجی) → متن نهایی و entityهای بنر (مثل منشی)
+                _t1, _e1, _only, _hit = analyze_premium_text(str(_text0), _pasted, _emap, bool(_emap))
+                banner = {"text": _t1, "entities": _e1 or None, "mode": "کپی", "targets": {}, "is_group": False}
+                _save_line = ""
+                is_prem_acct = bool(USER_SETTINGS[uid].get("is_real_premium", False))
 
-            banners[new_num] = banner
-            db[str(uid)]["tabchi_banners"] = banners
-            save_db(db)
-            USER_SETTINGS[uid]["tabchi_banners"] = banners
-            return await safe_edit(message, f"✅ بنر شماره {new_num} ثبت شد.")
+                try:
+                    if src is not None and getattr(src, "media_group_id", None):
+                        group_msgs = await app.get_media_group(src.chat.id, src.id)
+                        group_items = []
+                        for m in group_msgs:
+                            for mt in ["photo", "video", "document", "animation", "audio"]:
+                                obj = getattr(m, mt, None)
+                                if obj:
+                                    group_items.append({"type": mt, "file_id": obj.file_id, "caption": m.caption or ""})
+                                    break
+                        banner["is_group"] = True
+                        banner["group_items"] = group_items
+                        saved_msgs = await app.forward_messages("me", src.chat.id, [m.id for m in group_msgs])
+                        if not isinstance(saved_msgs, list): saved_msgs = [saved_msgs]
+                        banner["source_chat_id"] = "me"
+                        banner["saved_msg_ids"] = [m.id for m in saved_msgs]
+                    else:
+                        media_type, file_id = None, None
+                        if src is not None:
+                            for mt in ["photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"]:
+                                obj = getattr(src, mt, None)
+                                if obj: media_type, file_id = mt, obj.file_id; break
+                        banner["media_type"] = media_type
+                        banner["file_id"] = file_id
+                        banner["source_chat_id"], banner["source_msg_id"], _method, _note = await _save_banner_to_saved(
+                            app, message.chat.id, rid, banner, is_prem_acct, bool(_pasted), _via_bot)
+                        _save_line = {"bot": "📥 ذخیره‌ی Saved Messages: از طریق ربات (via @bot) ✅",
+                                      "forward": "📥 ذخیره‌ی Saved Messages: فوروارد", "copy": "📥 ذخیره‌ی Saved Messages: کپی"}[_method]
+                        if _note: _save_line += f"\n⚠️ {_note}"
+                except Exception as e:
+                    _bug(f"[DEBUG] خطا در سیو بنر توی Saved Messages: {e!r}")
+                    banner["media_type"], banner["file_id"] = None, None
+                    banner["source_chat_id"], banner["source_msg_id"] = message.chat.id, rid
+
+                banners[new_num] = banner
+                db[str(uid)]["tabchi_banners"] = banners
+                save_db(db)
+                USER_SETTINGS[uid]["tabchi_banners"] = banners
+                _emo_n = len(banner["entities"]) if banner.get("entities") else 0
+                return await safe_edit(message, f"✅ بنر شماره {new_num} ثبت شد." + (f"\n💎 {_emo_n} ایموجی پریمیوم ذخیره شد." if _emo_n else "") + (f"\n{_save_line}" if _save_line else ""))
+            except Exception as e:
+                _bug(f"[TABCHI] ثبت بنر ناموفق: {e!r}")
+                return await safe_edit(message, f"❌ ثبت بنر ناموفق بود: {type(e).__name__}: {str(e)[:150]}")
 
         text = message.text or ""
 
@@ -4561,7 +5174,7 @@ def register_handlers(app, uid):
             pass
 
     # --- 🔵 آپدیت هندلر تکست مود برای ساپورت ایموجی پریمیوم ---
-    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "هوش", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "موزیک", "کوکی", "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
+    @app.on_message(filters.me & filters.text & ~filters.command(["ping", "پینگ", "پنل", "panel", "pnl", "پروفایل", "لینک", "ارز", "تتر", "بیتکوین", "اتریوم", "دوج", "ترون", "سولانا", "شیبا", "کاردانو", "ریپل", "تون", "نات‌کوین", "پپ", "لایت‌کوین", "بیت‌کوین‌کش", "طلا", "بایننس‌کوین", "پولکادات", "چین‌لینک", "استلار", "مونرو", "اتریوم‌کلاسیک", "فایل‌کوین", "اپتوس", "آربیتروم", "اپتیمیزم", "آوالانچ", "نئو", "وی‌چین", "الگورند", "کازماس", "تزوس", "آیوتا", "زدکش", "دش", "ایاس", "کوانتوم", "ویوز", "زیلیکا", "انجین‌کوین", "دیسنترالند", "سندباکس", "اپیکوین", "چیلیز", "گالا", "فلوکی", "بونک", "وردکوین", "رندر", "هدرا", "لوگو", "ترجمه", "اهنگ", "ویس", "تگ", "تاس", "دارت", "بسکتبال", "فوتبال", "بولینگ", "کازینو", "ساعت", "تبچی", "اسپم", "پاکسازی", "حذف", "دانلود", "تلگرام", "موزیک", *(__import__("admin_cmds").ADMIN_COMMAND_NAMES if (ADMIN_ID_ENV and str(uid) == ADMIN_ID_ENV) else []), "قفل", "فیلتر", "اجباری", "پاسخ", "ریکت", "نگهبان", "انتی", "سکوت", "ازادی", "منشی", "اکشن", "حالت", "ایدی", "قلب", "کامنت", "سین مخاطبین", "سین غریبه", "سین گروه", "سین کانال", "کیوار", "پروکسی", "زماندار", "اسکرین", "انقضا", "ثبت", "افزودن", "تایم", "دلار", "سکه", "طلا۱۸", "طلا18", "طلا۲۴", "طلا24", "مثقال", "اونس", "امامی", "بهار", "نیم", "ربع", "گرمی"], prefixes=[".", "/", ""]))
     async def auto_text_formatter(client, message):
         s = USER_SETTINGS[uid]
         m = s.get("text_mode")
@@ -4865,6 +5478,8 @@ async def _start_client(uid, data, loop):
                 bg_tasks[uid] = loop.create_task(background_tasks(client, uid))
                 loop.create_task(ipc_worker(client, uid))
                 loop.create_task(online_keeper(client, uid))
+                loop.create_task(scheduled_sender(client, uid))
+                loop.create_task(tabchi_sender(client, uid))
                 print(f"[SELF] ✅ {uid} روشن شد", flush=True)
                 if data.get("notify_on"):
                     try: await client.send_message("me", "✅ سلف شما روشن شد و آمادهٔ کار است.\nبرای باز کردن پنل، دستور `.پنل` را در هر چتی بفرستید.")
