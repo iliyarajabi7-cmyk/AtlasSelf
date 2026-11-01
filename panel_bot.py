@@ -1286,7 +1286,48 @@ async def cmd_start(message: Message):
     return
 
 
-_INLINE_KINDS = {"panel", "feature", "raw_ent", "fj_gate", "confirm_reg", "p_send"}
+BMEDIA_DIR = os.path.join("data", "bmedia_tmp")
+
+def _ents_to_html(raw_text, ent_str):
+    """متن + لیست «آفست,طول,آیدی» ایموجی پریمیوم → HTML با تگ tg-emoji."""
+    raw_utf16 = raw_text.encode("utf-16-le")
+    parts_html, cursor = [], 0
+    try:
+        triples = sorted((tuple(map(int, q.split(",")[:2])) + (q.split(",")[2],)) for q in ent_str.split("~") if q)
+    except Exception:
+        triples = []
+    for offset, length, cid in triples:
+        if offset < cursor: continue
+        before = raw_utf16[cursor * 2:offset * 2].decode("utf-16-le", errors="ignore")
+        parts_html.append(html_lib.escape(before))
+        fb = raw_utf16[offset * 2:(offset + length) * 2].decode("utf-16-le", errors="ignore")
+        parts_html.append(f'<tg-emoji emoji-id="{cid}">{html_lib.escape(fb)}</tg-emoji>')
+        cursor = offset + length
+    parts_html.append(html_lib.escape(raw_utf16[cursor * 2:].decode("utf-16-le", errors="ignore")))
+    return "".join(parts_html)
+
+def _prepare_banner_photo_url(src):
+    """عکس ذخیره‌شده‌ی بنر (data/media/...) رو با نام تصادفی توی data/bmedia_tmp می‌ذاره و آدرس عمومیش رو برمی‌گردونه؛ ناموفق = None."""
+    import secrets, shutil
+    base = _public_base()
+    if not base: return None
+    root = os.path.abspath(os.path.join("data", "media")) + os.sep
+    full = os.path.abspath(src or "")
+    if not full.startswith(root) or not os.path.isfile(full): return None
+    if os.path.splitext(full)[1].lower() not in (".jpg", ".jpeg") or os.path.getsize(full) > 5 * 1024 * 1024: return None
+    os.makedirs(BMEDIA_DIR, exist_ok=True)
+    now = time.time()
+    for fn in os.listdir(BMEDIA_DIR):
+        fp = os.path.join(BMEDIA_DIR, fn)
+        try:
+            if now - os.path.getmtime(fp) > 7200: os.remove(fp)
+        except Exception as _swl: _swallowed(_swl)
+    name = secrets.token_hex(8) + ".jpg"
+    shutil.copyfile(full, os.path.join(BMEDIA_DIR, name))
+    return f"{base}/bmedia/{name}"
+
+
+_INLINE_KINDS = {"panel", "feature", "raw_ent", "raw_med", "fj_gate", "confirm_reg", "p_send"}
 
 @dp.inline_query()
 async def inline_helper_query(inline_query: InlineQuery):
@@ -1424,6 +1465,23 @@ async def inline_helper_query(inline_query: InlineQuery):
         )
         await inline_query.answer([result], cache_time=0, is_personal=True)
 
+    elif query_text.startswith("raw_med|"):
+        # بنر/منشیِ «عکس + کپشن با ایموجی پریمیوم» برای اکانت بدون پرمیوم: عکس از آدرس عمومی سرور + کپشن ساده؛ بعد خودِ ربات کپشن رو با ایموجی پریمیوم ادیت می‌کنه
+        try:
+            _, _ref, _x = query_text.split("|", 2)
+            _pl = json.loads(resolve_psend_text(_ref))
+            _url = _prepare_banner_photo_url(_pl["file"])
+            _cap = html_lib.escape(_pl["text"][:1000])
+        except Exception as e:
+            _bug(f"[RAW-MED] آماده‌سازی عکس ناموفق: {e!r}")
+            return await inline_query.answer([], cache_time=0, is_personal=True)
+        if not _url:
+            return await inline_query.answer([], cache_time=0, is_personal=True)
+        result = InlineQueryResultPhoto(
+            id="raw_med_msg", photo_url=_url, thumbnail_url=_url, caption=_cap, parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⠀", callback_data="noop")]]))
+        await inline_query.answer([result], cache_time=0, is_personal=True)
+
     elif query_text.startswith("fj_gate|"):
         try:
             _, target_uid, labels_str = query_text.split("|", 2)
@@ -1553,6 +1611,20 @@ async def handle_chosen_inline(chosen):
             await edit_atlas_message(chosen.inline_message_id, entry_text_premium(), ENTRY_TEXT_PLAIN, get_entry_keyboard(chosen.from_user.id))
         except Exception as e:
             _bug(f"[DEBUG] خطا در ادیت پیام اول پنل: {e}")
+        return
+
+    if query_text.startswith("raw_med|"):
+        try:
+            _, _ref, _x = query_text.split("|", 2)
+            _pl = json.loads(resolve_psend_text(_ref, consume=True))
+            final_html = _ents_to_html(_pl["text"], _pl["ents"])
+        except Exception:
+            return
+        if len(_strip_html(final_html)) > 1024: final_html = _truncate_html(final_html, 1020)
+        try:
+            await bot.edit_message_caption(inline_message_id=chosen.inline_message_id, caption=final_html, parse_mode=ParseMode.HTML, reply_markup=None)
+        except Exception as e:
+            _bug(f"[DEBUG] خطا در ادیت کپشن raw_med: {e}")
         return
 
     if query_text.startswith("raw_ent|"):

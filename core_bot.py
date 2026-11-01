@@ -926,6 +926,18 @@ async def _relay_banner_via_bot(app, chat_id, text, raw_ents):
         return await app.send_inline_bot_result(chat_id, results.query_id, results.results[0].id)
     return None
 
+async def _relay_banner_photo_via_bot(app, chat_id, path, text, raw_ents, **kw):
+    """عکس + کپشنِ حاوی ایموجی پریمیوم رو توی «یک پیام» از طریق ربات پنل می‌فرسته (عکس از فایل ذخیره‌شده‌ی data/media)؛ ناموفق = None."""
+    if not path or not os.path.isfile(path): return None
+    ents = sorted(raw_ents, key=lambda e: int(e["offset"]))
+    ent_str = "~".join(f"{e['offset']},{e['length']},{e['custom_emoji_id']}" for e in ents)
+    token = stash_psend_text(json.dumps({"file": os.path.abspath(path), "ents": ent_str, "text": text}, ensure_ascii=False))
+    if not token: return None
+    results = await app.get_inline_bot_results(HELPER_BOT_USERNAME, f"raw_med|§ref§{token}|-")
+    if results and results.results:
+        return await app.send_inline_bot_result(chat_id, results.query_id, results.results[0].id, **kw)
+    return None
+
 async def _save_banner_to_saved(app, chat_id, msg_id, banner, via_bot):
     """بنر رو برای حالت «فور» توی Saved Messages نگه می‌داره؛ خروجی: (chat_id, message_id). بدون ربات و بدون via @bot، فقط با خود اکانت:
     - پیام اصلی از طریق ربات نیست → فوروارد واقعی (هدر فوروارد و ایموجی‌ها دست‌نخورده می‌مونن)
@@ -1004,7 +1016,15 @@ async def _send_tabchi_banner(app, banner, chat_id, is_premium, emap=None):
         if mt in ("sticker", "video_note"):      # این دو نوع کپشن ندارن
             await _send_media(app, chat_id, mt, fid, mp)
         elif entities and not is_premium and text:
-            # اکانت بدون پرمیوم نمی‌تونه ایموجی پریمیوم رو توی کپشن بفرسته: مدیا بدون کپشن، بلافاصله متن با ایموجی پریمیوم از طریق ربات
+            # اکانت بدون پرمیوم نمی‌تونه ایموجی پریمیوم رو توی کپشن بفرسته
+            if mt == "photo":   # عکس + کپشن توی «یک پیام» از طریق ربات
+                try:
+                    if await _relay_banner_photo_via_bot(app, chat_id, mp, text, raw_ents): return
+                except FloodWait:
+                    raise
+                except Exception as e:
+                    _bug(f"[TABCHI] ارسال عکس+کپشن از طریق ربات شکست خورد (جدا ارسال می‌شه): {e!r}")
+            # بقیه‌ی مدیاها (یا اگه ربات نشد): مدیا بدون کپشن، بلافاصله متن با ایموجی پریمیوم از طریق ربات
             await _send_media(app, chat_id, mt, fid, mp)
             await asyncio.sleep(1)
             sent = False
@@ -4865,7 +4885,13 @@ def register_handlers(app, uid):
                 media = s.get("monshi_media") or None
                 is_prem = bool(s.get("is_real_premium"))
                 sent = False
-                if media and media.get("file_id"):
+                if media and media.get("file_id") and media.get("type") == "photo" and customs and not is_prem and text:
+                    # عکس + کپشنِ حاوی ایموجی پریمیوم برای اکانت بدون پرمیوم: توی «یک پیام» از طریق ربات
+                    try:
+                        sent = bool(await _relay_banner_photo_via_bot(client, message.chat.id, media.get("path"), text, customs, reply_to_message_id=message.id))
+                    except FloodWait: raise
+                    except Exception as e: _bug(f"[MONSHI] ارسال عکس+کپشن از طریق ربات شکست خورد: {e!r}")
+                if not sent and media and media.get("file_id"):
                     # مدیا (عکس/ویدیو/...) همراه منشی؛ اگه اکانت پرمیوم نیست و متن ایموجی پریمیوم داره، مدیا بدون کپشن می‌ره و متن جدا از طریق ربات
                     try:
                         mt = media.get("type")

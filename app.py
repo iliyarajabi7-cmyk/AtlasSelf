@@ -61,6 +61,13 @@ def panel_image(name):
         abort(404)
     return send_from_directory(os.path.abspath(os.path.join("data", "panelimg_tmp")), name, mimetype="image/jpeg")
 
+@app.route('/bmedia/<name>')
+def banner_media(name):
+    """عکس بنرِ تبچی/منشی (کپی موقتِ ۱۶ حرفیِ تصادفی)؛ تلگرام برای ارسال نتیجه‌ی اینلاین عکس‌دار از اینجا می‌خواند."""
+    if not re.fullmatch(r"[a-f0-9]{16}\.jpg", name):
+        abort(404)
+    return send_from_directory(os.path.abspath(os.path.join("data", "bmedia_tmp")), name, mimetype="image/jpeg")
+
 if __name__ == "__main__":
     import backup
     backup.start()   # اگر دیتابیس خالی شده بود از آخرین بکاپ برمی‌گردد (قبل از اجرای ربات‌ها)
