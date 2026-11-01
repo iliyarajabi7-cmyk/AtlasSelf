@@ -266,7 +266,7 @@ LOGO_TEMPLATES = {
 
 def get_iran_time(): return datetime.now(IRAN_TZ)
 
-from db_store import load_db, save_db, load_user, decrypt_session, core_wake_stamp  # دیتابیس فایل‌های مجزا (data/users/*.json) با ذخیره‌ی diff/merge
+from db_store import load_db, save_db, load_user, decrypt_session, core_wake_stamp, mark_file_dirty  # دیتابیس فایل‌های مجزا (data/users/*.json) با ذخیره‌ی diff/merge
 
 # ====== پشتیبانی از متن بلند (حداکثر سقف تلگرام: ۴۰۹۶ کاراکتر در هر پیام) ======
 TG_MAX_LEN = 4096
@@ -867,6 +867,51 @@ async def scheduled_sender(app, uid):
         await asyncio.sleep(2)
 
 # ───── تبچی: حلقه‌ی مستقل (هیچ‌کدوم از قابلیت‌های دیگه مثل ساعت/بیو/FloodWaitشون مانع ارسال بنر نمی‌شن) ─────
+# ───── ذخیره‌ی فیزیکی مدیای بنر/منشی (data/media/<uid>/...) هم‌زمان با ثبت؛ با HF هم همگام می‌شه ─────
+MEDIA_MAX_BYTES = 25 * 1024 * 1024
+_MEDIA_EXT = {"photo": ".jpg", "video": ".mp4", "animation": ".mp4", "audio": ".mp3", "voice": ".ogg", "video_note": ".mp4", "sticker": ".webp"}
+
+async def _persist_media(app, uid, tag, media_type, file_id, obj=None):
+    """مدیا رو همون لحظه دانلود و توی data/media/<uid>/ نگه می‌داره؛ خروجی مسیر فایل یا None (فایل خیلی بزرگ/خطا)."""
+    try:
+        size = int(getattr(obj, "file_size", 0) or 0)
+        if size and size > MEDIA_MAX_BYTES: return None
+        ext = os.path.splitext(getattr(obj, "file_name", "") or "")[1] or _MEDIA_EXT.get(media_type, "")
+        d = os.path.join("data", "media", str(uid))
+        os.makedirs(d, exist_ok=True)
+        target = os.path.join(d, f"{tag}{ext}")
+        path = await app.download_media(file_id, file_name=target)
+        if not path or not os.path.isfile(path): return None
+        if os.path.abspath(path) != os.path.abspath(target):
+            shutil.move(path, target)
+            path = target
+        try: mark_file_dirty(path)
+        except Exception as _swl: _swallowed(_swl)
+        return path.replace(os.sep, "/")
+    except Exception as e:
+        _bug(f"[MEDIA] ذخیره‌ی مدیا برای {uid} شکست خورد: {e!r}")
+        return None
+
+def _remove_media_file(path):
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+            mark_file_dirty(path, deleted=True)
+    except Exception as _swl: _swallowed(_swl)
+
+async def _send_media(app, chat_id, media_type, file_id, path, **kw):
+    """اول با file_id می‌فرسته؛ اگه نشد از فایل ذخیره‌شده آپلود می‌کنه."""
+    send_func = getattr(app, f"send_{media_type}")
+    try:
+        return await send_func(chat_id, file_id, **kw)
+    except FloodWait:
+        raise
+    except Exception as e:
+        if path and os.path.isfile(path):
+            _bug(f"[MEDIA] ارسال با file_id شکست خورد ({e!r})؛ از فایل ذخیره‌شده آپلود می‌شه")
+            return await send_func(chat_id, path, **kw)
+        raise
+
 async def _relay_banner_via_bot(app, chat_id, text, raw_ents):
     """متن + ایموجی پریمیوم رو از طریق ربات پنل (via @bot) می‌فرسته؛ خروجی: آپدیت تلگرام یا None اگه ربات جوابی نداد."""
     ents = sorted(raw_ents, key=lambda e: int(e["offset"]))
@@ -881,59 +926,54 @@ async def _relay_banner_via_bot(app, chat_id, text, raw_ents):
         return await app.send_inline_bot_result(chat_id, results.query_id, results.results[0].id)
     return None
 
-async def _save_banner_to_saved(app, chat_id, msg_id, banner, is_premium, src_has_real, via_bot):
-    """بنر رو توی Saved Messages نگه می‌داره (برای حالت «فور»)؛ خروجی: (chat_id, message_id, روش, توضیح).
-    - اکانت بدون پرمیوم + بنر متنی با ایموجی پریمیوم → همیشه از طریق ربات (via @bot) توی Saved Messages فرستاده می‌شه تا ایموجی پاک نشه.
-    - بقیه‌ی حالت‌ها (یا اگه ربات جواب نداد) → فوروارد پیام اصلی؛ و در آخرین مرحله copy."""
-    has_custom = bool(banner.get("entities"))
-    text_only = not banner.get("media_type")
-    note = ""
-    if has_custom and text_only and not is_premium:
-        for attempt in range(2):
-            try:
-                upd = await _relay_banner_via_bot(app, "me", banner.get("text", ""), banner["entities"])
-                mid = _msg_id_from_updates(upd) if upd else None
-                if mid:
-                    await asyncio.sleep(1.5)     # صبر برای ادیتِ ایموجی پریمیوم توسط ربات
-                    return "me", mid, "bot", ""
-                note = "ربات پنل به درخواست اینلاین جوابی نداد"
-            except Exception as e:
-                note = f"{type(e).__name__}: {str(e)[:120]}"
-                _bug(f"[TABCHI] ذخیره‌ی بنر از طریق ربات توی Saved Messages شکست خورد (تلاش {attempt + 1}): {e!r}")
-            if attempt == 0: await asyncio.sleep(2)
+async def _save_banner_to_saved(app, chat_id, msg_id, banner, via_bot):
+    """بنر رو برای حالت «فور» توی Saved Messages نگه می‌داره؛ خروجی: (chat_id, message_id). بدون ربات و بدون via @bot، فقط با خود اکانت:
+    - پیام اصلی از طریق ربات نیست → فوروارد واقعی (هدر فوروارد و ایموجی‌ها دست‌نخورده می‌مونن)
+    - پیام اصلی via @bot بوده (فوروارد ایموجی پریمیومش رو حفظ نمی‌کنه) → خود اکانت متن/مدیا رو با entityها توی Saved Messages می‌فرسته."""
+    if not via_bot:
+        try:
+            fw = await app.forward_messages("me", chat_id, msg_id)
+            if isinstance(fw, list): fw = fw[0]
+            return "me", fw.id
+        except Exception as e:
+            _bug(f"[TABCHI] فوروارد بنر به Saved Messages شکست خورد (ارسال با اکانت جایگزین می‌شه): {e!r}")
+    text = banner.get("text", "") or ""
+    ents = [MessageEntity(type=enums.MessageEntityType.CUSTOM_EMOJI, offset=int(e["offset"]), length=int(e["length"]), custom_emoji_id=int(e["custom_emoji_id"]))
+            for e in sorted((banner.get("entities") or []), key=lambda e: int(e["offset"]))] or None
+    mt, fid = banner.get("media_type"), banner.get("file_id")
     try:
-        fw = await app.forward_messages("me", chat_id, msg_id)
-        if isinstance(fw, list): fw = fw[0]
-        return "me", fw.id, "forward", note
+        if mt and fid:
+            mp = banner.get("media_path")
+            if mt in ("sticker", "video_note"): m = await _send_media(app, "me", mt, fid, mp)
+            elif ents: m = await _send_media(app, "me", mt, fid, mp, caption=text, caption_entities=ents, parse_mode=enums.ParseMode.DISABLED)
+            else: m = await _send_media(app, "me", mt, fid, mp, caption=text)
+        elif ents:
+            m = await app.send_message("me", text, entities=ents, parse_mode=enums.ParseMode.DISABLED)
+        else:
+            m = await app.send_message("me", text)
+        return "me", m.id
     except Exception as e:
-        note = (note + " | " if note else "") + f"{type(e).__name__}: {str(e)[:100]}"
-        _bug(f"[TABCHI] فوروارد بنر به Saved Messages شکست خورد (copy جایگزین می‌شه): {e!r}")
+        _bug(f"[TABCHI] ارسال بنر به Saved Messages با اکانت شکست خورد (copy جایگزین می‌شه): {e!r}")
     saved = await app.copy_message("me", chat_id, msg_id)
-    return "me", saved.id, "copy", note
-
-_TABCHI_WARNED = {}
-async def _tabchi_warn(app, chat_id, why):
-    """وقتی ارسال بنر از طریق ربات شکست می‌خوره، دلیلش (حداکثر هر ۳۰ دقیقه برای هر چت) توی Saved Messages نوشته می‌شه."""
-    now = time.time()
-    if now - _TABCHI_WARNED.get(chat_id, 0) < 1800: return
-    _TABCHI_WARNED[chat_id] = now
-    try:
-        await app.send_message("me", f"⚠️ تبچی: ارسال بنر با ایموجی پریمیوم از طریق ربات به چت {chat_id} انجام نشد؛ متن ساده ارسال شد.\nدلیل: {why}")
-    except Exception as _swl: _swallowed(_swl)
+    return "me", saved.id
 
 async def _send_tabchi_banner(app, banner, chat_id, is_premium, emap=None):
     if banner.get("mode") == "فور":
-        try:
-            if banner.get("is_group"):
-                await app.forward_messages(chat_id, banner["source_chat_id"], banner["saved_msg_ids"])
-            else:
-                await app.forward_messages(chat_id, banner["source_chat_id"], banner["source_msg_id"])
-            return
-        except FloodWait:
-            raise
-        except Exception as e:
-            _bug(f"[TABCHI] فوروارد بنر به {chat_id} شکست خورد: {e!r}")
-            await _tabchi_warn(app, chat_id, f"فوروارد بنر شکست خورد ({type(e).__name__}: {str(e)[:120]})؛ به‌جاش به‌صورت کپی ارسال شد.")
+        # ۱) فوروارد مستقیم از پیام اصلی (هدر فورواردِ واقعی)؛ ۲) فوروارد از نسخه‌ی ذخیره‌شده توی Saved Messages
+        sources = []
+        if banner.get("origin_chat_id") and banner.get("origin_msg_id") and not banner.get("is_group"):
+            sources.append((banner["origin_chat_id"], banner["origin_msg_id"]))
+        sources.append((banner.get("source_chat_id"), banner.get("saved_msg_ids") if banner.get("is_group") else banner.get("source_msg_id")))
+        for src_chat, src_ids in sources:
+            if src_chat is None or not src_ids: continue
+            try:
+                await app.forward_messages(chat_id, src_chat, src_ids)
+                return
+            except FloodWait:
+                raise
+            except Exception as e:
+                _bug(f"[TABCHI] فوروارد بنر از {src_chat} به {chat_id} شکست خورد: {e!r}")
+        _bug(f"[TABCHI] فوروارد بنر به {chat_id} ممکن نشد؛ به‌صورت کپی ارسال می‌شه.")
     text = banner.get("text", "") or ""
     raw_ents = sorted((banner.get("entities") or []), key=lambda e: int(e["offset"]))
     if not raw_ents and emap and not banner.get("media_type") and not banner.get("is_group"):
@@ -945,22 +985,41 @@ async def _send_tabchi_banner(app, banner, chat_id, is_premium, emap=None):
     if banner.get("is_group"):
         from pyrogram.types import InputMediaPhoto, InputMediaVideo, InputMediaDocument, InputMediaAudio, InputMediaAnimation
         media_cls = {"photo": InputMediaPhoto, "video": InputMediaVideo, "document": InputMediaDocument, "audio": InputMediaAudio, "animation": InputMediaAnimation}
-        media_list = []
-        for item in banner.get("group_items", []):
-            cls = media_cls.get(item["type"])
-            if cls: media_list.append(cls(item["file_id"], caption=item.get("caption") or ""))
-        if media_list:
-            await app.send_media_group(chat_id, media_list)
+        items = [it for it in banner.get("group_items", []) if media_cls.get(it["type"])]
+        if items:
+            try:
+                await app.send_media_group(chat_id, [media_cls[it["type"]](it["file_id"], caption=it.get("caption") or "") for it in items])
+            except FloodWait:
+                raise
+            except Exception as e:
+                if all(it.get("path") and os.path.isfile(it["path"]) for it in items):
+                    _bug(f"[MEDIA] ارسال آلبوم با file_id شکست خورد ({e!r})؛ از فایل‌های ذخیره‌شده آپلود می‌شه")
+                    await app.send_media_group(chat_id, [media_cls[it["type"]](it["path"], caption=it.get("caption") or "") for it in items])
+                else:
+                    raise
         return
 
     if banner.get("media_type") and banner.get("file_id"):
-        send_func = getattr(app, f"send_{banner['media_type']}")
-        if banner["media_type"] in ("sticker", "video_note"):      # این دو نوع کپشن ندارن
-            await send_func(chat_id, banner["file_id"])
+        mt, fid, mp = banner["media_type"], banner["file_id"], banner.get("media_path")
+        if mt in ("sticker", "video_note"):      # این دو نوع کپشن ندارن
+            await _send_media(app, chat_id, mt, fid, mp)
+        elif entities and not is_premium and text:
+            # اکانت بدون پرمیوم نمی‌تونه ایموجی پریمیوم رو توی کپشن بفرسته: مدیا بدون کپشن، بلافاصله متن با ایموجی پریمیوم از طریق ربات
+            await _send_media(app, chat_id, mt, fid, mp)
+            await asyncio.sleep(1)
+            sent = False
+            try:
+                sent = bool(await _relay_banner_via_bot(app, chat_id, text, raw_ents))
+            except FloodWait:
+                raise
+            except Exception as e:
+                _bug(f"[TABCHI] رله‌ی متن بنر مدیادار از طریق ربات شکست خورد: {e!r}")
+            if not sent:
+                await app.send_message(chat_id, text, parse_mode=enums.ParseMode.DISABLED)
         elif entities:
-            await send_func(chat_id, banner["file_id"], caption=text, caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
+            await _send_media(app, chat_id, mt, fid, mp, caption=text, caption_entities=entities, parse_mode=enums.ParseMode.DISABLED)
         else:
-            await send_func(chat_id, banner["file_id"], caption=text)
+            await _send_media(app, chat_id, mt, fid, mp, caption=text)
         return
 
     if entities and not is_premium:
@@ -978,7 +1037,7 @@ async def _send_tabchi_banner(app, banner, chat_id, is_premium, emap=None):
                 _bug(f"[TABCHI] رله از طریق ربات پنل شکست خورد (تلاش {attempt + 1}): {e!r}")
             if attempt == 0: await asyncio.sleep(2)
         if not sent:
-            await _tabchi_warn(app, chat_id, why)
+            _bug(f"[TABCHI] رله از طریق ربات برای چت {chat_id} انجام نشد ({why}); متن ساده ارسال شد.")
             await app.send_message(chat_id, text, parse_mode=enums.ParseMode.DISABLED)
         return
 
@@ -3407,7 +3466,9 @@ def register_handlers(app, uid):
                     if r is not None:   # اگه پیام ریپلای‌شده عکس/مدیاست، همراه منشی ارسال می‌شه
                         for mt in ("photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"):
                             obj = getattr(r, mt, None)
-                            if obj: media_info = {"type": mt, "file_id": obj.file_id}; break
+                            if obj:   # مدیا همون لحظه توی دیتابیس (data/media) ذخیره می‌شه
+                                media_info = {"type": mt, "file_id": obj.file_id, "path": await _persist_media(client, uid, "monshi", mt, obj.file_id, obj)}
+                                break
                     if new_text is None:
                         if r is not None and (r.text or r.caption):
                             new_text = str(r.text or r.caption)
@@ -3427,6 +3488,8 @@ def register_handlers(app, uid):
                     skip = [(e["offset"], e["offset"] + e["length"]) for e in ents]
                     ents += emap_entities(new_text, emap, skip)
                 ents.sort(key=lambda e: e["offset"])
+                _old_mp = (db[str(uid)].get("monshi_media") or {}).get("path")
+                if _old_mp and _old_mp != (media_info or {}).get("path"): _remove_media_file(_old_mp)
                 s["monshi_text"] = new_text
                 s["monshi_entities"] = ents or None
                 s["monshi_media"] = media_info
@@ -3443,6 +3506,7 @@ def register_handlers(app, uid):
                 _bug(f"[MONSHI] ثبت متن ناموفق: {e!r}")
                 await safe_edit(message, f"❌ ثبت متن منشی ناموفق بود: {type(e).__name__}: {str(e)[:150]}")
         elif act == "مدیا" and len(parts) >= 3 and parts[2] in ("حذف", "پاک"):
+            _remove_media_file((db[str(uid)].get("monshi_media") or {}).get("path"))
             s["monshi_media"] = None
             db[str(uid)]["monshi_media"] = None
             save_db(db)
@@ -4805,7 +4869,6 @@ def register_handlers(app, uid):
                     # مدیا (عکس/ویدیو/...) همراه منشی؛ اگه اکانت پرمیوم نیست و متن ایموجی پریمیوم داره، مدیا بدون کپشن می‌ره و متن جدا از طریق ربات
                     try:
                         mt = media.get("type")
-                        send_func = getattr(client, f"send_{mt}")
                         kw = {"reply_to_message_id": message.id}
                         cap_in = bool(text) and mt not in ("sticker", "video_note") and (is_prem or not customs)
                         if cap_in:
@@ -4813,7 +4876,7 @@ def register_handlers(app, uid):
                             if ents:
                                 kw["caption_entities"] = build_pyro_entities(ents if is_prem else [e for e in ents if not e.get("custom_emoji_id")])
                                 kw["parse_mode"] = enums.ParseMode.DISABLED
-                        await send_func(message.chat.id, media["file_id"], **kw)
+                        await _send_media(client, message.chat.id, mt, media["file_id"], media.get("path"), **kw)
                         sent = cap_in or not text
                     except FloodWait: raise
                     except Exception as e: _bug(f"[MONSHI] ارسال مدیا شکست خورد: {e!r}")
@@ -5015,18 +5078,18 @@ def register_handlers(app, uid):
                 # ایموجی پریمیومِ داخل پیام + تریگرهای ثبت‌شده (.ثبت ایموجی) → متن نهایی و entityهای بنر (مثل منشی)
                 _t1, _e1, _only, _hit = analyze_premium_text(str(_text0), _pasted, _emap, bool(_emap))
                 banner = {"text": _t1, "entities": _e1 or None, "mode": "کپی", "targets": {}, "is_group": False}
-                _save_line = ""
-                is_prem_acct = bool(USER_SETTINGS[uid].get("is_real_premium", False))
 
                 try:
                     if src is not None and getattr(src, "media_group_id", None):
                         group_msgs = await app.get_media_group(src.chat.id, src.id)
                         group_items = []
-                        for m in group_msgs:
+                        _gtag = f"banner_{int(time.time())}"
+                        for gi, m in enumerate(group_msgs):
                             for mt in ["photo", "video", "document", "animation", "audio"]:
                                 obj = getattr(m, mt, None)
                                 if obj:
-                                    group_items.append({"type": mt, "file_id": obj.file_id, "caption": m.caption or ""})
+                                    group_items.append({"type": mt, "file_id": obj.file_id, "caption": m.caption or "",
+                                                        "path": await _persist_media(app, uid, f"{_gtag}_{gi}", mt, obj.file_id, obj)})
                                     break
                         banner["is_group"] = True
                         banner["group_items"] = group_items
@@ -5035,18 +5098,21 @@ def register_handlers(app, uid):
                         banner["source_chat_id"] = "me"
                         banner["saved_msg_ids"] = [m.id for m in saved_msgs]
                     else:
-                        media_type, file_id = None, None
+                        media_type, file_id, media_obj = None, None, None
                         if src is not None:
                             for mt in ["photo", "video", "document", "animation", "audio", "voice", "video_note", "sticker"]:
                                 obj = getattr(src, mt, None)
-                                if obj: media_type, file_id = mt, obj.file_id; break
+                                if obj: media_type, file_id, media_obj = mt, obj.file_id, obj; break
                         banner["media_type"] = media_type
                         banner["file_id"] = file_id
-                        banner["source_chat_id"], banner["source_msg_id"], _method, _note = await _save_banner_to_saved(
-                            app, message.chat.id, rid, banner, is_prem_acct, bool(_pasted), _via_bot)
-                        _save_line = {"bot": "📥 ذخیره‌ی Saved Messages: از طریق ربات (via @bot) ✅",
-                                      "forward": "📥 ذخیره‌ی Saved Messages: فوروارد", "copy": "📥 ذخیره‌ی Saved Messages: کپی"}[_method]
-                        if _note: _save_line += f"\n⚠️ {_note}"
+                        if media_type and file_id:   # مدیا همون لحظه توی دیتابیس (data/media) ذخیره می‌شه
+                            banner["media_path"] = await _persist_media(app, uid, f"banner_{int(time.time())}", media_type, file_id, media_obj)
+                        # مبدأ فوروارد: اگه پیام اصلی توی یه چت عادی (نه Saved Messages) و بدون via @bot باشه، مستقیم از همون فوروارد می‌شه
+                        _me_id = getattr(message.from_user, "id", None)
+                        if not _via_bot and message.chat.id != _me_id:
+                            banner["origin_chat_id"], banner["origin_msg_id"] = message.chat.id, rid
+                        banner["source_chat_id"], banner["source_msg_id"] = await _save_banner_to_saved(
+                            app, message.chat.id, rid, banner, _via_bot)
                 except Exception as e:
                     _bug(f"[DEBUG] خطا در سیو بنر توی Saved Messages: {e!r}")
                     banner["media_type"], banner["file_id"] = None, None
@@ -5057,7 +5123,7 @@ def register_handlers(app, uid):
                 save_db(db)
                 USER_SETTINGS[uid]["tabchi_banners"] = banners
                 _emo_n = len(banner["entities"]) if banner.get("entities") else 0
-                return await safe_edit(message, f"✅ بنر شماره {new_num} ثبت شد." + (f"\n💎 {_emo_n} ایموجی پریمیوم ذخیره شد." if _emo_n else "") + (f"\n{_save_line}" if _save_line else ""))
+                return await safe_edit(message, f"✅ بنر شماره {new_num} ثبت شد." + (f"\n💎 {_emo_n} ایموجی پریمیوم ذخیره شد." if _emo_n else ""))
             except Exception as e:
                 _bug(f"[TABCHI] ثبت بنر ناموفق: {e!r}")
                 return await safe_edit(message, f"❌ ثبت بنر ناموفق بود: {type(e).__name__}: {str(e)[:150]}")
