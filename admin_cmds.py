@@ -4,9 +4,12 @@
 بخش سلف (Pyrogram) — register_core:
   .کوکی   تست سلامت کوکی یوتیوب و اینستاگرام
   .چنل    ریپلای روی هر پیام (مثلاً توی Saved Messages) → همان پیام با مدیا/کپشن/استایل و ایموجی پریمیوم توی @AtlasSelf ارسال می‌شود
+          (ایموجی‌های پریمیوم موقع کپی با آیدی‌شان جایگزین می‌شوند و موقع ارسال دوباره به ایموجی پریمیوم تبدیل می‌شوند)
   .گروه   مثل بالا، توی @AtlasSelfGap
   .ربات   مثل بالا، ولی به‌صورت «via @ربات‌اینلاین» توسط خود اکانت توی چت @AtlasSelfBot ارسال می‌شود
           (چون ربات به ربات نمی‌تواند پیام بدهد)
+  .ادمین  یک پیام + دکمه‌ی «باز کردن مینی اپ ادمین» می‌فرستد؛ لینک از متغیر محیطی ADMIN_MINIAPP_URL خوانده می‌شود
+          (لینک مستقیم مینی اپ در BotFather مثل https://t.me/ربات/اسم؛ بدون https:// هم قبول می‌شود)
 
 بخش ربات اینلاین (aiogram) — register_panel / handle_inline:
   سلف پیام را (همراه مدیا) برای ربات اینلاین می‌فرستد و entityهای ایموجی پریمیوم (با آیدی هر ایموجی) را داخل یک فایل کوچک
@@ -16,6 +19,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 
 IPC_DIR = "ipc_queue"
@@ -29,6 +33,135 @@ TARGETS = {
 }
 # نام دستور → نوع مقصد
 POST_COMMANDS = {"چنل": "channel", "گروه": "group", "ربات": "bot"}
+
+# یوزرنیم «مستر بات» را خود مستر بات موقع روشن‌شدن توی این فایل می‌نویسد (سلف و ربات‌ها پوشه‌ی مشترک دارند)
+MASTER_USERNAME_FILE = os.path.join(IPC_DIR, "master_bot_username.txt")
+
+
+def admin_miniapp_link():
+    """لینک مینی اپ ادمین (متغیر محیطی ADMIN_MINIAPP_URL) نرمال‌شده؛ تنظیم نشده = رشته‌ی خالی."""
+    try:
+        import env_config as _env
+        v = _env.get("ADMIN_MINIAPP_URL", "") or ""
+    except Exception:
+        v = os.environ.get("ADMIN_MINIAPP_URL", "")
+    v = v.strip().strip("<>\"'")
+    if v.startswith("@"):
+        v = "https://t.me/" + v[1:]
+    elif re.match(r"^(www\.)?(t|telegram)\.me/", v, re.I):
+        v = "https://" + v
+    elif v and not re.match(r"^(https?|tg)://", v, re.I):
+        v = "https://" + v
+    return v
+
+
+def write_master_username(username):
+    try:
+        os.makedirs(IPC_DIR, exist_ok=True)
+        with open(MASTER_USERNAME_FILE, "w", encoding="utf-8") as f:
+            f.write(str(username or "").lstrip("@"))
+    except Exception:
+        pass
+
+
+def read_master_username():
+    try:
+        with open(MASTER_USERNAME_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip().lstrip("@") or None
+    except Exception:
+        return None
+
+
+# ───────────────────── تبدیل ایموجی پریمیوم ⇄ آیدی ایموجی ─────────────────────
+# اکانت سلف پریمیوم ندارد؛ پس موقع کپی پیام، هر ایموجی پریمیوم با «آیدی»اش جایگزین می‌شود:
+#     {pe:<آیدی>:<ایموجی ساده>}      مثل   {pe:5368324170671202286:😀}
+# و موقع ارسال به چنل/گروه/ربات، دوباره همین الگوها به ایموجی پریمیوم واقعی (custom_emoji) تبدیل می‌شوند.
+# (خودت هم می‌توانی دستی همین الگو را بنویسی؛ بخش «:ایموجی ساده» اختیاری است.)
+# offset/length همه‌ی entityها بر اساس UTF-16 است، پس موقع جایگزینی باید دوباره محاسبه شوند.
+_PE_RE = re.compile(r"\{pe:(\d+)(?::([^{}]*))?\}")
+_PE_DEFAULT_FALLBACK = "⭐"
+
+
+def _u16(s):
+    return len(s.encode("utf-16-le")) // 2
+
+
+def _remap_pos(pos, repls, is_end):
+    """جای قدیمی یک offset را بعد از جایگزینی‌ها (old_off, old_len, new_len) به جای جدید می‌برد."""
+    delta = 0
+    for off, old_len, new_len in repls:
+        if off + old_len <= pos:
+            delta += new_len - old_len
+        elif off < pos:      # وسط یک قطعه‌ی جایگزین‌شده افتاده
+            return off + delta + (new_len if is_end else 0)
+        else:
+            break
+    return pos + delta
+
+
+def _remap_entities(ents, repls, drop_custom):
+    out = []
+    for d in ents or []:
+        if drop_custom and d.get("type") == "custom_emoji":
+            continue
+        o = d["offset"]
+        no = _remap_pos(o, repls, False)
+        ne = _remap_pos(o + d["length"], repls, True)
+        if ne <= no:
+            continue
+        nd = dict(d)
+        nd["offset"], nd["length"] = no, ne - no
+        out.append(nd)
+    return out
+
+
+def encode_premium_emoji(text, ents):
+    """(متن، entityها) → متنی که ایموجی‌های پریمیومش با {pe:آیدی:ایموجی} عوض شده + entityهای باقی‌مانده."""
+    customs = sorted((d for d in ents or [] if d.get("type") == "custom_emoji" and d.get("custom_emoji_id")),
+                     key=lambda d: d["offset"])
+    if not customs:
+        return text, list(ents or [])
+    raw = (text or "").encode("utf-16-le")
+    parts, repls, last = [], [], 0
+    for d in customs:
+        o, l = d["offset"], d["length"]
+        if o < last:
+            continue
+        parts.append(raw[last * 2:o * 2].decode("utf-16-le", "ignore"))
+        fb = raw[o * 2:(o + l) * 2].decode("utf-16-le", "ignore").replace("{", "").replace("}", "").replace(":", "")
+        marker = "{pe:%s:%s}" % (d["custom_emoji_id"], fb)
+        parts.append(marker)
+        repls.append((o, l, _u16(marker)))
+        last = o + l
+    parts.append(raw[last * 2:].decode("utf-16-le", "ignore"))
+    return "".join(parts), _remap_entities(ents, repls, drop_custom=True)
+
+
+def decode_premium_emoji(text, ents):
+    """عکس encode: هر {pe:آیدی:ایموجی} → یک entity از نوع custom_emoji روی همان ایموجی ساده."""
+    text = text or ""
+    if "{pe:" not in text:
+        return text, list(ents or [])
+    out, repls, new_ents = [], [], []
+    last, old16, new16 = 0, 0, 0
+    for m in _PE_RE.finditer(text):
+        before = text[last:m.start()]
+        old16 += _u16(before)
+        new16 += _u16(before)
+        m16 = _u16(m.group(0))
+        fb = m.group(2) or _PE_DEFAULT_FALLBACK
+        fb16 = _u16(fb)
+        out += [before, fb]
+        repls.append((old16, m16, fb16))
+        new_ents.append({"type": "custom_emoji", "offset": new16, "length": fb16, "custom_emoji_id": m.group(1)})
+        old16 += m16
+        new16 += fb16
+        last = m.end()
+    out.append(text[last:])
+    merged = _remap_entities(ents, repls, drop_custom=False) + new_ents
+    merged.sort(key=lambda d: (d["offset"], -d["length"]))
+    return "".join(out), merged
+
 
 # فهرست دستورهایی که این فایل ثبت می‌کند (core_bot برای کنار گذاشتن‌شان از هندلر عمومی متن استفاده می‌کند)
 ADMIN_COMMAND_NAMES = ["کوکی", *POST_COMMANDS.keys()]
@@ -129,17 +262,23 @@ def register_core(app, uid, *, admin_id, helper_username, safe_edit, cookie_chec
 
         text = src.text or src.caption or ""
         ents = src.entities if src.text else src.caption_entities
+        # اکانت پریمیوم ندارد: ایموجی‌های پریمیوم پیام با آیدی‌شان جایگزین می‌شوند؛ ربات موقع ارسال دوباره تبدیل‌شان می‌کند
+        text, ents_d = encode_premium_emoji(text, _ents_to_dicts(ents))
         token = os.urandom(6).hex()
         _cleanup_old_jobs()
         _job_write(token, {
-            "kind": kind, "target": TARGETS[kind], "text": text, "ents": _ents_to_dicts(ents),
+            "kind": kind, "target": TARGETS[kind], "text": text, "ents": ents_d,
             "status": "pending", "ts": time.time(),
         })
         await safe_edit(message, "⏳ در حال ارسال...", brand=False)
         try:
             # ۱) کپی پیام (مدیا + کپشن) برای ربات اینلاین؛ ۲) دستور کنترلی به‌صورت ریپلای روی آن
-            copied = await client.copy_message(helper_username, src.chat.id, src.id)
-            await client.send_message(helper_username, f"/apost {token}", reply_to_message_id=copied.id)
+            # .چنل و .گروه از طریق «مستر بات» ارسال می‌شوند؛ .ربات (اینلاین) همچنان با ربات اینلاین
+            sender_bot = helper_username
+            if kind in ("channel", "group"):
+                sender_bot = read_master_username() or helper_username
+            copied = await client.copy_message(sender_bot, src.chat.id, src.id)
+            await client.send_message(sender_bot, f"/apost {token}", reply_to_message_id=copied.id)
             if kind in ("channel", "group"):
                 j = await _wait_status(token, ("ok", "error"))
                 if j and j.get("status") == "ok":
@@ -167,6 +306,23 @@ def register_core(app, uid, *, admin_id, helper_username, safe_edit, cookie_chec
         try: await message.delete()
         except Exception as _swl: swallowed(_swl)
 
+    # ───────── .ادمین ─────────
+    @app.on_message(filters.me & filters.command("ادمین", prefixes="."))
+    async def admin_miniapp_cmd(client, message):
+        """پیام + دکمه‌ی مینی اپ ادمین را از طریق ربات اینلاین توی همین چت می‌فرستد."""
+        if not admin_miniapp_link():
+            return await safe_edit(message, "⚠️ لینک مینی اپ ادمین تنظیم نشده.\nمتغیر محیطی `ADMIN_MINIAPP_URL` را مقدار بده و دوباره امتحان کن.", brand=False)
+        try:
+            results = await client.get_inline_bot_results(helper_username, "adminapp")
+            if not results or not results.results:
+                return await safe_edit(message, "❌ ربات اینلاین نتیجه‌ای نساخت (از ربات پنل /start زده شده؟).", brand=False)
+            await client.send_inline_bot_result(message.chat.id, results.query_id, results.results[0].id)
+            try: await message.delete()
+            except Exception as _swl: swallowed(_swl)
+        except Exception as e:
+            bug(f"[ADMIN-MINIAPP] {e!r}")
+            await safe_edit(message, f"❌ ارسال ناموفق: {str(e)[:150]}", brand=False)
+
     for _name, _kind in POST_COMMANDS.items():
         def _mk(kind):
             async def _h(client, message): return await _post_cmd(client, message, kind)
@@ -187,6 +343,12 @@ def _aio_entities(ents):
     return out
 
 
+def _job_text_ents(job):
+    """متن و entityهای نهایی کار؛ الگوهای {pe:آیدی:ایموجی} اینجا به ایموجی پریمیوم واقعی تبدیل می‌شوند."""
+    text, ents = decode_premium_emoji(job.get("text") or "", job.get("ents"))
+    return text, _aio_entities(ents)
+
+
 def _media_of(m):
     """(نوع, file_id) مدیای پیام یا (None, None)"""
     if m.animation: return "animation", m.animation.file_id
@@ -200,15 +362,10 @@ def _media_of(m):
     return None, None
 
 
-def register_panel(dp, bot, admin_id, bug=print):
-    """هندلر پیام /apost <token> (فقط از ادمین)"""
-    from aiogram import Router
-    from aiogram.filters import Command, CommandObject
+def _make_apost_handler(bot, admin_id, bug):
+    from aiogram.filters import CommandObject
     from aiogram.types import Message
 
-    router = Router()
-
-    @router.message(Command("apost"))
     async def apost_cmd(message: Message, command: CommandObject):
         if not message.from_user or str(message.from_user.id) != str(admin_id):
             return
@@ -223,12 +380,12 @@ def register_panel(dp, bot, admin_id, bug=print):
                 job.update({"media_type": mtype, "file_id": fid, "status": "ready"})
                 _job_write(token, job)
             else:
-                ents = _aio_entities(job["ents"])
+                jtext, ents = _job_text_ents(job)
                 if mtype:
                     await bot.copy_message(job["target"], src.chat.id, src.message_id,
-                                           caption=job["text"] or None, caption_entities=ents or None, parse_mode=None)
+                                           caption=jtext or None, caption_entities=ents or None, parse_mode=None)
                 else:
-                    await bot.send_message(job["target"], job["text"], entities=ents or None, parse_mode=None)
+                    await bot.send_message(job["target"], jtext, entities=ents or None, parse_mode=None)
                 job["status"] = "ok"
                 _job_write(token, job)
         except Exception as e:
@@ -241,17 +398,51 @@ def register_panel(dp, bot, admin_id, bug=print):
                 try: await bot.delete_message(message.chat.id, mid)
                 except Exception: pass
 
+    return apost_cmd
+
+
+def register_master(dp, bot, admin_id, bug=print):
+    """ثبت مستقیم روی dp مستر بات (باید قبل از هندلر عمومی پیام ثبت شود)؛ ارسال پیام ادمین به چنل/گروه با ایموجی پریمیوم."""
+    from aiogram.filters import Command
+    dp.message.register(_make_apost_handler(bot, admin_id, bug), Command("apost"))
+
+
+def register_panel(dp, bot, admin_id, bug=print):
+    """هندلر پیام /apost <token> (فقط از ادمین)"""
+    from aiogram import Router
+    from aiogram.filters import Command, CommandObject
+    from aiogram.types import Message
+
+    router = Router()
+
+    router.message.register(_make_apost_handler(bot, admin_id, bug), Command("apost"))
+
     dp.include_router(router)
 
 
 async def handle_inline(inline_query, admin_id):
-    """جواب کوئری اینلاین apost|<token> (فقط ادمین). True یعنی کوئری مال این ماژول بود."""
+    """جواب کوئری اینلاین apost|<token> و adminapp (فقط ادمین). True یعنی کوئری مال این ماژول بود."""
     from aiogram.types import (
         InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultCachedPhoto, InlineQueryResultCachedVideo,
         InlineQueryResultCachedMpeg4Gif, InlineQueryResultCachedDocument, InlineQueryResultCachedAudio,
         InlineQueryResultCachedVoice, InlineQueryResultCachedSticker,
     )
     q = inline_query.query or ""
+    if q.strip().lower() == "adminapp":
+        from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+        link = admin_miniapp_link()
+        if str(inline_query.from_user.id) != str(admin_id) or not link:
+            await inline_query.answer([], cache_time=0, is_personal=True)
+            return True
+        btn = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🛠 باز کردن مینی اپ ادمین", url=link)]])
+        try:
+            await inline_query.answer([InlineQueryResultArticle(
+                id="adminapp", title="مینی اپ ادمین",
+                input_message_content=InputTextMessageContent(message_text="🛠 <b>مینی اپ ادمین</b>\n\nبرای ورود روی دکمه‌ی زیر بزن.", parse_mode="HTML"),
+                reply_markup=btn)], cache_time=0, is_personal=True)
+        except Exception:
+            await inline_query.answer([], cache_time=0, is_personal=True)
+        return True
     if not q.startswith("apost|"):
         return False
     if str(inline_query.from_user.id) != str(admin_id):
@@ -261,7 +452,7 @@ async def handle_inline(inline_query, admin_id):
     if not job or job.get("kind") != "bot" or job.get("status") != "ready":
         await inline_query.answer([], cache_time=0, is_personal=True)
         return True
-    text, ents = job.get("text") or "", _aio_entities(job.get("ents"))
+    text, ents = _job_text_ents(job)
     mt, fid, rid = job.get("media_type"), job.get("file_id"), "apost"
     cap = dict(caption=text or None, caption_entities=ents or None, parse_mode=None)
     if mt == "photo": r = InlineQueryResultCachedPhoto(id=rid, photo_file_id=fid, **cap)
