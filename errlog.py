@@ -93,6 +93,11 @@ def setup():
 
     h = logging.StreamHandler(sys.stdout)
     h.setFormatter(_OneLine())
+
+    class _Quiet(logging.Filter):   # پیام‌های بی‌خطر huggingface_hub که BUG نیستند
+        def filter(self, record):
+            return "No files have been modified since last commit" not in record.getMessage()
+    h.addFilter(_Quiet())
     root = logging.getLogger()
     root.handlers[:] = [h]
     root.setLevel(logging.ERROR)

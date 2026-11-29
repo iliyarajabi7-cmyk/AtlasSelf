@@ -101,6 +101,7 @@ PREMIUM_EMOJI_MAP = {
     "⏸": "5935893009232040048",
     "👁‍🗨": "5938388342281343001",
     "❓": "6037181145664198594",
+    "🏆": "6089185885289454318",
 }
 
 # ۳) هفت ایموجی متن «❓ سلف چیست؟» به ترتیب (🤖 ✨ 📸 🎙 📢 🎵 ⚡)
@@ -111,7 +112,18 @@ PE_WHAT_IS = ("5287564109603158826", "5366256839702889317", "5775985995207937755
 def _random_device_name():
     return random.choice(_REAL_DEVICES)
 
-def build_device_params(brand=None, existing=None):
+# دیوایس ثابت برای لاگین‌های جدید (فقط انگلیسی)
+LOGIN_DEVICE_MODEL = "iPhone 19 Pro Max"
+LOGIN_SYSTEM_VERSION = "iOS 26.0"
+
+def build_device_params(brand=None, existing=None, login=False):
+    # login=True: لاگین/ورود جدید → همیشه دیوایس ثابت بالا
+    if login:
+        return {
+            "device_model": LOGIN_DEVICE_MODEL,
+            "system_version": LOGIN_SYSTEM_VERSION,
+            "app_version": brand or (existing or {}).get("app_version") or DEFAULT_APP_VERSION,
+        }
     if existing and existing.get("device_model"):
         return {
             "device_model": existing.get("device_model"),
@@ -173,7 +185,7 @@ try:
         async def __call__(self, make_request, bot, method):
             originals = {}
             try:
-                if type(method).__name__ in _PE_TEXT_METHODS:
+                if type(method).__name__ in _PE_TEXT_METHODS and not (getattr(method, "entities", None) or getattr(method, "caption_entities", None)):
                     pm = getattr(method, "parse_mode", None)
                     if not isinstance(pm, str) or pm.upper() == "HTML":   # متن‌های HTML (پیش‌فرض ربات)
                         for attr in ("text", "caption"):
@@ -228,18 +240,12 @@ _db["config"]["gift_codes"] = _db["config"].get("gift_codes", {})
 _db["config"]["fjoin_active"] = _db["config"].get("fjoin_active", False)
 _db["config"]["fjoin"] = _db["config"].get("fjoin", [])
 _db["config"]["gateway"] = _db["config"].get("gateway", {"active": False, "merchant": ""})
+# پاکسازیِ دیتای قدیمیِ بازار نماینده‌ها (قابلیتش حذف شده)
 _db["config"].pop("discount_reseller_codes", None)
 _db.pop("reseller_market", None)
 
-_db["config"]["module_prices"] = {
-    "full_package": 3, "p_clock": 5, "p_guard": 3, "p_tabchi": 3,
-    "p_dl": 2, "p_music": 2, "p_v2ray": 2, "p_translate": 2, "p_forcejoin": 2,
-    "p_locks": 2, "p_tag": 2, "p_purge": 2, "p_comment": 2, "p_cheat": 1,
-    "p_action": 1, "p_textmode": 1, "p_monshi": 1, "p_filter": 1, "p_autoreply": 1,
-    "p_react": 1, "p_spam": 1, "p_mute": 1, "p_tts": 1, "p_crypto": 1,
-    "p_readall": 1, "p_qr": 1, "p_profile": 1, "p_logo": 1, "p_anim": 1,
-    "p_schedule": 2, "p_screen": 1, "p_ping": 0, "p_info": 0
-}
+# مصرف ساعتی ثابت سلف؛ مقداری که ادمین تنظیم کرده با ری‌استارت ریست نمی‌شود (قیمت تک‌تک ماژول‌ها حذف شد)
+_db["config"]["module_prices"] = {"full_package": (_db["config"].get("module_prices") or {}).get("full_package", 3)}
 
 _db["config"].pop("panel_config", None)  # چیدمان پنل حالا داخل panel_bot.py است
 save_db(_db)
@@ -252,7 +258,6 @@ def init_user(db, user_id, message=None):
         username = message.from_user.username if message else ""
         db[uid] = {
             "status": "inactive", "mah_balance": 0,
-            "active_modules": [], "has_full_package": True,
             "join_date": jdatetime.datetime.fromgregorian(datetime=get_iran_time()).strftime("%Y/%m/%d - %H:%M"),
             "last_test_date": None, "paused_at": None, "phone": None,
             "first_name": first_name, "username": username,
@@ -326,7 +331,7 @@ async def check_fjoin_status(user_id, db):
 
 def get_hourly_drain(db, user_id):
     u = db[str(user_id)]
-    return db["config"]["module_prices"].get("full_package", 3)  # فروشگاه ماژول حذف شده؛ همه قابلیت‌ها فعال و مصرف ثابت
+    return db["config"]["module_prices"].get("full_package", 3)  # مصرف ساعتیِ ثابت سلف
 
 def calculate_remaining_time(db, user_id):
     u = db[str(user_id)]
@@ -440,31 +445,37 @@ def parse_uid(text):
     v = parse_int(text, 1, 10**13)
     return str(v) if v is not None and len(str(v)) >= 5 else None
 
-def do_transfer(db, from_uid, target_uid, amount):
-    """انتقال امن میلی‌آمپر؛ در صورت خطا متن خطا را برمی‌گرداند و در غیر این صورت None."""
-    # چک موجودی و کسر روی دیتابیسِ تازه و بدون هیچ await انجام می‌شود؛ پس دو درخواست هم‌زمان با موجودیِ قدیمی (db که اول هندلر لود شده) هر دو رد نمی‌شوند.
-    from_uid, target_uid = str(from_uid), str(target_uid)
-    try: amount = int(amount)
-    except (TypeError, ValueError): return "مقدار نامعتبر است."
-    if amount < 1: return "مقدار نامعتبر است."
-    if target_uid == from_uid: return "نمی‌توانید به خودتان انتقال دهید."
-    if not target_uid.isdigit(): return "این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد)."
-    fresh = load_db()
-    if from_uid not in fresh: return "حساب شما پیدا نشد."
-    if target_uid not in fresh: return "این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد)."
-    bal = fresh[from_uid].get("mah_balance", 0)
-    if not isinstance(bal, (int, float)) or bal < amount: return "موجودی شما کافی نیست!"
-    tax = calc_transfer_tax(amount)
-    fresh[from_uid]["mah_balance"] = bal - amount
-    fresh[target_uid]["mah_balance"] = fresh[target_uid].get("mah_balance", 0) + (amount - tax)
-    save_db(fresh)
-    return None
-
 TRANSFER_TAX_PERCENT = 10   # مالیات انتقال شارژ (درصد)
 
 def calc_transfer_tax(amount):
-    """مالیات انتقال؛ همیشه رو به پایین گرد می‌شود (مثلاً 9.74 ⇒ 9)."""
+    """مالیات انتقال؛ همیشه رو به پایین گرد می‌شود (مثلاً 9.74 ⇒ 9). مالیات از موجودی «فرستنده» اضافه بر مبلغ کسر می‌شود."""
     return (int(amount) * TRANSFER_TAX_PERCENT) // 100
+
+def do_transfer_ex(db, from_uid, target_uid, amount):
+    """انتقال امن میلی‌آمپر با مالیات از فرستنده: گیرنده کل «مبلغ» را می‌گیرد و از فرستنده «مبلغ + مالیات» کم می‌شود.
+    خروجی: (خطا, مالیات, موجودی‌فرستنده, موجودی‌گیرنده)؛ خطا None یعنی موفق."""
+    # چک موجودی و کسر روی دیتابیسِ تازه و بدون هیچ await انجام می‌شود؛ پس دو درخواست هم‌زمان با موجودیِ قدیمی هر دو رد نمی‌شوند.
+    from_uid, target_uid = str(from_uid), str(target_uid)
+    try: amount = int(amount)
+    except (TypeError, ValueError): return ("مقدار نامعتبر است.", 0, 0, 0)
+    if amount < 1: return ("مقدار نامعتبر است.", 0, 0, 0)
+    if target_uid == from_uid: return ("نمی‌توانید به خودتان انتقال دهید.", 0, 0, 0)
+    if not target_uid.isdigit(): return ("این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد).", 0, 0, 0)
+    fresh = load_db()
+    if from_uid not in fresh: return ("حساب شما پیدا نشد.", 0, 0, 0)
+    if target_uid not in fresh: return ("این کاربر در ربات وجود ندارد (باید یک بار ربات را استارت کرده باشد).", 0, 0, 0)
+    tax = calc_transfer_tax(amount)
+    bal = fresh[from_uid].get("mah_balance", 0)
+    if not isinstance(bal, (int, float)) or bal < amount + tax:
+        return (f"موجودی شما کافی نیست! (مبلغ + مالیات = {amount + tax:,} میلی‌آمپر نیاز است)", tax, 0, 0)
+    fresh[from_uid]["mah_balance"] = bal - amount - tax
+    fresh[target_uid]["mah_balance"] = fresh[target_uid].get("mah_balance", 0) + amount
+    save_db(fresh)
+    return (None, tax, int(fresh[from_uid]["mah_balance"]), int(fresh[target_uid]["mah_balance"]))
+
+def do_transfer(db, from_uid, target_uid, amount):
+    """انتقال امن میلی‌آمپر؛ در صورت خطا متن خطا را برمی‌گرداند و در غیر این صورت None."""
+    return do_transfer_ex(db, from_uid, target_uid, amount)[0]
 
 def get_blocked_list(db):
     return [str(x) for x in db.get("config", {}).get("blocked_users", [])]
@@ -886,6 +897,187 @@ def user_info_view(db, target):
     ]
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
+# ───────────── رصد گروه: هر پیامی که «موجودی» داشته باشه → ریپلای با موجودی خودِ فرستنده ─────────────
+# باید قبل از message_handler عمومی ثبت بشه (aiogram به ترتیب ثبت چک می‌کنه)، وگرنه پیام‌های گروه با شناسه‌ی گروه به‌عنوان «کاربر» ثبت می‌شن.
+BALANCE_GROUP_USERNAME = "atlasselfgap"
+BALANCE_KEYWORD = "موجودی"
+E_BAL_BTN_ID = PREMIUM_EMOJI_MAP["⚡"]   # آیکن دکمه‌ی موجودی
+
+# ───────────── بازی شرط‌بندی توی گروه: «بازی [مقدار]» ─────────────
+GAME_HEADER = "• ━━━ 𝐀𝐭𝐥𝐚𝐬𝐒𝐞𝐥𝐟 ━━━ •"
+_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+GROUP_CMDS_KEYWORD = "دستورات"
+GROUP_CMDS_TEXT = (
+    "⚡ <b>دستورات گروه :</b>\n\n"
+    "🔋 موجودی\n"
+    "🎁 بازی عدد\n💸 انتقال عدد (ریپلای روی پیام فرد)\n\n"
+    "👇 همچنین میتوانید از دکمه های زیر برای دستورات استفاده کنید"
+)
+def _group_cmds_kb():
+    """کیبورد دکمه‌ایِ گروه (Reply Keyboard): با زدن هر دکمه همان متنِ دکمه (بدون ایموجی) توی گروه فرستاده می‌شود."""
+    bolt, batt = PREMIUM_EMOJI_MAP["⚡"], PREMIUM_EMOJI_MAP["🔋"]
+    def _b(text, style, icon):
+        return KeyboardButton(text=text, style=style, icon_custom_emoji_id=icon)
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [_b("موجودی", ButtonStyle.PRIMARY, batt)],
+            [_b("بازی 20", ButtonStyle.SUCCESS, bolt), _b("بازی 100", ButtonStyle.SUCCESS, bolt)],
+            [_b("بازی 500", ButtonStyle.SUCCESS, bolt), _b("بازی 1000", ButtonStyle.SUCCESS, bolt)],
+        ],
+        resize_keyboard=True,   # بدون selective: کیبورد برای همه‌ی اعضای گروه نمایش داده می‌شود
+    )
+
+GROUP_KB_HIDE_AFTER = 20   # بعد از این تعداد پیام در گروه، کیبورد دکمه‌ای جمع می‌شود
+GROUP_KB_COUNTER = {}      # chat_id -> تعداد پیام‌های بعد از آخرین «دستورات» (فقط توی حافظه)
+
+async def _group_kb_hide(chat_id):
+    """کیبورد را برای همه برمی‌گیرد. تلگرام راهی بدون پیام ندارد، پس یک پیامِ بی‌صدا با ReplyKeyboardRemove
+    فرستاده و «بلافاصله» (بدون هیچ تأخیری) پاک می‌شود تا چیزی توی گروه نماند."""
+    try:
+        m = await bot.send_message(chat_id, "\u2060", reply_markup=ReplyKeyboardRemove(), disable_notification=True)
+    except Exception:
+        try: m = await bot.send_message(chat_id, "⌨️", reply_markup=ReplyKeyboardRemove(), disable_notification=True)
+        except Exception as e:
+            return _bug(f"[GROUP_KB] جمع کردن کیبورد ناموفق: {e!r}")
+    try: await m.delete()
+    except Exception as _e: _swallowed(_e)
+
+GAME_MIN_BET = 20      # حداقل مقدار بازی (میلی‌آمپر)
+GAME_TAX_PERCENT = 10  # مالیات از جمع مبلغ‌های وسط‌گذاشته‌شده (رو به پایین گرد می‌شه)
+GAMES = {}   # game_id -> {"creator": int, "amount": int, "chat": int}   (فعلاً فقط توی حافظه)
+
+def _game_user_tag(u):
+    if u.username: return f"@{html_lib.escape(u.username)}"
+    return f'<a href="tg://user?id={u.id}">{html_lib.escape(u.first_name or "کاربر")}</a>'
+
+def _game_text(amount, creator_tag, footer):
+    return f"{GAME_HEADER}\n⚡ بازی {amount:,} میلی‌آمپر\n👤 سازنده : {creator_tag}\n{GAME_HEADER}\n{footer}"
+
+def _game_settle(g, joiner_id):
+    """کسر مبلغ از هر دو نفر + انتخاب برنده (۵۰/۵۰) + واریز جایزه؛ روی دیتابیسِ تازه و بدون هیچ await (مثل do_transfer).
+    خروجی: (خطا, برنده, بازنده, جایزه, موجودی‌برنده, موجودی‌بازنده) — خطا یکی از None / 'creator' / 'joiner' / 'missing'."""
+    c, j, amount = str(g["creator"]), str(joiner_id), g["amount"]
+    fresh = load_db()
+    if c not in fresh or j not in fresh: return ("missing", None, None, 0, 0, 0)
+    cb, jb = fresh[c].get("mah_balance", 0), fresh[j].get("mah_balance", 0)
+    if not isinstance(cb, (int, float)) or cb < amount: return ("creator", None, None, 0, 0, 0)
+    if not isinstance(jb, (int, float)) or jb < amount: return ("joiner", None, None, 0, 0, 0)
+    total = amount * 2
+    prize = total - (total * GAME_TAX_PERCENT // 100)
+    winner = random.SystemRandom().choice([c, j])
+    loser = j if winner == c else c
+    fresh[c]["mah_balance"] = cb - amount
+    fresh[j]["mah_balance"] = jb - amount
+    fresh[winner]["mah_balance"] = fresh[winner].get("mah_balance", 0) + prize
+    save_db(fresh)
+    return (None, int(winner), int(loser), prize, int(fresh[winner]["mah_balance"]), int(fresh[loser]["mah_balance"]))
+
+def _game_result_kb(prize, win_bal, lose_bal):
+    """دکمه‌های زیر پیام نتیجه: ۳ ردیف × ۲ ستون (سبز: جایزه | آبی: موجودی برنده | قرمز: موجودی بازنده).
+    ستون چپ = مقدار (⚡)، ستون راست = عنوان."""
+    noop = "grp_bal_btn"   # دکمه‌ی بدون عمل (فقط answer می‌دهد)
+    bolt, batt = PREMIUM_EMOJI_MAP["⚡"], PREMIUM_EMOJI_MAP["🔋"]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"{prize:,}", callback_data=noop, style=ButtonStyle.SUCCESS, icon_custom_emoji_id=bolt),
+         InlineKeyboardButton(text="🏆 جایزه", callback_data=noop, style=ButtonStyle.SUCCESS)],
+        [InlineKeyboardButton(text=f"{win_bal:,}", callback_data=noop, style=ButtonStyle.PRIMARY, icon_custom_emoji_id=bolt),
+         InlineKeyboardButton(text="موجودی برنده", callback_data=noop, style=ButtonStyle.PRIMARY, icon_custom_emoji_id=batt)],
+        [InlineKeyboardButton(text=f"{lose_bal:,}", callback_data=noop, style=ButtonStyle.DANGER, icon_custom_emoji_id=bolt),
+         InlineKeyboardButton(text="موجودی بازنده", callback_data=noop, style=ButtonStyle.DANGER, icon_custom_emoji_id=batt)],
+    ])
+
+def _transfer_result_kb(amount, tax, from_bal, to_bal):
+    """دکمه‌های پیام انتقال: ۴ ردیف × ۲ ستون (سبز: مبلغ | قرمز: مالیات | آبی: موجودی فرستنده | آبی: موجودی گیرنده)."""
+    noop = "grp_bal_btn"
+    bolt, batt = PREMIUM_EMOJI_MAP["⚡"], PREMIUM_EMOJI_MAP["🔋"]
+    def _v(val, st): return InlineKeyboardButton(text=f"{val:,}", callback_data=noop, style=st, icon_custom_emoji_id=bolt)
+    def _t(text, st, icon=None):
+        if icon: return InlineKeyboardButton(text=text, callback_data=noop, style=st, icon_custom_emoji_id=icon)
+        return InlineKeyboardButton(text=text, callback_data=noop, style=st)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_v(amount, ButtonStyle.SUCCESS), _t("مبلغ انتقال", ButtonStyle.SUCCESS)],
+        [_v(tax, ButtonStyle.DANGER), _t("مالیات", ButtonStyle.DANGER)],
+        [_v(from_bal, ButtonStyle.PRIMARY), _t("موجودی فرستنده", ButtonStyle.PRIMARY, batt)],
+        [_v(to_bal, ButtonStyle.PRIMARY), _t("موجودی گیرنده", ButtonStyle.PRIMARY, batt)],
+    ])
+
+async def _group_transfer(message, u, amount):
+    """«انتقال [مقدار]» با ریپلای روی پیام گیرنده؛ مالیات ۱۰٪ علاوه بر مبلغ از فرستنده کم می‌شود."""
+    r = message.reply_to_message
+    ru = r.from_user if r else None
+    if not ru or ru.is_bot:
+        return await message.reply("❌ برای انتقال، روی پیام کاربر مورد نظر ریپلای کنید.", parse_mode=ParseMode.HTML)
+    if ru.id == u.id:
+        return await message.reply("❌ نمی‌توانید به خودتان انتقال دهید.", parse_mode=ParseMode.HTML)
+    if amount < 1:
+        return await message.reply("❌ مقدار نامعتبر است.", parse_mode=ParseMode.HTML)
+    _db0 = load_db()
+    if is_blocked(_db0, u.id):
+        return await message.reply("🚫 شما توسط مدیریت از ربات بلاک شده‌اید.", parse_mode=ParseMode.HTML)
+    err, tax, from_bal, to_bal = do_transfer_ex(_db0, u.id, ru.id, amount)
+    if err:
+        return await message.reply(f"❌ {html_lib.escape(err)}", parse_mode=ParseMode.HTML)
+    await message.reply(
+        f"{E_CHK} <b>انتقال انجام شد</b>\n\nفرستنده: {_game_user_tag(u)}\nگیرنده: {_game_user_tag(ru)}",
+        reply_markup=_transfer_result_kb(amount, tax, from_bal, to_bal), parse_mode=ParseMode.HTML)
+
+async def _game_create(message, u, amount):
+    if amount < GAME_MIN_BET:
+        return await message.reply(f"❌ حداقل مقدار بازی <code>{GAME_MIN_BET}</code> میلی‌آمپر است.", parse_mode=ParseMode.HTML)
+    bal = int((load_db().get(str(u.id)) or {}).get("mah_balance", 0) or 0)
+    if bal < amount:
+        return await message.reply(f"❌ موجودی شما برای این بازی کافی نیست.\n💎 موجودی: <code>{bal:,}</code>", parse_mode=ParseMode.HTML)
+    gid = uuid.uuid4().hex[:8]
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="❌ لغو", callback_data=f"g_cancel|{gid}", style=ButtonStyle.DANGER),
+        InlineKeyboardButton(text="✅ پیوستن", callback_data=f"g_join|{gid}", style=ButtonStyle.SUCCESS),
+    ]])
+    sent = await message.reply(_game_text(amount, _game_user_tag(u), "⏳ منتظر حریف ..."), reply_markup=kb, parse_mode=ParseMode.HTML)
+    GAMES[gid] = {"creator": u.id, "amount": amount, "chat": sent.chat.id, "tag": _game_user_tag(u)}
+    if len(GAMES) > 500:   # جلوگیری از رشد بی‌پایان حافظه
+        for k in list(GAMES)[:100]: GAMES.pop(k, None)
+
+# دستور /apost از طرف ادمین (سلف: .چنل / .گروه) → ارسال با ایموجی پریمیوم توی چنل/گروه از طرف مستر بات
+import admin_cmds
+admin_cmds.register_master(dp, bot, ADMIN_ID, _bug)
+
+@dp.message(lambda m: m.chat.type in ("group", "supergroup"))
+async def group_balance_handler(message: types.Message):
+    try:
+        if (message.chat.username or "").lower() != BALANCE_GROUP_USERNAME:
+            return   # بقیه‌ی گروه‌ها: نادیده بگیر
+        _cid = message.chat.id
+        if _cid in GROUP_KB_COUNTER:   # شمارش همه‌ی پیام‌های گروه بعد از ارسال کیبورد
+            GROUP_KB_COUNTER[_cid] += 1
+            if GROUP_KB_COUNTER[_cid] >= GROUP_KB_HIDE_AFTER:
+                GROUP_KB_COUNTER.pop(_cid, None)
+                asyncio.create_task(_group_kb_hide(_cid))
+        u = message.from_user
+        if not u or u.is_bot:
+            return
+        txt = (message.text or message.caption or "").replace("ي", "ی").replace("ك", "ک")
+        gm = re.match(r"^\s*بازی\s+([0-9۰-۹٠-٩]{1,9})\s*$", txt)
+        if gm:
+            return await _game_create(message, u, int(gm.group(1).translate(_DIGITS)))
+        tm = re.match(r"^\s*انتقال\s+([0-9۰-۹٠-٩]{1,9})\s*$", txt)
+        if tm:
+            return await _group_transfer(message, u, int(tm.group(1).translate(_DIGITS)))
+        if txt.strip() == GROUP_CMDS_KEYWORD:
+            await message.reply(GROUP_CMDS_TEXT, reply_markup=_group_cmds_kb(), parse_mode=ParseMode.HTML)
+            GROUP_KB_COUNTER[message.chat.id] = 0   # از همین‌جا ۲۰ پیام بعدی شمرده می‌شود
+            return
+        if BALANCE_KEYWORD not in txt:
+            return
+        # فقط خوندن؛ برای کسی که توی ربات ثبت‌نام نکرده حساب ساخته نمی‌شه و موجودی ۰ نشون داده می‌شه
+        bal = int((load_db().get(str(u.id)) or {}).get("mah_balance", 0) or 0)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=f"{bal:,} میلی‌آمپر", callback_data="grp_bal_btn",
+                                 style=ButtonStyle.PRIMARY, icon_custom_emoji_id=E_BAL_BTN_ID)
+        ]])
+        await message.reply("🔋 موجودی شما", reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        _bug(f"[GROUP_BAL] {e!r}")
+
 @dp.message()
 async def message_handler(message: types.Message):
     try:
@@ -940,7 +1132,18 @@ async def message_handler(message: types.Message):
                 save_db(db)
 
         if txt.startswith("/start") or txt == "❌ لغو" or txt == "❌ لغو عملیات":
-            return await message.answer(f"👋 <b>به فروشگاه نیترو سلف خوش آمدید!</b>\nاز منوی شیشه‌ای زیر یکی از گزینه‌ها را انتخاب کنید:", reply_markup=main_menu_keyboard(db, user_id))
+            _nm = esc((db[str(user_id)].get("first_name") or (message.from_user.first_name if message.from_user else "") or "دوست عزیز").strip()[:25])
+            _welcome = (
+                f"{E_DIA} <b>𝐀𝐭𝐥𝐚𝐬𝐒𝐞𝐥𝐟</b>\n"
+                f"━━━━━━━━━━━━━━\n\n"
+                f"سلام <a href=\"tg://user?id={user_id}\"><b>{_nm}</b></a> جان {E_LGH}\n"
+                f"به اطلس سلف خوش اومدی؛ اینجا اکانتت یه سطح بالاتر می‌ره!\n\n"
+                f"{E_CHK} فعال‌سازی سریع و کاملاً خودکار\n"
+                f"{E_WAL} شارژ آسان با پرداخت امن\n"
+                f"{E_LGH} پشتیبانی همیشه کنارته\n\n"
+                f"👇 از منوی زیر شروع کن:"
+            )
+            return await message.answer(_welcome, reply_markup=main_menu_keyboard(db, user_id))
 
         _cmd = txt.split()[0].split("@")[0].lower().lstrip("/") if txt.startswith("/") and txt.split() else ""
         if _cmd in CMD_TO_CALLBACK:
@@ -1226,8 +1429,8 @@ async def message_handler(message: types.Message):
             if _err: return await message.answer(f"{E_CRS} {_err}", reply_markup=cancel_keyboard())
             del user_states[user_id]; del temp_clients[user_id]
             _tax = calc_transfer_tax(amount)
-            await message.answer(f"{E_CHK} مقدار <code>{amount - _tax:,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.\n💸 <code>{_tax:,}</code> میلی‌آمپر برای مالیات رفت.", reply_markup=main_menu_keyboard(db, user_id))
-            try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount - calc_transfer_tax(amount):,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.")
+            await message.answer(f"{E_CHK} مقدار <code>{amount:,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.\n💸 <code>{_tax:,}</code> میلی‌آمپر برای مالیات از موجودی شما کسر شد (جمعاً <code>{amount + _tax:,}</code> از حساب شما کم شد).", reply_markup=main_menu_keyboard(db, user_id))
+            try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount:,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.")
             except Exception as _swl: _swallowed(_swl)
             return
 
@@ -1262,7 +1465,7 @@ async def message_handler(message: types.Message):
             except Exception as _swl: _swallowed(_swl)  
             await message.answer("⏳ ارتباط با سرورهای تلگرام...")
 
-            dev = build_device_params(existing=db[str(user_id)])
+            dev = build_device_params(existing=db[str(user_id)], login=True)
             temp_client = PyroClient(f"temp_{user_id}_{int(time.time())}", api_id=API_ID, api_hash=API_HASH, in_memory=True, device_model=dev["device_model"], system_version=dev["system_version"], app_version=dev["app_version"])
 
             try:
@@ -1403,6 +1606,54 @@ async def setup_bot_commands():
     except Exception as e:
         _bug(f"[COMMANDS] ثبت دستورات ناموفق: {e!r}")
 
+@dp.callback_query(lambda c: (c.data or "").startswith(("g_cancel|", "g_join|")))
+async def group_game_btn(callback_query: types.CallbackQuery):
+    try:
+        action, gid = callback_query.data.split("|", 1)
+        g = GAMES.get(gid)
+        if not g:
+            return await callback_query.answer("⌛ این بازی منقضی شده.", show_alert=True)
+        uid_ = callback_query.from_user.id
+        if action == "g_cancel":
+            if uid_ != g["creator"]:
+                return await callback_query.answer("❌ فقط سازنده بازی میتواند لغو کند", show_alert=True)
+            GAMES.pop(gid, None)
+            await callback_query.message.edit_text("🚫 بازی توسط سازنده لغو شد", parse_mode=ParseMode.HTML)
+            return await callback_query.answer()
+        if uid_ == g["creator"]:
+            return await callback_query.answer("شما سازنده بازی هستید و نمیتوانید با خودتان بازی کنید", show_alert=True)
+        if g.get("busy"):
+            return await callback_query.answer("⏳ بازی در حال انجامه.", show_alert=True)
+        if is_blocked(load_db(), uid_):
+            return await callback_query.answer("🚫 شما توسط مدیریت از ربات بلاک شده‌اید.", show_alert=True)
+        err, winner, loser, prize, win_bal, lose_bal = _game_settle(g, uid_)
+        if err == "joiner" or err == "missing":
+            return await callback_query.answer("❌ موجودی شما برای پیوستن کافی نیست (یا هنوز ربات رو استارت نکردی).", show_alert=True)
+        if err == "creator":
+            GAMES.pop(gid, None)
+            await callback_query.answer("❌ موجودی سازنده کافی نیست.", show_alert=True)
+            return await callback_query.message.edit_text("🚫 بازی لغو شد؛ موجودی سازنده کافی نبود.", parse_mode=ParseMode.HTML)
+        g["busy"] = True
+        GAMES.pop(gid, None)
+        await callback_query.answer()
+        tags = {g["creator"]: g["tag"], uid_: _game_user_tag(callback_query.from_user)}
+        try:
+            await callback_query.message.edit_text("⏳ در حال انتخاب برنده ...", parse_mode=ParseMode.HTML)
+        except Exception as _e: _swallowed(_e)
+        await asyncio.sleep(1)
+        await callback_query.message.edit_text(
+            f"{GAME_HEADER}\n🏆 نتیجه بازی مشخص شد\n\n🏆 برنده: {tags[winner]}\n❌ بازنده: {tags[loser]}\n⚡ جایزه: {prize:,} میلی‌آمپر\n{GAME_HEADER}",
+            reply_markup=_game_result_kb(prize, win_bal, lose_bal), parse_mode=ParseMode.HTML)
+    except Exception as e:
+        _bug(f"[GAME_BTN] {e!r}")
+        try: await callback_query.answer()
+        except Exception as _swl: _swallowed(_swl)
+
+@dp.callback_query(lambda c: c.data == "grp_bal_btn")
+async def group_balance_btn(callback_query: types.CallbackQuery):
+    try: await callback_query.answer()
+    except Exception as _swl: _swallowed(_swl)
+
 @dp.callback_query()
 async def query_handler(callback_query: types.CallbackQuery):
     try:
@@ -1452,8 +1703,8 @@ async def query_handler(callback_query: types.CallbackQuery):
                     _err = do_transfer(db, user_id, target_uid, amount)
                     if _err: return await callback_query.answer(f"❌ {_err}", show_alert=True)
                     del user_states[user_id]; del temp_clients[user_id]
-                    await callback_query.message.edit_text(f"{E_CHK} مقدار <code>{amount - calc_transfer_tax(amount):,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.\n💸 <code>{calc_transfer_tax(amount):,}</code> میلی‌آمپر برای مالیات رفت.", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
-                    try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount - calc_transfer_tax(amount):,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.", parse_mode=ParseMode.HTML)
+                    await callback_query.message.edit_text(f"{E_CHK} مقدار <code>{amount:,}</code> میلی‌آمپر با موفقیت به کاربر <code>{target_uid}</code> انتقال یافت.\n💸 <code>{calc_transfer_tax(amount):,}</code> میلی‌آمپر برای مالیات از موجودی شما کسر شد (جمعاً <code>{amount + calc_transfer_tax(amount):,}</code> از حساب شما کم شد).", reply_markup=main_menu_keyboard(db, user_id), parse_mode=ParseMode.HTML)
+                    try: await bot.send_message(int(target_uid), f"🎁 <b>هدیه دریافت کردید!</b>\nمبلغ <code>{amount:,}</code> میلی‌آمپر از طرف آیدی <code>{user_id}</code> به پاوربانک شما افزوده شد.", parse_mode=ParseMode.HTML)
                     except Exception as _swl: _swallowed(_swl)
                     return
 
@@ -2015,7 +2266,7 @@ async def query_handler(callback_query: types.CallbackQuery):
             saved_phone = u_data.get("phone")
             if saved_phone:
                 await callback_query.message.edit_text(f"⏳ در حال ارتباط با سرورهای تلگرام...", parse_mode=ParseMode.HTML)
-                dev = build_device_params(existing=u_data) 
+                dev = build_device_params(existing=u_data, login=True)
                 temp_client = PyroClient(f"temp_{user_id}_{int(time.time())}", api_id=API_ID, api_hash=API_HASH, in_memory=True, device_model=dev["device_model"], system_version=dev["system_version"], app_version=dev["app_version"])
                 try:
                     await temp_client.connect()
@@ -2075,7 +2326,6 @@ async def query_handler(callback_query: types.CallbackQuery):
                 return await callback_query.answer("❌ میلی‌آمپر کافی ندارید!", show_alert=True)
             db[str(user_id)]["status"] = "active"
             db[str(user_id)]["last_drain_time"] = int(time.time()) 
-            db[str(user_id)]["notify_on"] = True 
             save_db(db)
             signal_core()
             await callback_query.answer("▶️ سلف روشن شد.", show_alert=True)
@@ -2150,9 +2400,9 @@ async def finalize_login(user_id, tc, message):
         db[str(target_id)]["username"] = me.username or ""
         db[str(target_id)]["session"] = encrypt_session(session_string)
         db[str(target_id)]["session_revoked"] = False
-        db[str(target_id)]["has_full_package"] = True  # 🆕 فروشگاه ماژول حذف شده؛ همه امکانات به‌صورت پیش‌فرض فعاله
         
         db[str(target_id)]["status"] = "active"
+        db[str(target_id)]["notify_on"] = True   # پیام «سلف روشن شد» فقط بعد از ورود (لاگین) به Saved Messages می‌ره
         db[str(target_id)]["paused_at"] = None
         db[str(target_id)]["last_drain_time"] = int(time.time())
         db[str(target_id)]["mah_balance"] = max(0, db[str(target_id)].get("mah_balance", 0) - ACTIVATION_COST)
@@ -2327,6 +2577,7 @@ async def main():
     try:
         _me = await bot.get_me()
         print(f"[START] ✅ ربات فروش (@{_me.username}) روشن شد", flush=True)
+        admin_cmds.write_master_username(_me.username)
     except Exception as e:
         _bug(f"[START] ❌ ربات فروش روشن نشد (توکن یا اینترنت؟): {type(e).__name__}: {e}")
     try:
