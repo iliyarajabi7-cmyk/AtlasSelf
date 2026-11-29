@@ -4,10 +4,11 @@ requests
 curl_cffi
 yt-dlp[default]
 edge-tts
-flask
 gpytranslate
 jdatetime
 huggingface_hub
 Pillow
 aiogram==3.29.1
 cryptography
+qrcode
+opencv-python-headless
